@@ -28,6 +28,7 @@ export function validPlan(plan: unknown): plan is Data {
   return record(plan) && Array.isArray(plan.groups) && plan.groups.length > 0 && Array.isArray(plan.seeds) && plan.seeds.length > 0
     && plan.seeds.every((s: unknown) => Number.isSafeInteger(s) && Number(s) >= 0) && new Set(plan.seeds).size === plan.seeds.length
     && (plan.order === undefined || validOrder(plan.order))
+    && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
     && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides))
     && new Set(plan.groups.map((g: Data) => g.id)).size === plan.groups.length;
 }
@@ -37,6 +38,13 @@ export function usedSeeds(d: Experiment): Set<number> {
     ...(Array.isArray(r.plan?.seeds) ? r.plan.seeds : []),
     ...(Array.isArray(r.plan?.reservedSeeds) ? r.plan.reservedSeeds : []),
   ]));
+}
+
+export function explicitSeedIssue(d: Experiment, plan: Data): string | null {
+  if (plan.explicitSeeds !== true) return null;
+  const history = usedSeeds(d);
+  const duplicate = (plan.seeds as number[]).find((seed) => history.has(seed));
+  return duplicate === undefined ? null : `Explicit seed ${duplicate} was already used by this objective`;
 }
 
 export function reservedSeedIssue(d: Experiment, reserved: unknown, scheduledSeeds: number[]): { code: string; detail: string; message: string } | null {
@@ -738,7 +746,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0], candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
     const missing = !compared.comparable || round.runs.some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
@@ -773,7 +781,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     if (!version.current) version.status = 'candidate';
     confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
     d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds: freshSeeds(d, confirmSeedCount) };
-  } else d.upcoming = { ...basePlan, seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  } else d.upcoming = { ...basePlan, seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(explicitSeeds ? { requiresExplicitPlan: 'explicitSeeds' } : hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
   round.confirmation = confirmation;
   round.stageMembers ||= {};
   round.stageMembers.eval = { catId: member.catId, name: member.name };

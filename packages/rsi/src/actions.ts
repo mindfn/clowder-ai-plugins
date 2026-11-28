@@ -28,7 +28,7 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
   d.objective.state = 'running';
   if (d.candidate || round.decision.pick === 'same') {
     if (!d.candidate) {
-      const { reservedSeeds: _dropReserved, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
@@ -757,7 +757,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       const canRedecide = !!round.decision
         && !!d.objective.projectPath
         && !d.rounds.some((r: Data) => r.n > round.n)
-        && ((d.versionRequest?.cycle === round.n && !d.versionRequest.repair) || !!round.decision.deferred);
+        && ((d.versionRequest?.cycle === round.n && !d.versionRequest.repair && !d.versionRequest.standalone) || !!round.decision.deferred);
       if (round.decision && !canRedecide) return { error: 'Round already decided', status: 409 };
       if (canRedecide && !round.decision.deferred && d.objective.state === 'paused') return { error: 'Objective is not active', status: 409 };
       if (canRedecide) delete d.versionRequest;

@@ -3,8 +3,8 @@ import { tierOf, tiersOf, validateTiers } from './tiers.js';
 import { progressView } from './progress.js';
 import { RSI_CP_INIT, createFixtures } from './fixtures.js';
 import { act } from './actions.js';
-import { clipTitle, submitInitStep, enqueue, kick, message, prepSettled, stepMemberOf, STOP_TARGET, syncObjective } from './init.js';
-import { abandonRepair, buildCloseoutReport, conclude, comparison, controlGroup, cycleLibrary, freshSeeds, notifyAwaitingCycleVars, propose, resolveRsiParent, RUN_ORDERS, type RunOrder, validOrder, validateReservedSeeds, validPlan } from './cycles.js';
+import { clipTitle, submitInitStep, enqueue, kick, mention, message, prepSettled, stepMemberOf, STOP_TARGET, syncObjective } from './init.js';
+import { abandonRepair, buildCloseoutReport, conclude, comparison, controlGroup, cycleLibrary, explicitSeedIssue, freshSeeds, notifyAwaitingCycleVars, propose, resolveRsiParent, RUN_ORDERS, type RunOrder, validOrder, validateReservedSeeds, validPlan } from './cycles.js';
 import { roundMetrics, sliceMatrix, validateSliceSpecs } from './compare.js';
 import { parseScheduleText } from './schedule.js';
 import { record, text } from './store.js';
@@ -106,7 +106,9 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
     ...(analyze ? { analyze: { cycle: analyze.n, report: { verdict: analyze.report.verdict, findings: analyze.report.summary, confirmation: analyze.confirmation }, plan: analyze.plan, runs: analyze.runs,
       metrics: roundMetrics(d, analyze), comparison: comparison(d, analyze), ...(analyzeSlices.length ? { slices: analyzeSlices } : {}), library: cycleLibrary(state, d),
       next: '调用原生 MCP 工具 rsi_propose({cycle,options:[{k,title,why,kind?,target?,cites?}]}) 交你的方向。target 写这个方向要改的对象（例如 lr、group_size、train.py 的奖励），几个分析成员的第一方向种类和对象都相同就算意见一致。' } } : {}),
-    ...(version ? { version: { ...version, next: version.repair ? '修好让它跑不起来的问题并提交 git，调用原生 MCP 工具 rsi_version({change,commit,config})，插件用修好的版本重跑这一周期的计划；修不了就调 rsi_version({cannot:"原因"})。' : '按方向修改项目并提交 git；调用原生 MCP 工具 rsi_version({change,commit,config})。config 是 JSON 对象或项目内 JSON 文件路径（也可用 configPath）。若所选方向契约冲突或无法满足，可调 rsi_version({cannot:"原因"}) 退回重新选方向。' } } : {}) };
+    ...(version ? { version: { ...version, next: version.standalone
+      ? '这是独立候选登记。调用 rsi_version({change,commit,config}) 绑定提交，随后用第 5 步另行提交计划。无法登记时传 cannot。'
+      : version.repair ? '修好让它跑不起来的问题并提交 git，调用原生 MCP 工具 rsi_version({change,commit,config})，插件用修好的版本重跑这一周期的计划；修不了就调 rsi_version({cannot:"原因"})。' : '按方向修改项目并提交 git；调用原生 MCP 工具 rsi_version({change,commit,config})。config 是 JSON 对象或项目内 JSON 文件路径（也可用 configPath）。若所选方向契约冲突或无法满足，可调 rsi_version({cannot:"原因"}) 退回重新选方向。' } } : {}) };
 }
 
 // Some member runtimes hand nested arguments over as JSON text ("items": "[{…}]"); read them as the structures they describe.
@@ -167,18 +169,27 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       const req = d.versionRequest;
       const round = d.rounds.find((r: Data) => r.n === req.cycle);
       delete d.versionRequest;
-      if (round && !d.rounds.some((r: Data) => r.n > round.n)) {
+      if (!req.standalone && round && !d.rounds.some((r: Data) => r.n > round.n)) {
         round.decision = null;
         round.asked = now;
         if (d.objective.state === 'running') d.objective.state = 'pending';
         else if (d.objective.state === 'paused') d.objective.resumeTo = 'pending';
       }
-      message(state, d, now, `第 ${req.cycle} 周期方向退回：${who} 无法按「${req.title}」出版本`, `${input.cannot}\n\n请重新在 RSI 页面或通过委托负责人选择方向。`, 'conclusion');
+      if (req.standalone) message(state, d, now, `独立版本请求已退回：${req.title}`, `${who}：${input.cannot}`, 'conclusion');
+      else message(state, d, now, `第 ${req.cycle} 周期方向退回：${who} 无法按「${req.title}」出版本`, `${input.cannot}\n\n请重新在 RSI 页面或通过委托负责人选择方向。`, 'conclusion');
       syncObjective(state, d);
       return { ok: true, returned: true, cycle: req.cycle };
     }
     const configVal = input.config !== undefined ? input.config : text(input.configPath) ? input.configPath : undefined;
     if (!text(input.change) || input.commit !== undefined && (!text(input.commit) || !/^[a-f0-9]{7,40}$/i.test(input.commit)) || !(record(configVal) || text(configVal))) return { error: 'Provide change, optional git commit (7–40 hex characters), and config (JSON object or JSON file path / configPath)' };
+    const standalone = d.versionRequest.standalone;
+    if (standalone) {
+      if (!input.commit) return { error: 'Independent registration requires a git commit' };
+      if (input.baseVersion !== undefined && input.baseVersion !== d.versionRequest.baseVersion) return { error: 'Use the baseVersion approved in the independent version request' };
+      if (['tier', 'order', 'seeds', 'skipControl', 'reservedSeeds', 'scenario'].some((k) => input[k] !== undefined)) {
+        return { error: 'Submit cycle options separately in Step 5 after independent registration' };
+      }
+    }
     const selectedTier = tierOf(d, input);
     if (!selectedTier) return { error: 'Unknown tier' };
     const hypothesisId = input.hypothesisId ?? d.versionRequest.hypothesisId;
@@ -221,11 +232,22 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     } : null;
     const versionRecord: Data = { id, parent: derivedParent, change: input.change, commit: input.commit || null, config: configVal, at: now, current: false, status: 'proposed',
       ...(hypothesisId ? { hypothesisId } : {}),
+      ...(standalone ? { registration: standalone } : {}),
       ...(aspects ? { aspects } : {}),
       ...(changes ? { changes } : {}),
       ...(changes?.pr?.id ? { pr: changes.pr.id } : {}),
       ...(d.versionRequest.prediction ? { prediction: d.versionRequest.prediction } : {}) };
     d.versions.push(versionRecord);
+    if (standalone) {
+      delete d.versionRequest;
+      if (d.upcoming) {
+        delete d.upcoming.cycleVars;
+        d.upcoming.requiresExplicitPlan = 'registeredVersion';
+      }
+      message(state, d, now, `已登记独立候选 ${id}`, '下一周期从第 5 步显式提交计划。', 'plan');
+      syncObjective(state, d);
+      return { ok: true, version: id };
+    }
     if (last) {
       if (changes) last.govChanges = structuredClone(changes);
       const iterMember = d.members.find((m) => m.role === 'iterate');
@@ -239,7 +261,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       Object.assign(version, { status: 'confirmed', direct: true, config: before.config, vars: before.vars || {} });
       for (const v of d.versions) v.current = v.id === id;
       d.objective.currentVersion = id;
-      const { reservedSeeds: _dropReserved, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...cleanLastPlan } = last.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...cleanLastPlan } = last.plan;
       const directOrder = (input.order ?? cleanLastPlan.order) as (RunOrder | undefined);
       if (d.versionRequest.repair) {
         // A repair reruns the failed cycle's plan on the fixed version; the failed cycle stays as it ran, marked repaired, and is not evaluated.
@@ -334,11 +356,13 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     if (tiers !== undefined) { const error = validateTiers(tiers); if (error) return { error }; }
     if (scenarios !== undefined && (!Array.isArray(scenarios) || scenarios.some((s: unknown) => !text(s)) || new Set(scenarios).size !== scenarios.length)) return { error: 'specification.scenarios must contain distinct non-empty strings' };
   }
-  if (input.upcoming) {
+  if ((section === 'design' || section === 'baseline') && input.upcoming) {
     const projected = { ...d, policy: { ...d.policy, ...(section === 'design' ? input.specification : {}) } };
     const error = planAssociations(projected, input.upcoming);
     if (error) return { error };
     if (!tierOf(projected, input.upcoming)) return { error: 'Unknown tier in upcoming plan' };
+    const seedIssue = explicitSeedIssue(d, input.upcoming);
+    if (seedIssue) return { error: seedIssue };
   }
   const items = checkedItems.map((p: Data) => ({ ...d.prep.find((x) => x.id === p.id)!, ...p, section })) as PrepItem[];
   const joinNote = (v: unknown) => Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean).join('\n') : v;
@@ -482,6 +506,7 @@ function projectStatus(d: Experiment, input: Data): Data {
       direct: !!d.versionRequest.direct,
       repair: !!d.versionRequest.repair,
       claimed: !!d.versionRequest.invocationId,
+      ...(d.versionRequest.standalone ? { standalone: d.versionRequest.standalone, baseVersion: d.versionRequest.baseVersion } : {}),
     } : null,
   };
   const mapVersion = (v: Data, brief: boolean) => {
@@ -499,6 +524,7 @@ function projectStatus(d: Experiment, input: Data): Data {
       ...(disposition ? { disposition } : {}),
       ...(tag ? { tag } : {}),
       ...(v.annotatedBy ? { annotatedBy: v.annotatedBy } : {}),
+      ...(v.registration ? { registration: v.registration } : {}),
       change: brief ? clipTitle(v.change || '', 80, v.id) : (v.change || ''),
     };
   };
@@ -599,7 +625,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup',
+  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -623,6 +649,30 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
   const project = Object.keys(state.objectives).find((k) => state.objectives[k].some((o) => o.id === d.objective.id)) || d.objective.projectId;
   const query = { project, pick: `obj:${d.objective.id}` };
   const actor = `${manager.name || ctx.catId}（受托）`;
+
+  if (op === 'requestVersion') {
+    const title = text(input.title) ? input.title.trim() : '';
+    const note = text(input.note) ? input.note.trim() : '';
+    const baseVersion = text(input.baseVersion) ? input.baseVersion.trim() : '';
+    if (!title || title.length > 240 || !note || note.length > 240) {
+      return { error: 'requestVersion requires title and note of 1–240 characters', status: 400 };
+    }
+    if (!d.versions.some((v: Data) => v.id === baseVersion)) return { error: 'Provide an existing baseVersion', status: 400 };
+    const member = d.members.find((m) => m.role === 'iterate');
+    if (!member?.catId) return { error: 'Assign a governance execution member first', status: 409 };
+    const last = d.rounds.at(-1);
+    const activeCycle = d.rounds.some((r: Data) => ['planned', 'running', 'aborting', 'evaluating', 'interrupted'].includes(r.state)
+      || r.report && !r.decision);
+    if (d.versionRequest || d.candidate || activeCycle || last?.state !== 'done' || !last.decision || last.decision.deferred
+      || !['running', 'paused', 'ready'].includes(d.objective.state) || !prepSettled(d)) {
+      return { error: 'Independent registration requires a settled objective with no active cycle, candidate or version request', status: 409 };
+    }
+    d.versionRequest = { cycle: last.n, since: now, title, baseVersion, standalone: { by: actor, note, at: now } };
+    enqueue(state, d, 'agent', { member: member.catId, cycle: last.n, action: 'version',
+      message: { title: '登记独立候选版本', body: `${mention(member)} ${title}。谱系父版本 ${baseVersion}。依据：${note}。先调用 rsi_task 认领，再调用 rsi_version 登记提交。` } });
+    syncObjective(state, d);
+    return { ok: true, cycle: last.n, baseVersion };
+  }
 
   if (op === 'prepConfirm') {
     if (text(input.itemId)) {

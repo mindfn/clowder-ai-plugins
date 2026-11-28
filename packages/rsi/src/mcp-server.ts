@@ -109,7 +109,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         executor: { type: 'object', additionalProperties: true, description: '第 3 步可选内联执行器命令对象。' },
         metrics: { type: 'object', additionalProperties: true, description: '第 4 步量尺定义 { version, items, slices? }；可选 slices 声明分档量尺 [{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]。' },
         specification: { type: 'object', additionalProperties: false, properties: { tiers: { type: 'array', items: { type: 'object', additionalProperties: true } }, scenarios: { type: 'array', items: { type: 'string' } } }, description: '第 5 步实验规约。tiers 为有序层级：id/label/requireControl/seedPolicy(fresh|fixed)/requireCycleVars；高一级必须 promoteFrom 指向前级，promotion 可设 verdicts、minCycles、sameScenario；resourceVars 显式列出可随层级变化的资源/拓扑参数（如 lease/cards，关联层级须声明同一份分类），其他有效参数必须一致。末级必须对照+新种子。' },
-        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, order?, tier?, scenario?, hypothesisIds? }；order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
+        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, explicitSeeds?, order?, tier?, scenario?, hypothesisIds? }；explicitSeeds=true 保留提交的未用种子。order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
         docs: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '可选附带项目/参考文档。' },
       },
     },
@@ -152,7 +152,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
     name: 'rsi_version',
     method: 'rsi.version',
     description:
-      '治理执行成员在选定方向或收到修复请求后提交新版本。改代码提交 git 后传 { change, commit?, config 或 configPath, changes? }；修复不了或方向契约冲突无法满足时传 { cannot } 退回。',
+      '治理执行成员在选定方向、收到修复请求或收到独立登记请求后提交新版本。改代码提交 git 后传 { change, commit?, config 或 configPath, changes? }；修复不了或方向契约冲突无法满足时传 { cannot } 退回。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -239,7 +239,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
     name: 'rsi_operate',
     method: 'rsi.operate',
     description:
-      '受托管理操作工具：仅当评估项的委托负责人（policy.manager）被主人指定为当前成员时可用。支持代为采纳方向（expDecide）、直接晋升候选/已验证版本为默认版本（promote）、开启/关闭每轮前绑定 cycleVars 门禁（requireCycleVars）、确认准备项（prepConfirm）、重做步骤（initStepRefresh/initRetry）、切换步骤成员（stepMember）、暂停/恢复/开始/重试（life）、以外部回执确认已停止运行的远端作业清理（confirmCleanup，须暂停并提供 n/runId/jobId/note）、中止当前周期并清理执行器（abortCycle，reason 必填，note 可选且最多240字）、手动跑一轮（runCycle）、设置单轮一次性运行时参数覆盖（cycleVars）、校准谱系标注（lineageFix）以及重新触发阶段（evalAgain/discussAgain/versionAgain）；不可修改委托负责人或停机/删除策略。',
+      '受托管理操作工具：仅当评估项的委托负责人（policy.manager）被主人指定为当前成员时可用。支持独立发起候选登记（requestVersion）、代为采纳方向（expDecide）、直接晋升候选/已验证版本为默认版本（promote）、开启/关闭每轮前绑定 cycleVars 门禁（requireCycleVars）、确认准备项（prepConfirm）、重做步骤（initStepRefresh/initRetry）、切换步骤成员（stepMember）、暂停/恢复/开始/重试（life）、以外部回执确认已停止运行的远端作业清理（confirmCleanup，须暂停并提供 n/runId/jobId/note）、中止当前周期并清理执行器（abortCycle，reason 必填，note 可选且最多240字）、手动跑一轮（runCycle）、设置单轮一次性运行时参数覆盖（cycleVars）、校准谱系标注（lineageFix）以及重新触发阶段（evalAgain/discussAgain/versionAgain）；不可修改委托负责人或停机/删除策略。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -247,7 +247,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         op: {
           type: 'string',
-          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup'],
+          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup'],
           description: '要执行的受托管理操作。',
         },
         objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程代操作时传入）。' },
@@ -256,10 +256,11 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         jobId: { type: 'string', minLength: 1, description: 'confirmCleanup 必填：已在外部确认结束/清理的原 jobId，必须与状态一致。' },
         pick: { type: 'string', enum: ['direction', 'same', 'info', 'addVar', 'metric', 'goal'], description: 'expDecide 的决策类型。' },
         directionId: { type: 'string', minLength: 1, description: 'expDecide pick="direction" 时的方向 ID。' },
-        note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote / abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；confirmCleanup 必填外部清理回执或核查依据，1–240 字。' },
+        note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote / abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
         hypothesisId: { type: 'string', description: 'hypothesis 编辑/搁置已有假设时传入；新建时省略。' },
-        title: { type: 'string', minLength: 1, maxLength: 240, description: 'hypothesis 可验证问题。' },
+        title: { type: 'string', minLength: 1, maxLength: 240, description: 'hypothesis 的可验证问题或 requestVersion 的登记标题。' },
+        baseVersion: { type: 'string', minLength: 1, description: 'requestVersion 必填：已存在的谱系父版本。' },
         archived: { type: 'boolean', description: 'hypothesis 搁置或恢复。' },
         scenarios: { type: 'array', items: { type: 'string' } },
         budget: { type: ['object','null'], additionalProperties: false, properties: { cards: { type: 'number', minimum: 0 }, minutes: { type: 'number', minimum: 0 }, cardHours: { type: 'number', minimum: 0 } } },

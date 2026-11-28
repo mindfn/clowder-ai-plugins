@@ -1,7 +1,7 @@
 import { planAssociations } from './hypotheses.js';
 import { tierOf, tierBlocker, tiersOf } from './tiers.js';
 import { prepSettled, stepMemberOf } from './init.js';
-import { cycleVarsConflicts, freshSeeds, hasCycleVars, validPlan, reservedSeedIssue } from './cycles.js';
+import { cycleVarsConflicts, explicitSeedIssue, freshSeeds, hasCycleVars, validPlan, reservedSeedIssue } from './cycles.js';
 import { insideWindow, withinWindowLimit } from './schedule.js';
 import type { Data, Experiment } from './types.js';
 
@@ -71,7 +71,11 @@ export function progress(d: Experiment, now: number) {
       if (associationError) add('hypothesis', associationError, 'prepare', 'plan', 'all', { detail: associationError });
       if (!tier) add('tier', 'Unknown experiment tier', 'prepare', 'plan', 'all', { detail: String(plan.tier) });
       if (d.policy.tiers && !plan.tier) plan.tier = tiersOf(d)[0].id;
-      if (plan.requiresExplicitPlan) add('explicitPlan', '上一个探索周期包含自定义 reservedSeeds 绑定，不能直接沿用旧计划重跑；请通过方向决策提交新 rsi_version 重新登记完整兼容的种子计划。', 'iterate', 'version');
+      if (['registeredVersion', 'explicitSeeds'].includes(plan.requiresExplicitPlan)) {
+        add('explicitPlan', '下一周期需要重新提交明确计划。请更新第 5 步的分组和种子，再绑定本轮参数。', 'prepare', 'plan');
+      } else if (plan.requiresExplicitPlan) {
+        add('explicitPlan', '上一个探索周期包含自定义 reservedSeeds 绑定，不能直接沿用旧计划重跑；请通过方向决策提交新 rsi_version 重新登记完整兼容的种子计划。', 'iterate', 'version');
+      }
       if ((d.policy.requireCycleVars || tier?.requireCycleVars) && !hasCycleVars(plan)) add('cycleVars', '本评估项已启用每轮前须绑定 cycleVars 门禁，请先通过 rsi_operate(op="cycleVars") 绑定本轮一次性运行时参数后再启动周期。', 'manager', 'cycleVars');
       const current = d.versions.find((v: Data) => v.id === d.objective.currentVersion);
       if (!current) add('versionMissing', 'Unknown current version', 'iterate', 'version');
@@ -96,7 +100,10 @@ export function progress(d: Experiment, now: number) {
           // Never trust a submitted rule snapshot. Freeze the effective policy at start.
           plan.tierRule = { ...structuredClone(tier), requireCycleVars: !!d.policy.requireCycleVars || tier.requireCycleVars, adoption: tier.id === tiersOf(d).at(-1)!.id };
         }
-        if (d.rounds.length && tier?.seedPolicy !== 'fixed') plan.seeds = freshSeeds(d, plan.seeds.length);
+        if (plan.explicitSeeds === true) {
+          const reused = explicitSeedIssue(d, plan);
+          if (reused) add('explicitSeeds', reused, 'prepare', 'plan');
+        } else if (d.rounds.length && tier?.seedPolicy !== 'fixed') plan.seeds = freshSeeds(d, plan.seeds.length);
         if (plan.reservedSeeds !== undefined && (d.policy.tiers ? plan.tierRule?.adoption !== false : plan.tier !== 'explore')) add('reservedTier', 'reservedSeeds is only allowed when tier is "explore"', 'iterate', 'plan');
         const seedError = reservedSeedIssue(d, plan.reservedSeeds, plan.seeds);
         if (seedError) add('reservedSeeds', seedError.message, 'iterate', 'plan', 'all', { reason: seedError.code, detail: seedError.detail });

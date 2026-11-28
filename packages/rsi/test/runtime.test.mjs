@@ -4285,3 +4285,74 @@ test('orphan cleanup shares explicit terminal classification and requires cancel
   if(state==='cancelling-with-cancel') assert.equal((await readFile(join(f.project,'cancellations'),'utf8')).trim(),'old-job');
  });
 });
+
+test('a manager can request an independent version while a settled cycle is waiting for lease binding', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [201] });
+  await execute(f, o);
+  await report(f, o, 'insufficient');
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr', name: 'Manager', handle: '@gemini' };
+    d.policy.requireCycleVars = true;
+  });
+  const read = async () => (await f.read()).experiments[o.id];
+  const request = { op: 'requestVersion', objectiveId: o.id, title: 'Register audited change',
+    baseVersion: 'v1', note: 'Verified engineering evidence' };
+  const operate = (input) => f.tool('operate', { objectiveId: o.id, ...input }, 'mgr', 'infra');
+  assert.equal((await f.tool('operate', request, 'codex', o.thread)).status, 403);
+  assert.equal((await operate({ ...request, baseVersion: 'unknown' })).status, 400);
+  assert.equal((await operate(request)).status, 409);
+  await decide(f, o);
+  const settled = await read();
+  assert.equal((await operate(request)).ok, true);
+  assert.equal((await operate(request)).status, 409);
+  assert.equal((await operate({ op: 'expDecide', n: 1, pick: 'same' })).status, 409);
+  assert.deepEqual((await read()).rounds, settled.rounds);
+  assert.deepEqual((await read()).upcoming, settled.upcoming);
+  assert.equal((await f.tool('task', {}, 'codex', o.thread)).version?.standalone.by, 'Manager（受托）');
+  assert.equal((await f.tool('version', { cannot: 'Missing evidence' }, 'codex', o.thread)).ok, true);
+  assert.deepEqual((await read()).rounds, settled.rounds);
+  assert.deepEqual((await read()).upcoming, settled.upcoming);
+
+  assert.equal((await operate(request)).ok, true);
+  assert.equal((await f.tool('version', { change: 'not claimed', config: {} }, 'codex', o.thread)).status, 403);
+  await f.tool('task', {}, 'codex', o.thread);
+  const registered = await f.tool('version', { change: 'Audited change', commit: '1234567', config: {} }, 'codex', o.thread);
+  assert.equal(registered.version, 'v2');
+  const after = await read();
+  assert.equal(after.versions.at(-1).parent, 'v1');
+  assert.equal(after.versions.at(-1).status, 'proposed');
+  assert.equal(after.versions.at(-1).registration.note, request.note);
+  assert.equal(after.objective.currentVersion, 'v1');
+  assert.deepEqual(after.rounds, settled.rounds);
+  assert.deepEqual(after.upcoming.groups, settled.upcoming.groups);
+  assert.equal(after.upcoming.requiresExplicitPlan, 'registeredVersion');
+  await f.activation().actions['rsi.tick']();
+  const status = await f.tool('status', { objectiveId: o.id }, 'codex', o.thread);
+  assert.equal(status.active.canRunCycle, false);
+  assert.ok(status.active.blockers.some(({ code }) => code === 'explicitPlan'));
+  assert.equal(status.active.runningCycle, null);
+  assert.equal(status.active.versionRequest, null);
+  assert.equal(status.versions.at(-1).registration.note, request.note);
+
+  const groups = [
+    { id: 'reference', label: 'Same version reference', version: 'v2', vars: { delta: 0 } },
+    { id: 'comparison', label: 'Same version comparison', version: 'v2', vars: { delta: 1 } },
+  ];
+  const plan = { groups, seeds: [301, 303], explicitSeeds: true, tier: 'explore', skipControl: true, order: 'balanced' };
+  assert.equal((await operate({ op: 'initStepRefresh', k: 'design' })).ok, true);
+  const designTask = (await f.tool('task', {}, 'codex', o.thread)).steps.find((step) => step.section === 'design');
+  const submit = (upcoming) => f.tool('submit', { step: 'design', items: designTask.items.filter((item) => !item.userOwned)
+    .map((item) => ({ id: item.id, value: item.value })), upcoming }, 'codex', o.thread);
+  assert.match((await submit({ ...plan, seeds: [201, 303] })).error, /already used/);
+  assert.equal((await submit(plan)).ok, true);
+  assert.equal((await operate({ op: 'cycleVars', vars: { lease_id: 'fresh' } })).ok, true);
+  const round = await execute(f, o);
+  assert.deepEqual(round.plan.seeds, plan.seeds);
+  assert.deepEqual(round.plan.groups.map((group) => group.version), ['v2', 'v2']);
+  assert.deepEqual(round.runs.map((run) => [run.group, run.seed]),
+    [['reference', 301], ['comparison', 301], ['comparison', 303], ['reference', 303]]);
+  await report(f, o, 'insufficient');
+  assert.equal((await read()).upcoming.requiresExplicitPlan, 'explicitSeeds');
+});
