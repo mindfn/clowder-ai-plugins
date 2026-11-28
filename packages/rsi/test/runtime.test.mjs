@@ -4355,4 +4355,61 @@ test('a manager can request an independent version while a settled cycle is wait
     [['reference', 301], ['comparison', 301], ['comparison', 303], ['reference', 303]]);
   await report(f, o, 'insufficient');
   assert.equal((await read()).upcoming.requiresExplicitPlan, 'explicitSeeds');
+  assert.equal((await operate({ op: 'expDecide', n: 2, pick: 'same' })).ok, true);
+  assert.equal((await operate({ op: 'cycleVars', vars: { lease_id: 'another-lease' } })).ok, true);
+  assert.equal((await read()).upcoming.requiresExplicitPlan, 'explicitSeeds');
+  assert.match((await operate({ op: 'runCycle' })).error, /第 5 步/);
+});
+
+
+test('explicit seed cohorts hold the next cycle after candidate selection and confirmation', async (t) => {
+  const f = await fixture(t), o = await f.create({ auto: 'execution' });
+  await f.initialize(o, { groups: [
+    { id: 'control', label: 'Control', vars: { delta: 0 }, control: true },
+    { id: 'change', label: 'Candidate', vars: { delta: 10 } },
+  ], seeds: [301, 303], explicitSeeds: true });
+  t.mock.timers.enable({ apis: ['Date'], now: night });
+  await execute(f, o);
+
+  const read = async () => (await f.read()).experiments[o.id];
+  const selection = await report(f, o, 'keep');
+  assert.equal(selection.confirmation.status, 'candidate');
+  await f.activation().actions['rsi.tick']();
+  const selected = await read();
+  assert.equal(selected.rounds.length, 1, 'candidate selection requires a new explicit plan');
+  assert.equal(selected.upcoming.requiresExplicitPlan, 'explicitSeeds');
+  assert.equal(selected.rounds[0].decision, null);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 400);
+
+  const next = { ...selected.upcoming, explicitSeeds: true, seeds: [311, 313], order: 'balanced' };
+  delete next.requiresExplicitPlan;
+  assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+  await f.prepare(o, next);
+  assert.equal((await read()).upcoming.requiresExplicitPlan, undefined);
+  await decide(f, o);
+  const validation = await execute(f, o);
+  assert.deepEqual(validation.plan.seeds, [311, 313]);
+  const checked = await report(f, o, 'keep');
+  assert.equal(checked.confirmation.status, 'confirmed');
+  await f.activation().actions['rsi.tick']();
+  const confirmed = await read();
+  assert.equal(confirmed.rounds.length, 2, 'confirmation also requires a new explicit plan');
+  assert.equal(confirmed.upcoming.requiresExplicitPlan, 'explicitSeeds');
+  await decide(f, o);
+  assert.equal((await read()).upcoming.requiresExplicitPlan, 'explicitSeeds');
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 400);
+});
+
+
+test('version delivery after an explicit seed cohort still requires a new cycle plan', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+    seeds: [401, 403], explicitSeeds: true });
+  await execute(f, o);
+  await report(f, o, 'insufficient');
+  await decide(f, o, 'direction');
+  await f.tool('task', {}, 'codex', o.thread);
+  assert.equal((await f.tool('version', { change: 'New candidate', config: {} }, 'codex', o.thread)).ok, true);
+  assert.equal((await f.read()).experiments[o.id].upcoming.requiresExplicitPlan, 'explicitSeeds');
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 400);
 });

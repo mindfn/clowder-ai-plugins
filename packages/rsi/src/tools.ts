@@ -289,6 +289,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
         groups: skipControl ? [changeGroup] : [controlGroup(d), changeGroup],
       };
     }
+    if (last?.plan.explicitSeeds) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
     delete d.versionRequest;
     notifyAwaitingCycleVars(state, d, now, `新版本 ${id} 已登记并生成下一周期计划`);
     syncObjective(state, d);

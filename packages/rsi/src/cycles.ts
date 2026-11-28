@@ -120,7 +120,7 @@ export function needsCycleVars(d: Experiment): boolean {
 
 export function notifyAwaitingCycleVars(state: RsiState, d: Experiment, now: number, reason: string) {
   const manager = d.policy?.manager;
-  if (!d.objective.projectPath || !needsCycleVars(d) || !manager?.catId) return;
+  if (!d.objective.projectPath || d.upcoming?.requiresExplicitPlan || !needsCycleVars(d) || !manager?.catId) return;
   const pausedHint = d.objective.state === 'paused' ? '（评估项当前处于暂停态）' : '';
   enqueue(state, d, 'agent', {
     member: manager.catId,
@@ -158,6 +158,7 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
     Object.assign(round, { tier: plan.tier || 'confirm', ...(plan.scenario ? { scenario: plan.scenario } : {}), ...(plan.hypothesisIds ? { hypothesisIds: [...plan.hypothesisIds] } : {}), version: testedVersion(plan), start: now, end: null, state: 'running', plan, metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
       runs: orderedPairs(plan.groups, plan.seeds, plan.order).map(({ group: g, seed }) => ({ id: `${d.objective.id}-${n}-${g.id}-s${seed}`, group: g.id, seed,
         state: 'queued', start: null, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null })) });
+    if (plan.explicitSeeds && d.upcoming) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
     if (!planned) {
       d.rounds.push(round);
       // One-shot per-cycle runtime overrides are snapshotted onto round.plan and never carried into future cycles.
@@ -178,7 +179,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   if (blocked) {
     round.state = 'aborted'; round.aborted = { reason: 'env', note: blocked.error.raw, by: 'system', at: now };
     d.objective.state = 'paused';
-    d.upcoming = { ...round.plan, requiresExplicitPlan: true }; delete d.upcoming.cycleVars;
+    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars;
     message(state, d, now, '证据不匹配，本周期已暂停', `${blocked.error.raw}\n未派发自动修复或晋升。请在第 5 步提交重新筛选的计划、完成准备确认，再绑定必要参数并恢复。`, 'failed');
     syncObjective(state, d); return;
   }
@@ -747,6 +748,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
   const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
+  if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
     const missing = !compared.comparable || round.runs.some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
@@ -781,7 +783,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     if (!version.current) version.status = 'candidate';
     confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
     d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds: freshSeeds(d, confirmSeedCount) };
-  } else d.upcoming = { ...basePlan, seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(explicitSeeds ? { requiresExplicitPlan: 'explicitSeeds' } : hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  } else d.upcoming = { ...basePlan, seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
   round.confirmation = confirmation;
   round.stageMembers ||= {};
   round.stageMembers.eval = { catId: member.catId, name: member.name };
@@ -835,14 +837,15 @@ function conclusionCard(state: RsiState, d: Experiment, round: Data, now: number
   const checked = report.predictions.length ? `\n\n${report.predictions.map((p: Data) => `预测核对 · ${p.text}：预期 ${p.expect}，实际 ${p.actual}，${p.result === 'hit' ? '命中' : p.result === 'unresolved' ? '无法核对' : '未命中'}`).join('\n')}` : '';
   const compareMd = formatComparisonMarkdown(d, round);
   const compareBlock = compareMd ? `\n\n${compareMd}` : '';
+  const explicitSeedHold = d.upcoming?.requiresExplicitPlan === 'explicitSeeds';
   const customSeedNote = !closed && !d.candidate && Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length ? '（本周期含自定义 reservedSeeds 绑定，超时不会自动照旧续跑。）' : '';
-  message(state, d, now, `第 ${round.n} 周期结论 · ${report.verdict}`, `${report.summary}${compareBlock}${report.outcome}${checked}\n\n${lines.join('\n')}${verdict}${absent}${closed ? '' : d.candidate ? '\n\n在 RSI 页面点「今晚照旧」，下一周期跑确认。' : `\n\n在 RSI 页面选择方向。${customSeedNote}`}`, 'conclusion');
+  message(state, d, now, `第 ${round.n} 周期结论 · ${report.verdict}`, `${report.summary}${compareBlock}${report.outcome}${checked}\n\n${lines.join('\n')}${verdict}${absent}${closed ? '' : explicitSeedHold ? '\n\n当前显式种子已使用。下一周期启动前，请在第 5 步提交新计划。' : d.candidate ? '\n\n在 RSI 页面点「今晚照旧」，下一周期跑确认。' : `\n\n在 RSI 页面选择方向。${customSeedNote}`}`, 'conclusion');
   if (stopped) message(state, d, now, stopped.text, d.closeoutReport?.markdown || `第 ${round.n} 周期结论后停止启动新周期。`, 'conclusion');
   if (!round.decision && !closed) decideAtNight(state, d, round, now);
   if (!round.decision && !closed && d.objective.projectPath && d.policy?.manager?.catId) {
     const manager = d.policy.manager;
     const pausedHint = d.objective.state === 'paused' ? '评估项当前处于暂停状态；' : '';
-    const actionHint = d.candidate
+    const actionHint = explicitSeedHold ? '本周期的显式种子已使用，请安排第 5 步提交下一周期计划并处理本轮决策。' : d.candidate
       ? `已产生候选版本 ${d.candidate.version}，可按授权决定复验（expDecide pick="same"）、直接晋升默认版本（promote）或请主人拍板。`
       : '请调原生 MCP 工具 rsi_status 查看完整结论与各成员方向，再按授权通过 rsi_operate(op="expDecide") 拍板或转交主人。';
     enqueue(state, d, 'agent', {
@@ -862,7 +865,7 @@ function conclusionCard(state: RsiState, d: Experiment, round: Data, now: number
 function decideAtNight(state: RsiState, d: Experiment, round: Data, now: number) {
   const auto: string[] = d.policy.auto ?? AUTO.default;
   // 都等我定 leaves even a candidate's confirmation to you (or to 照旧 after DECISION_WAIT).
-  if (!auto.length || d.objective.state !== 'pending' || !insideWindow(d.policy.schedule, now)) return;
+  if (!auto.length || d.upcoming?.requiresExplicitPlan === 'explicitSeeds' || d.objective.state !== 'pending' || !insideWindow(d.policy.schedule, now)) return;
   if (d.candidate) {
     round.decision = { pick: 'same', note: '有候选：直接换新种子复验', by: 'RSI', at: now };
     d.objective.state = 'running';

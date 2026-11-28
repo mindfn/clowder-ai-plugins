@@ -27,14 +27,18 @@ function touched(state: RsiState, d: Experiment, item: Data, now: number, what: 
 function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: number) {
   d.objective.state = 'running';
   if (d.candidate || round.decision.pick === 'same') {
-    if (!d.candidate) {
+    // A same decision accepts the already prepared successor. It cannot replace the
+    // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
+    if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
       const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
         : { ...basePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
     }
-    message(state, d, now, d.candidate ? '下一周期：确认赢家' : '下一周期：当前版本对照', needsCycleVars(d) ? '下一周期计划已就绪；因已启用每轮前绑定 cycleVars 门禁，待绑定本轮参数后启动。' : '在已确认的时段运行，也可点「跑一轮」。', 'plan');
+    const awaitingExplicitPlan = d.upcoming?.requiresExplicitPlan === 'explicitSeeds';
+    message(state, d, now, awaitingExplicitPlan ? '下一周期待提交显式计划' : d.candidate ? '下一周期：确认赢家' : '下一周期：当前版本对照',
+      awaitingExplicitPlan ? '请在第 5 步提交下一周期的分组和种子，再按要求绑定本轮参数。' : needsCycleVars(d) ? '下一周期计划已就绪；因已启用每轮前绑定 cycleVars 门禁，待绑定本轮参数后启动。' : '在已确认的时段运行，也可点「跑一轮」。', 'plan');
     notifyAwaitingCycleVars(state, d, now, d.candidate ? `第 ${round.n} 周期已确认进入候选复验` : `第 ${round.n} 周期决定沿用当前计划`);
     syncObjective(state, d);
     return;
