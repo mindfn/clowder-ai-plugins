@@ -4413,3 +4413,51 @@ test('version delivery after an explicit seed cohort still requires a new cycle 
   assert.equal((await f.read()).experiments[o.id].upcoming.requiresExplicitPlan, 'explicitSeeds');
   assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 400);
 });
+
+test('alpha.140: proposed adoption needs note and real keep evidence; latest negative and control-only cannot qualify', async t => {
+ const f=await fixture(t),o=await f.create({repair:'0'});await f.initialize(o);
+ await retain(f.storage,ownerKey('owner'),st=>{const d=st.experiments[o.id];d.policy.manager={catId:'mgr',name:'Manager'};d.versions.push({...d.versions[0],id:'v22',status:'proposed',current:false});d.rounds=[{n:27,version:'v22',tier:'explore',state:'done',plan:{groups:[{id:'weighted',version:'v22'}],seeds:[20261342]},runs:[{group:'weighted',seed:20261342,state:'done',evidence:true,metrics:{score:78}}],report:{verdict:'keep',disposition:'advance'},events:[]}];d.upcoming.cycleVars={lease:'stale'};});
+ const base=structuredClone((await f.read()).experiments[o.id]);const promote=(note)=>f.http('POST',{op:'promote',objective:o.id,version:'v22',note});
+ assert.equal((await promote()).status,409);
+ for(const patch of [{state:'aborted'},{aborted:{reason:'env'}},{report:{verdict:'rollback'}},{report:{verdict:'sunset'}},{report:{verdict:'keep',disposition:'dead_end'}},{runs:[]},{runs:[{group:'weighted',seed:20261342,state:'done',evidence:false}]},{runs:[{group:'weighted',seed:20261342,state:'failed',evidence:true,error:{kind:'real'}}]},{plan:{groups:[{id:'control',control:true,version:'v22'},{id:'other',version:'v2'}],seeds:[20261342]}}]){
+  await retain(f.storage,ownerKey('owner'),st=>{st.experiments[o.id]=structuredClone(base);Object.assign(st.experiments[o.id].rounds[0],patch);});assert.equal((await promote('Approved')).status,409,JSON.stringify(patch));
+ }
+ await retain(f.storage,ownerKey('owner'),st=>{st.experiments[o.id]=structuredClone(base);const d=st.experiments[o.id];d.rounds.push({...structuredClone(d.rounds[0]),n:28,report:{verdict:'rollback'}});});assert.equal((await promote('Old keep')).status,409);
+ await retain(f.storage,ownerKey('owner'),st=>{st.experiments[o.id]=structuredClone(base);});
+ assert.equal((await f.tool('operate',{op:'promote',objectiveId:o.id,version:'v22',note:'Approved'},'codex',o.thread)).status,403);
+ const result=await f.tool('operate',{op:'promote',objectiveId:o.id,version:'v22',note:'Owner approved C27 soak and C22–24 pairs'},'mgr',o.thread);assert.equal(result.ok,true,JSON.stringify(result));
+ const d=(await f.read()).experiments[o.id];assert.equal(d.objective.currentVersion,'v22');assert.equal(d.versions.at(-1).status,'confirmed');assert.equal(d.upcoming.cycleVars,undefined);assert.match(d.versions.at(-1).promotedNote,/C27/);
+});
+
+test('alpha.140 same decision survives Step 5 plan replacement, explicit unlink remains possible',async(t)=>{
+ const f=await fixture(t),o=await f.create({repair:'0'});
+ const made=await f.http('POST',{op:'hypothesis',objective:o.id,title:'Validate this workload'});
+ const plan={groups:[{id:'control',label:'Control',vars:{},control:true}],seeds:[11],hypothesisIds:[made.hypothesisId]};
+ await f.initialize(o,plan);await execute(f,o);await f.tool('task',{},'cat-b5ddoo9l',o.thread);
+ assert.equal((await f.tool('conclude',{cycle:1,verdict:'keep',findings:'Measured',options:[{k:'alt',title:'Another workload',why:'Alternative',kind:'variable'}]},'cat-b5ddoo9l',o.thread)).ok,true);
+ assert.equal((await f.http('POST',{op:'expDecide',objective:o.id,n:1,pick:'same'})).status,200);
+ const {hypothesisIds,...next}=plan;next.seeds=[21];
+ assert.equal((await f.http('POST',{op:'initStepRefresh',objective:o.id,k:'design'})).status,200);await f.prepare(o,next);
+ let d=(await f.read()).experiments[o.id];assert.deepEqual(d.upcoming.hypothesisIds,hypothesisIds);
+ assert.equal(d.hypotheses.find(h=>h.source.kind==='direction').selection.state,'declined');
+ assert.equal((await f.http('POST',{op:'initStepRefresh',objective:o.id,k:'design'})).status,200);await f.prepare(o,{...next,hypothesisIds:[]});
+ d=(await f.read()).experiments[o.id];assert.deepEqual(d.upcoming.hypothesisIds,[]);assert.deepEqual(d.rounds[0].hypothesisIds,hypothesisIds);
+ // A newly registered version's plan takes precedence over an older cycle decision.
+ const nextHypothesis=await f.http('POST',{op:'hypothesis',objective:o.id,title:'New version question'});
+ await retain(f.storage,ownerKey('owner'),s=>{s.experiments[o.id].upcoming.hypothesisIds=[nextHypothesis.hypothesisId]});
+ assert.equal((await f.http('POST',{op:'initStepRefresh',objective:o.id,k:'design'})).status,200);await f.prepare(o,next);
+ d=(await f.read()).experiments[o.id];assert.deepEqual(d.upcoming.hypothesisIds,[nextHypothesis.hypothesisId]);
+});
+
+test('alpha.140 choosing a typed direction while a candidate exists requests its own linked version',async(t)=>{
+ const f=await fixture(t),o=await f.create({repair:'0'});await f.initialize(o);
+ await retain(f.storage,ownerKey('owner'),s=>{const d=s.experiments[o.id];d.versions.push({...structuredClone(d.versions[0]),id:'v2',parent:'v1',current:false,status:'proposed'});d.upcoming.groups.find(g=>g.id==='change').version='v2'});
+ await execute(f,o);await f.tool('task',{},'cat-b5ddoo9l',o.thread);
+ assert.equal((await f.tool('conclude',{cycle:1,verdict:'keep',findings:'Candidate improves score',options:[{k:'branch',title:'Try another approach',kind:'code',why:'Explicit fork'},{k:'backup',title:'Alternative',kind:'variable',why:'Not selected'}]},'cat-b5ddoo9l',o.thread)).ok,true);
+ assert.ok((await f.read()).experiments[o.id].candidate);
+ assert.equal((await f.http('POST',{op:'expDecide',objective:o.id,n:1,pick:'direction',directionId:'branch'})).status,200);
+ let d=(await f.read()).experiments[o.id];const chosen=d.hypotheses.find(h=>h.source.directionId==='branch');
+ assert.equal(d.candidate,undefined);assert.equal(d.versions.find(v=>v.id==='v2').status,'proposed');assert.equal(d.versionRequest.hypothesisId,chosen.id);assert.equal(chosen.selection.state,'selected');assert.equal(d.hypotheses.find(h=>h.source.directionId==='backup').selection.state,'declined');
+ await f.tool('task',{},'codex',o.thread,'branch-version');assert.equal((await f.tool('version',{change:'Explicit fork',config:{delta:2},tier:'explore'},'codex',o.thread,'branch-version')).ok,true);
+ d=(await f.read()).experiments[o.id];assert.equal(d.versions.at(-1).hypothesisId,chosen.id);assert.deepEqual(d.upcoming.hypothesisIds,[chosen.id]);
+});

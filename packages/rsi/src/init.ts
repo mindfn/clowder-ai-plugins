@@ -198,7 +198,11 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
   if (submission.upcoming) {
     // A preparation plan cannot grant the owner's one-cycle runtime binding.
     const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, ...plan } = submission.upcoming;
+    const inherited = d.upcoming?.hypothesisIds ?? d.rounds.at(-1)?.decision?.hypothesisIds;
     d.upcoming = structuredClone(plan);
+    if (plan.hypothesisIds === undefined && inherited?.length) {
+      d.upcoming.hypothesisIds = inherited.filter((id: string) => d.hypotheses?.some((h: Data) => h.id === id && !h.archived));
+    }
   }
   const project = Object.keys(state.objectives).find((k) => state.objectives[k].some((o) => o.id === id))!;
   for (const doc of submission.docs || []) {

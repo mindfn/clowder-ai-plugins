@@ -142,6 +142,7 @@ export function viewModel(state: RsiState, view: string, query: Data = {}): any 
     rsiProject: at.project, rsiPick: at.pick || 'obj:cp-converge', rsiPicked: !!at.pick, tag: at.tag,
     rsiTab: query.tab || 'version',
     rsiExpSec: typeof query.expSec === 'string' ? query.expSec : '',
+    rsiHypothesis: typeof query.hypothesis === 'string' ? query.hypothesis : '',
     rsiEditGoal: query.editGoal === '1',
     rsiExecStage: typeof query.execStage === 'string' ? query.execStage : '',
     rsiSelO: query.selO || '', rsiSelE: query.selE || '', rsiSelC: query.selC || '',
@@ -697,6 +698,7 @@ function exp(): any {
           gov: govOf(r) || 'waiting' };
       }),
       data: Object.assign({}, v, {
+        hypothesisTitle: d.hypotheses?.find((h: Data) => h.id === v.hypothesisId)?.title || null,
         nodeState: meta.nodeState,
         outcome: meta.outcome,
         aspectKind: meta.aspectKind,
@@ -967,7 +969,7 @@ function exp(): any {
       });
     });
   };
-  const expSection = ['manage', 'execute'].includes(S.rsiExpSec) ? S.rsiExpSec : (rounds.length === 0 ? 'manage' : 'execute');
+  const expSection = ['manage', 'execute', 'hypotheses'].includes(S.rsiExpSec) ? S.rsiExpSec : (rounds.length === 0 ? 'manage' : 'execute');
   const snapshot = {
     version: cur.id,
     change: cur.change,
@@ -1674,11 +1676,38 @@ function exp(): any {
   const cTreeObj = rsiTree('rsiSelC', cNodes, { row: key(`C${latestCRev}`) });
   const cSel = cTreeObj.rows.find((x: Data) => x.key === cTreeObj.rowKey) || cTreeObj.rows[cTreeObj.rows.length - 1] || null;
 
+  const hypotheses = hypothesisViews(d).map((h: Data) => {
+    const cycleLink = (x: Data) => ({ n: x.n, tier: x.tier || null, tierLabel: x.plan?.tierRule?.label || tiersOf(d).find(t => t.id === x.tier)?.label || x.tier || null,
+      state: x.state, verdict: x.report?.verdict || null, scenario: x.scenario || null,
+      pick: `${key(x.version)}>c${x.k}.eval` });
+    const linkedRounds = rounds.filter((x: Data) => h.cycles.includes(x.n));
+    const parent = d.hypotheses?.find((x: Data) => x.id === h.parentHypothesisId);
+    const sourceRound = h.source.kind === 'direction' ? rounds.find((x: Data) => x.n === h.source.cycle) : null;
+    return { ...h,
+      group: ['archived','declined'].includes(h.status) ? 'parked' : h.status === 'untested' ? 'queued'
+        : h.status === 'negative' || ['tested','positive'].includes(h.status) && linkedRounds.at(-1)?.tier === tiersOf(d).at(-1)?.id ? 'closed' : 'active',
+      sourceCycles: sourceRound ? [cycleLink(sourceRound)] : [],
+      parents: parent ? [{ id: parent.id, title: parent.title }] : [],
+      children: (d.hypotheses || []).filter((x: Data) => x.parentHypothesisId === h.id).map((x: Data) => ({ id: x.id, title: x.title })),
+      baselines: h.baseVersion && d.versions.some((v: Data) => v.id === h.baseVersion) ? [{ id: h.baseVersion, pick: key(h.baseVersion) }] : [],
+      versionLinks: h.versions.map((id: string) => ({ id, pick: key(id) })),
+      cycleLinks: linkedRounds.map(cycleLink),
+      recentCycles: linkedRounds.slice(-3).map(cycleLink), moreCycles: Math.max(0, linkedRounds.length - 3),
+      recentVersions: h.versions.slice(-3).map((id: string) => ({ id, pick: key(id) })), moreVersions: Math.max(0, h.versions.length - 3),
+      stages: tiersOf(d).map(t => { const x = linkedRounds.filter((r: Data) => r.tier === t.id).at(-1);
+        return { id: t.id, label: t.label, verdict: x?.report?.verdict || null, state: x?.state || null }; }),
+    };
+  });
+  const linkedHypothesisIds = r ? r.hypothesisIds || [] : ver?.hypothesisId ? [ver.hypothesisId] : [];
   const abortedRound = [...d.rounds].reverse().find((r: Data) => r.aborted);
   const lastAbort = abortedRound && (abortedRound === d.rounds.at(-1) || o.state === 'paused') ? { ...abortedRound.aborted, cycle: abortedRound.n, note: abortedRound.aborted.note || '',
     cleanup: abortedRound.runs.filter((r: Data) => r.cancelResult).map((r: Data) => ({ run: r.id, jobId: r.jobId || null, ...r.cancelResult })) } : null;
   return { id: o.id, name: clipTitle(o.name, 64, o.id),
-    hypotheses: hypothesisViews(d), tiers: tiersOf(d), scenarios: d.policy.scenarios || [],
+    hypotheses, hypothesis: hypotheses.find((h: Data) => h.id === S.rsiHypothesis) || null,
+    hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),
+    hypothesisGroups: ['active','queued','closed','parked'].map(id => ({ id, items: hypotheses.filter((h: Data) => h.group === id) })),
+    linkedHypotheses: hypotheses.filter((h: Data) => linkedHypothesisIds.includes(h.id)).map((h: Data) => ({ id: h.id, title: h.title })),
+    tiers: tiersOf(d), scenarios: d.policy.scenarios || [],
     hypothesisVersions: d.versions.map((v: Data) => ({ id: v.id, hypothesisId: v.hypothesisId || null })),
     hypothesisCycles: d.rounds.map((r: Data) => ({ n: r.n, tier: r.tier || null, scenario: r.scenario || null, hypothesisIds: r.hypothesisIds || [] })),
     state: o.state, progress: readiness, lastAbort, stopReason: o.stopReason || null, closeoutReport, projectPath: o.projectPath, goal: o.goal, goalQuote, editingGoal: S.rsiEditGoal, execStatus, execFlow, thread: o.thread, next: next, now: now, tab: S.rsiTab, section: expSection, snapshot, hasRounds: rounds.length > 0, setup: rounds.length === 0,

@@ -9,8 +9,25 @@ export function collectHypotheses(d: Experiment, round: Data, now: number) {
     if (pool.some((h) => h.source.kind === 'direction' && h.source.cycle === round.n && h.source.directionId === direction.id && h.source.member === direction.by)) continue;
     pool.push({ id: `h-${randomUUID()}`, title: direction.title,
       source: { kind: 'direction', cycle: round.n, directionId: direction.id, member: direction.by },
+      ...((direction.baseVersion || round.version) ? { baseVersion: direction.baseVersion || round.version } : {}),
+      ...(round.hypothesisIds?.length === 1 ? { parentHypothesisId: round.hypothesisIds[0] } : {}),
+      ...(round.decision ? { selection: { state: round.decision.pick === 'direction' && round.decision.directionId === direction.id ? 'selected' : 'declined', cycle: round.n, by: round.decision.by, at: round.decision.at || now } } : {}),
       note: direction.why, createdAt: now });
   }
+}
+
+// Decisions affect future plans, never infer associations for completed history.
+export function decideHypotheses(d: Experiment, round: Data, now: number): string[] {
+  collectHypotheses(d, round, now);
+  const decision = round.decision;
+  const direction = decision.pick === 'direction' ? round.report?.directions?.find((x: Data) => x.id === decision.directionId) : undefined;
+  const selected = direction && (d.hypotheses || []).find((h: Data) => !h.archived && h.source.kind === 'direction' && h.source.cycle === round.n && h.source.directionId === direction.id && h.source.member === direction.by);
+  for (const h of d.hypotheses || []) if (h.source.kind === 'direction' && h.source.cycle === round.n) {
+    h.selection = { state: h === selected ? 'selected' : 'declined', cycle: round.n, by: decision.by, at: decision.at || now };
+  }
+  const ids = selected ? [selected.id] : decision.pick === 'same' ? [...(round.hypothesisIds || round.plan?.hypothesisIds || [])].filter(id => (d.hypotheses || []).some((h: Data) => h.id === id && !h.archived)) : [];
+  decision.hypothesisIds = ids;
+  return ids;
 }
 
 export function editHypothesis(d: Experiment, input: Data, by: string, now: number): Data {
@@ -43,7 +60,7 @@ export function hypothesisViews(d: Experiment) {
   return (d.hypotheses || []).map((h: Data) => {
     const rounds = d.rounds.filter((r: Data) => r.hypothesisIds?.includes(h.id));
     const latest = rounds.at(-1);
-    const status = h.archived ? 'archived' : !latest ? 'untested'
+    const status = h.archived ? 'archived' : !latest ? (h.selection?.state === 'declined' ? 'declined' : h.selection?.state === 'selected' ? 'selected' : 'untested')
       : ['running','evaluating','interrupted','aborting'].includes(latest.state) ? 'working'
       : latest.aborted?.reason === 'env' || latest.runs.some((r: Data) => r.error?.kind === 'env') ? 'blocked'
       : latest.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(latest.report?.verdict) ? 'negative'

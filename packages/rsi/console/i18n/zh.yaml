@@ -1277,6 +1277,34 @@ reservedIssue:
   scheduled: "与本轮外层种子重叠：{0}"
 
 hypothesis:
+  moreCycles: "另 {0} 轮"
+  moreVersions: "另 {0} 个版本"
+  stage: "{0} · {1}"
+  group:
+    active: 推进中
+    queued: 待验证
+    closed: 已收官
+    parked: 未采纳或搁置
+  groupEmpty: 暂无
+  back: 返回假设池
+  validation: 层级验证
+  origin: 来源与基线
+  outputs: 产出版本
+  children: 衍生假设
+  related: 关联假设
+  none: 暂无衍生假设
+  result:
+    keep: 保留
+    rollback: 回退
+    sunset: 淘汰
+    insufficient: 证据不足
+    baseline: 基线
+    tune: 继续调整
+    running: 运行中
+    evaluating: 待结论
+    interrupted: 已中断
+    aborted: 已中止
+    pending: 未验证
   prerequisite: "需有 {0} 层级的有效证据"
   scenariosText: 场景（逗号分隔）
   cards: 预计卡数
@@ -1309,6 +1337,8 @@ hypothesis:
     fresh: 使用新种子
     fixed: 沿用固定种子
   status:
+    selected: 已选定
+    declined: 未采纳
     archived: 已搁置
     untested: 未验证
     working: 验证中

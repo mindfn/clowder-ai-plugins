@@ -1,4 +1,4 @@
-import { collectHypotheses } from './hypotheses.js';
+import { collectHypotheses, decideHypotheses } from './hypotheses.js';
 import { tierOf, screeningRound, tierEvidence } from './tiers.js';
 import { progress } from './progress.js';
 import { AUTO, clipTitle, enqueue, mention, message, REPAIR_DEFAULT, STOP_TARGET, syncObjective } from './init.js';
@@ -868,6 +868,7 @@ function decideAtNight(state: RsiState, d: Experiment, round: Data, now: number)
   if (!auto.length || d.upcoming?.requiresExplicitPlan === 'explicitSeeds' || d.objective.state !== 'pending' || !insideWindow(d.policy.schedule, now)) return;
   if (d.candidate) {
     round.decision = { pick: 'same', note: '有候选：直接换新种子复验', by: 'RSI', at: now };
+    decideHypotheses(d, round, now);
     d.objective.state = 'running';
     message(state, d, now, `第 ${round.n} 周期：有候选，直接换新种子复验`, needsCycleVars(d) ? '复验计划已就绪；因已启用每轮前绑定 cycleVars 门禁，待绑定本轮参数后启动。' : '复验只换种子、不改任何东西，不用等人：下一周期跑确认。', 'plan');
     notifyAwaitingCycleVars(state, d, now, `第 ${round.n} 周期已排入候选确认计划`);
@@ -883,7 +884,7 @@ function decideAtNight(state: RsiState, d: Experiment, round: Data, now: number)
 
 // A pick that changes something asks the governance member for its version, whether made on the page or by the night's rules.
 export function requestVersion(state: RsiState, d: Experiment, round: Data, now = Date.now()) {
-  collectHypotheses(d, round, now);
+  decideHypotheses(d, round, now);
   const direction = round.report.directions.find((x: Data) => x.id === round.decision.directionId);
   // An execution fix must not change what is measured: its version replaces the default directly instead of competing with it.
   const direct = direction?.kind === 'execution';
@@ -915,6 +916,7 @@ export function propose(state: RsiState, d: Experiment, input: Data, catId: stri
 export function decideByDefault(state: RsiState, d: Experiment, round: Data, now: number) {
   if ((Array.isArray(round.plan?.reservedSeeds) && round.plan.reservedSeeds.length && !d.candidate) || d.upcoming?.requiresExplicitPlan || d.policy?.requireCycleVars || d.upcoming && tierOf(d, d.upcoming)?.requireCycleVars) return;
   round.decision = { pick: 'same', note: `${DECISION_WAIT / 60_000} 分钟没人回应，按当前计划继续`, by: 'RSI', at: now };
+  decideHypotheses(d, round, now);
   d.objective.state = 'running';
   message(state, d, now, `第 ${round.n} 周期：没人回应，按当前计划继续`, d.candidate ? '下一周期换新种子复验候选。' : '下一周期按同样的组换新种子再跑一轮，不改任何东西。下一个结论出来时可以再选方向。', 'plan');
   syncObjective(state, d);

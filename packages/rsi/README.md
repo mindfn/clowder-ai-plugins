@@ -103,3 +103,9 @@ npm test
 Hypotheses are persisted on the objective shard. Analysis directions (`code`, `variable`, `discriminate`) enter automatically by provenance; owner Console and delegated `rsi_operate(op="hypothesis")` support creation, editing and archiving. Status is projected from associated evidence, with environment failures distinct from negative findings.
 
 Step 5 accepts an experiment specification (`tiers`, optional `scenarios`). `progress()` applies tier requirements and prerequisite evidence to both manual and scheduled starts. Cycles freeze their tier rules and associations; old records remain unlinked. The default is the unchanged explore/confirm behavior. See `skills/rsi/SKILL.md` for the complete schema and same-version tier advancement workflow. Parallel cycles and the validation matrix remain out of this release.
+
+### Explicit adoption and hypothesis relations (alpha.140)
+
+An owner or delegated manager may promote a non-candidate `proposed` version with an explicit `note` when that version has completed real `keep` evidence after its latest negative conclusion. Control-only participation against another candidate, missing measurements, environmental failures and aborted cycles do not qualify. Existing candidate tier gates and automatic adoption rules remain unchanged.
+
+New direction hypotheses record their explicit baseline and single parent hypothesis when known. Decisions distinguish selected directions from declined alternatives; chosen versions and subsequent Step 5 plans inherit those associations when omitted (an explicit `hypothesisIds: []` unlinks a plan). The Hypotheses view groups compact summaries and links origin, versions, tier outcomes and descendants; version/cycle details link back by title. Historical missing associations remain unlinked.

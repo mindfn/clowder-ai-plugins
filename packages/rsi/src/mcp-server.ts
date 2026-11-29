@@ -256,7 +256,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         jobId: { type: 'string', minLength: 1, description: 'confirmCleanup 必填：已在外部确认结束/清理的原 jobId，必须与状态一致。' },
         pick: { type: 'string', enum: ['direction', 'same', 'info', 'addVar', 'metric', 'goal'], description: 'expDecide 的决策类型。' },
         directionId: { type: 'string', minLength: 1, description: 'expDecide pick="direction" 时的方向 ID。' },
-        note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote / abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
+        note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote（非候选 proposed 版本必填晋升依据，最多 240 字）/ abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
         hypothesisId: { type: 'string', description: 'hypothesis 编辑/搁置已有假设时传入；新建时省略。' },
         title: { type: 'string', minLength: 1, maxLength: 240, description: 'hypothesis 的可验证问题或 requestVersion 的登记标题。' },

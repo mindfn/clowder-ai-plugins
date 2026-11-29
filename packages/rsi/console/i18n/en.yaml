@@ -1277,6 +1277,34 @@ reservedIssue:
   scheduled: "Overlaps this cycle's outer seeds: {0}"
 
 hypothesis:
+  moreCycles: "{0} more cycles"
+  moreVersions: "{0} more versions"
+  stage: "{0} · {1}"
+  group:
+    active: In progress
+    queued: To validate
+    closed: Concluded
+    parked: Declined or archived
+  groupEmpty: None
+  back: Back to hypotheses
+  validation: Tier validation
+  origin: Origin & baseline
+  outputs: Produced versions
+  children: Derived hypotheses
+  related: Linked hypotheses
+  none: No derived hypotheses
+  result:
+    keep: Keep
+    rollback: Rollback
+    sunset: Retired
+    insufficient: Insufficient evidence
+    baseline: Baseline
+    tune: Tune
+    running: Running
+    evaluating: Awaiting conclusion
+    interrupted: Interrupted
+    aborted: Aborted
+    pending: Untested
   prerequisite: "Requires evidence from {0}"
   scenariosText: Scenarios (comma separated)
   cards: Planned cards
@@ -1309,6 +1337,8 @@ hypothesis:
     fresh: Fresh seeds
     fixed: Fixed seeds
   status:
+    selected: Selected
+    declined: Declined
     archived: Archived
     untested: Untested
     working: In progress

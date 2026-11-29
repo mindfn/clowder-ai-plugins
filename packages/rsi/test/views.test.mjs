@@ -2227,3 +2227,21 @@ test('unified roundMetrics / roundMetricVersion keeps compare table cross-scale 
   const swappedVm = viewModel(state, 'exp', { project, pick: `obj:${id}`, selO: `${id}/v2>c1.eval` });
   assert.equal(swappedVm.cycle.compare.metrics[0].id, 'qps');
 });
+
+test('alpha.140 hypothesis navigation projects provenance and reverse links without inventing historical associations',()=>{
+ const fixture=createFixtures(now),{state}=fixture;state.experiments['cp-converge']=fixture.templates['cp-converge'];const d=state.experiments['cp-converge'];const r=d.rounds.at(-1),v=d.versions.find(v=>v.id===r.version);
+ d.hypotheses=[{id:'root',title:'Initial bottleneck',source:{kind:'manual',by:'owner'},createdAt:1},
+ {id:'selected',title:'Batch requests to improve throughput',baseVersion:d.versions[0].id,parentHypothesisId:'root',source:{kind:'direction',cycle:r.n,directionId:'main',member:'a'},selection:{state:'selected'},note:'Long detailed rationale',createdAt:2},
+ {id:'alt',title:'Alternative not adopted',source:{kind:'manual',by:'owner'},selection:{state:'declined'},createdAt:3}];
+ r.hypothesisIds=['selected'];v.hypothesisId='selected';
+ state.objectives.cartpole.push({id:'cp-converge',name:'Hypotheses fixture',mode:'exp',state:'pending',parent:null});
+ const before=structuredClone(state),query={project:'cartpole',pick:'obj:cp-converge',expSec:'hypotheses',hypothesis:'selected'};
+ const vm=viewModel(state,'exp',query);assert.equal(vm.section,'hypotheses');assert.equal(vm.hypothesis.title,d.hypotheses[1].title);
+ assert.equal(vm.hypothesis.parents[0].title,'Initial bottleneck');assert.equal(vm.hypothesis.baselines[0].id,d.versions[0].id);
+ assert.equal(vm.hypothesis.versionLinks[0].id,v.id);assert.equal(vm.hypothesis.cycleLinks[0].n,r.n);
+ assert.equal(vm.hypothesisGroups.find(g=>g.id==='parked').items[0].id,'alt');
+ const cycle=viewModel(state,'exp',{...query,expSec:'execute',selO:vm.hypothesis.cycleLinks[0].pick});assert.equal(cycle.cycle.n,r.n);assert.equal(cycle.linkedHypotheses[0].title,d.hypotheses[1].title);
+ const version=viewModel(state,'exp',{...query,expSec:'execute',selO:vm.hypothesis.versionLinks[0].pick});assert.equal(version.ver.id,v.id);assert.equal(version.linkedHypotheses[0].id,'selected');
+ const old=viewModel(state,'exp',{...query,expSec:'execute',selO:`cp-converge/${d.versions[0].id}`});assert.deepEqual(old.linkedHypotheses,[]);
+ assert.equal(vm.hypothesisDetail.length,1);assert.deepEqual(state,before);
+});

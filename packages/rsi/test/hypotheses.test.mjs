@@ -124,3 +124,18 @@ test('bounded fingerprints include inherited defaults, actual file contents and 
  const large=executionParameters({config:'config.json'},group,r.plan,{payload:'x'.repeat(530*1024)},'actual-checkout');
  assert.ok(JSON.stringify(large).length<600);assert.equal(large.base,undefined);
 });
+
+test('alpha.140 decisions preserve explicit ancestry, distinguish alternatives and never backfill historical cycles', async()=>{
+ const {decideHypotheses}=await import('../dist/hypotheses.js');
+ const d=fixture(),round={n:4,version:'v2',state:'done',runs:[],hypothesisIds:['h1'],report:{directions:[
+  {id:'main',by:'a',kind:'code',title:'Main',why:'Measured bottleneck'},
+  {id:'alt',by:'a',kind:'variable',title:'Alternative',why:'Another possibility'}]},decision:{pick:'direction',directionId:'main',by:'owner',at:10}};
+ d.rounds=[round];const ids=decideHypotheses(d,round,10),main=d.hypotheses.find(h=>h.id===ids[0]),alt=d.hypotheses.at(-1);
+ assert.equal(main.baseVersion,'v2');assert.equal(main.parentHypothesisId,'h1');assert.equal(main.selection.state,'selected');assert.equal(alt.selection.state,'declined');
+ assert.deepEqual(round.hypothesisIds,['h1']);assert.deepEqual(round.decision.hypothesisIds,[main.id]);
+ assert.equal(hypothesisViews(d).find(h=>h.id===main.id).status,'selected');
+ assert.equal(hypothesisViews(d).find(h=>h.id===alt.id).status,'declined');
+ round.decision={pick:'same',by:'owner',at:11};assert.deepEqual(decideHypotheses(d,round,11),['h1']);
+ delete round.hypothesisIds;delete round.version;assert.deepEqual(decideHypotheses(d,round,12),[]);
+ assert.equal(round.hypothesisIds,undefined);assert.equal(d.hypotheses.length,3);
+});

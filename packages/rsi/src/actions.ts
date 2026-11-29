@@ -1,4 +1,5 @@
-import { editHypothesis } from './hypotheses.js';
+import { manualPromotionEvidence } from './promotion.js';
+import { decideHypotheses, editHypothesis } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
 import { askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
@@ -26,7 +27,9 @@ function touched(state: RsiState, d: Experiment, item: Data, now: number, what: 
 
 function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: number) {
   d.objective.state = 'running';
-  if (d.candidate || round.decision.pick === 'same') {
+  const direction = round.report.directions.find((x: Data) => x.id === round.decision.directionId);
+  // Legacy untyped decisions continue confirming a winner; an explicit typed direction starts its own experiment.
+  if (round.decision.pick === 'same' || d.candidate && round.decision.pick === 'direction' && !direction?.kind) {
     // A same decision accepts the already prepared successor. It cannot replace the
     // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
     if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
@@ -36,6 +39,8 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
         ? { ...basePlan, seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
         : { ...basePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
     }
+    const hypothesisIds = decideHypotheses(d, round, now);
+    if (d.upcoming && d.upcoming.hypothesisIds === undefined && hypothesisIds.length) d.upcoming.hypothesisIds = hypothesisIds;
     const awaitingExplicitPlan = d.upcoming?.requiresExplicitPlan === 'explicitSeeds';
     message(state, d, now, awaitingExplicitPlan ? '下一周期待提交显式计划' : d.candidate ? '下一周期：确认赢家' : '下一周期：当前版本对照',
       awaitingExplicitPlan ? '请在第 5 步提交下一周期的分组和种子，再按要求绑定本轮参数。' : needsCycleVars(d) ? '下一周期计划已就绪；因已启用每轮前绑定 cycleVars 门禁，待绑定本轮参数后启动。' : '在已确认的时段运行，也可点「跑一轮」。', 'plan');
@@ -43,6 +48,9 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
     syncObjective(state, d);
     return;
   }
+  const previousCandidate = d.versions.find((v: Data) => v.id === d.candidate?.version);
+  if (previousCandidate?.status === 'candidate' && !previousCandidate.current) previousCandidate.status = 'proposed';
+  delete d.candidate;
   requestVersion(state, d, round, now);
 }
 
@@ -766,6 +774,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (canRedecide && !round.decision.deferred && d.objective.state === 'paused') return { error: 'Objective is not active', status: 409 };
       if (canRedecide) delete d.versionRequest;
       round.decision = { pick: body.pick, directionId: body.directionId ?? null, note: body.note ?? '', by: actor, at: now };
+      decideHypotheses(d, round, now);
       const n = round.n + 1, current = round.plan.groups[0];
       if (d.objective.projectPath) {
         if (d.objective.state === 'paused') {
@@ -946,7 +955,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (['done', 'retired'].includes(d.objective.state)) {
         return { error: `Cannot promote version while objective is ${d.objective.state}`, status: 409 };
       }
-      if (d.rounds.some((r: Data) => ['running', 'evaluating'].includes(r.state)) || d.versionRequest) {
+      if (d.rounds.some((r: Data) => ['running', 'evaluating', 'aborting'].includes(r.state)) || d.versionRequest) {
         return { error: '当前有运行中、评估中或出版本中的周期任务，请等当前阶段完成后再晋升默认版本', status: 409 };
       }
       const candidate = d.candidate;
@@ -961,7 +970,9 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       const previous = d.objective.currentVersion;
       const isCandidatePromote = !!candidate && candidate.version === version.id;
       if (!isCandidatePromote && version.status !== 'confirmed') {
-        return { error: 'Only the active candidate or a previously confirmed version can be promoted', status: 409 };
+        if (version.status !== 'proposed' || !note || !manualPromotionEvidence(d, version.id).length) {
+          return { error: 'Proposed version adoption requires an explicit note and completed real keep evidence after any negative conclusion', status: 409 };
+        }
       }
       if (isCandidatePromote && d.policy.tiers) {
         const top = tiersOf(d).at(-1)!;

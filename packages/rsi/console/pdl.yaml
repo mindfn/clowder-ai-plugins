@@ -361,6 +361,8 @@ views:
                 label: t:rsi.exp.sec.manage
               - v: execute
                 label: t:rsi.exp.sec.execute
+              - v: hypotheses
+                label: t:rsi.hypothesis.pool
             act: plugSet
             args:
               k: expSec
@@ -371,6 +373,370 @@ views:
             args:
               k: _r
               v: ""
+      - type: each
+        from:
+          - {}
+        when:
+          of: $.exp.section
+          map:
+            hypotheses: true
+            _: false
+        blocks:
+          - type: section
+            title: t:rsi.hypothesis.pool
+            actions:
+              - type: button
+                label: t:rsi.hypothesis.create
+                act: dialog
+                args:
+                  kind: rsiHypothesis
+                  objective: $.exp.id
+            blocks:
+              - type: notice
+                when: "!$.exp.hypotheses"
+                text: t:rsi.hypothesis.empty
+                tone: info
+              - type: each
+                from: $.exp.hypothesisGroups
+                when: "!$.exp.hypothesis"
+                blocks:
+                  - type: section
+                    title:
+                      t: rsi.hypothesis.group
+                      args:
+                        - "@id"
+                    blocks:
+                      - type: text
+                        when: "!@items"
+                        text: t:rsi.hypothesis.groupEmpty
+                        faint: true
+                      - type: each
+                        from: "@items"
+                        blocks:
+                          - type: box
+                            blocks:
+                              - type: toolbar
+                                left:
+                                  - type: button
+                                    label: "@title"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                                right:
+                                  - type: status
+                                    text:
+                                      t: rsi.hypothesis.status
+                                      args:
+                                        - "@status"
+                              - type: toolbar
+                                left:
+                                  - type: each
+                                    from: "@recentVersions"
+                                    control:
+                                      type: button
+                                      label: "@id"
+                                      act: plugSet
+                                      args:
+                                        k: selO
+                                        v: "@pick"
+                                        also:
+                                          expSec: execute
+                                          tab: version
+                                  - type: each
+                                    from: "@recentCycles"
+                                    control:
+                                      type: button
+                                      label:
+                                        t: rsi.hypothesis.cycle
+                                        args:
+                                          - "@n"
+                                      act: plugSet
+                                      args:
+                                        k: selO
+                                        v: "@pick"
+                                        also:
+                                          expSec: execute
+                                          tab: version
+                                  - type: button
+                                    when: "@moreCycles"
+                                    label:
+                                      t: rsi.hypothesis.moreCycles
+                                      args:
+                                        - "@moreCycles"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                                  - type: button
+                                    when: "@moreVersions"
+                                    label:
+                                      t: rsi.hypothesis.moreVersions
+                                      args:
+                                        - "@moreVersions"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                              - type: toolbar
+                                items:
+                                  - type: each
+                                    from: "@stages"
+                                    control:
+                                      type: status
+                                      text:
+                                        t: rsi.hypothesis.stage
+                                        args:
+                                          - "@label"
+                                          - of: "@verdict"
+                                            map:
+                                              keep: t:rsi.hypothesis.result.keep
+                                              rollback: t:rsi.hypothesis.result.rollback
+                                              sunset: t:rsi.hypothesis.result.sunset
+                                              insufficient: t:rsi.hypothesis.result.insufficient
+                                              baseline: t:rsi.hypothesis.result.baseline
+                                              tune: t:rsi.hypothesis.result.tune
+                                              _:
+                                                of: "@state"
+                                                map:
+                                                  running: t:rsi.hypothesis.result.running
+                                                  evaluating: t:rsi.hypothesis.result.evaluating
+                                                  interrupted: t:rsi.hypothesis.result.interrupted
+                                                  aborted: t:rsi.hypothesis.result.aborted
+                                                  _: t:rsi.hypothesis.result.pending
+              - type: each
+                from: $.exp.hypothesisDetail
+                blocks:
+                  - type: toolbar
+                    left:
+                      - type: button
+                        label: t:rsi.hypothesis.back
+                        act: plugSet
+                        args:
+                          k: hypothesis
+                          v: ""
+                    right:
+                      - type: button
+                        label: t:rsi.hypothesis.edit
+                        act: dialog
+                        args:
+                          kind: rsiHypothesis
+                          objective: $.exp.id
+                          hypothesisId: "@id"
+                          title: "@title"
+                          note: "@note"
+                          scenariosText: "@scenariosText"
+                          cards: "@budget.cards"
+                          minutes: "@budget.minutes"
+                          cardHours: "@budget.cardHours"
+                      - type: button
+                        when: "!@archived"
+                        label: t:rsi.hypothesis.archive
+                        act: plugin
+                        args:
+                          request: hypothesisArchive
+                          objective: $.exp.id
+                          hypothesisId: "@id"
+                          archived: true
+                      - type: button
+                        when: "@archived"
+                        label: t:rsi.hypothesis.restore
+                        act: plugin
+                        args:
+                          request: hypothesisArchive
+                          objective: $.exp.id
+                          hypothesisId: "@id"
+                          archived: false
+                  - type: label
+                    text: "@title"
+                  - type: status
+                    text:
+                      t: rsi.hypothesis.status
+                      args:
+                        - "@status"
+                  - type: section
+                    title: t:rsi.hypothesis.origin
+                    blocks:
+                      - type: text
+                        text:
+                          t: rsi.hypothesis.source
+                          args:
+                            - "@source.kind"
+                            - "@source.by"
+                            - "@source.cycle"
+                            - "@source.member"
+                      - type: each
+                        from: "@sourceCycles"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label:
+                                  t: rsi.hypothesis.cycle
+                                  args:
+                                    - "@n"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@pick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                      - type: each
+                        from: "@baselines"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label: "@id"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@pick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                      - type: each
+                        from: "@parents"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label: "@title"
+                                act: plugSet
+                                args:
+                                  k: hypothesis
+                                  v: "@id"
+                                  also:
+                                    expSec: hypotheses
+                      - type: text
+                        when: "!@baselines"
+                        text: t:rsi.hypothesis.unlinked
+                        faint: true
+                  - type: section
+                    title: t:rsi.hypothesis.outputs
+                    blocks:
+                      - type: toolbar
+                        left:
+                          - type: each
+                            from: "@versionLinks"
+                            control:
+                              type: button
+                              label: "@id"
+                              act: plugSet
+                              args:
+                                k: selO
+                                v: "@pick"
+                                also:
+                                  expSec: execute
+                                  tab: version
+                      - type: text
+                        when: "!@versionLinks"
+                        text: t:rsi.hypothesis.unlinked
+                        faint: true
+                  - type: section
+                    title: t:rsi.hypothesis.validation
+                    blocks:
+                      - type: each
+                        from: "@stages"
+                        blocks:
+                          - type: text
+                            parts:
+                              - text: "@label"
+                              - text:
+                                  of: "@verdict"
+                                  map:
+                                    keep: t:rsi.hypothesis.result.keep
+                                    rollback: t:rsi.hypothesis.result.rollback
+                                    sunset: t:rsi.hypothesis.result.sunset
+                                    insufficient: t:rsi.hypothesis.result.insufficient
+                                    baseline: t:rsi.hypothesis.result.baseline
+                                    tune: t:rsi.hypothesis.result.tune
+                                    _:
+                                      of: "@state"
+                                      map:
+                                        running: t:rsi.hypothesis.result.running
+                                        evaluating: t:rsi.hypothesis.result.evaluating
+                                        interrupted: t:rsi.hypothesis.result.interrupted
+                                        aborted: t:rsi.hypothesis.result.aborted
+                                        _: t:rsi.hypothesis.result.pending
+                      - type: each
+                        from: "@cycleLinks"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label:
+                                  t: rsi.hypothesis.cycle
+                                  args:
+                                    - "@n"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@pick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                            right:
+                              - type: text
+                                text: "@tierLabel"
+                              - type: text
+                                text: "@scenario"
+                                when: "@scenario"
+                              - type: status
+                                text:
+                                  t: rsi.exp.verdict
+                                  args:
+                                    - "@verdict"
+                                when: "@verdict"
+                      - type: text
+                        when: "!@cycleLinks"
+                        text: t:rsi.hypothesis.unlinked
+                        faint: true
+                  - type: section
+                    title: t:rsi.hypothesis.children
+                    blocks:
+                      - type: each
+                        from: "@children"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label: "@title"
+                                act: plugSet
+                                args:
+                                  k: hypothesis
+                                  v: "@id"
+                                  also:
+                                    expSec: hypotheses
+                      - type: text
+                        when: "!@children"
+                        text: t:rsi.hypothesis.none
+                        faint: true
+                  - type: disclosure
+                    key: rsi-hypothesis-notes
+                    title: t:rsi.hypothesis.note
+                    blocks:
+                      - type: text
+                        when: "@scenariosText"
+                        text: "@scenariosText"
+                      - type: text
+                        when: "@budget"
+                        text:
+                          t: rsi.hypothesis.budget
+                          args:
+                            - "@budget.cards"
+                            - "@budget.minutes"
+                            - "@budget.cardHours"
+                      - type: text
+                        text: "@note"
+                        when: "@note"
       - type: each
         from:
           - {}
@@ -419,83 +785,6 @@ views:
                   request: goalEdit
                   objective: $.exp.id
           - type: section
-            title: t:rsi.hypothesis.pool
-            actions:
-              - type: button
-                label: t:rsi.hypothesis.create
-                act: dialog
-                args:
-                  kind: rsiHypothesis
-                  objective: $.exp.id
-            blocks:
-              - type: notice
-                when: "!$.exp.hypotheses"
-                text: t:rsi.hypothesis.empty
-                tone: info
-              - type: each
-                from: $.exp.hypotheses
-                blocks:
-                  - type: box
-                    blocks:
-                      - type: label
-                        text: "@title"
-                      - type: toolbar
-                        left:
-                          - type: status
-                            text:
-                              t: rsi.hypothesis.status
-                              args: ["@status"]
-                        right:
-                          - type: button
-                            label: t:rsi.hypothesis.edit
-                            act: dialog
-                            args:
-                              kind: rsiHypothesis
-                              objective: $.exp.id
-                              hypothesisId: "@id"
-                              title: "@title"
-                              note: "@note"
-                              scenariosText: "@scenariosText"
-                              cards: "@budget.cards"
-                              minutes: "@budget.minutes"
-                              cardHours: "@budget.cardHours"
-                          - type: button
-                            when: "!@archived"
-                            label: t:rsi.hypothesis.archive
-                            act: plugin
-                            args:
-                              request: hypothesisArchive
-                              objective: $.exp.id
-                              hypothesisId: "@id"
-                              archived: true
-                          - type: button
-                            when: "@archived"
-                            label: t:rsi.hypothesis.restore
-                            act: plugin
-                            args:
-                              request: hypothesisArchive
-                              objective: $.exp.id
-                              hypothesisId: "@id"
-                              archived: false
-                      - type: text
-                        when: "@scenariosText"
-                        text: "@scenariosText"
-                      - type: text
-                        when: "@budget"
-                        text:
-                          t: rsi.hypothesis.budget
-                          args: ["@budget.cards", "@budget.minutes", "@budget.cardHours"]
-                      - type: text
-                        text: "@id"
-                        faint: true
-                      - type: text
-                        text: "@note"
-                        when: "@note"
-                      - type: text
-                        text:
-                          t: rsi.hypothesis.source
-                          args: ["@source.kind", "@source.by", "@source.cycle", "@source.member"]
-          - type: section
             title: t:rsi.hypothesis.specification
             blocks:
               - type: each
@@ -532,39 +821,6 @@ views:
                 blocks:
                   - type: text
                     text: "@"
-              - type: disclosure
-                key: rsi-hypothesis-links
-                title: t:rsi.hypothesis.links
-                blocks:
-                  - type: each
-                    from: $.exp.hypothesisVersions
-                    blocks:
-                      - type: text
-                        parts:
-                          - text: "@id"
-                          - text: "@hypothesisId"
-                            when: "@hypothesisId"
-                          - text: t:rsi.hypothesis.unlinked
-                            when: "!@hypothesisId"
-                  - type: each
-                    from: $.exp.hypothesisCycles
-                    blocks:
-                      - type: text
-                        parts:
-                          - text:
-                              t: rsi.hypothesis.cycle
-                              args: ["@n"]
-                          - text: "@tier"
-                            when: "@tier"
-                          - text: "@scenario"
-                            when: "@scenario"
-                          - text: t:rsi.hypothesis.unlinked
-                            when: "!@hypothesisIds"
-                      - type: each
-                        from: "@hypothesisIds"
-                        blocks:
-                          - type: text
-                            text: "@"
           - type: section
             title: t:rsi.exp.sec.execStatus
             actions:
@@ -1460,6 +1716,8 @@ views:
               node:
                 label:
                   - text: "@id"
+                  - text: "@hypothesisTitle"
+                    when: "@hypothesisTitle"
                 state: "@nodeState"
                 pressed: "@nodeSelected"
                 act: plugSet
@@ -1625,6 +1883,24 @@ views:
                       args:
                         - $.exp.step
             blocks:
+              - type: section
+                title: t:rsi.hypothesis.related
+                blocks:
+                  - type: each
+                    from: $.exp.linkedHypotheses
+                    blocks:
+                      - type: button
+                        label: "@title"
+                        act: plugSet
+                        args:
+                          k: hypothesis
+                          v: "@id"
+                          also:
+                            expSec: hypotheses
+                  - type: text
+                    when: "!$.exp.linkedHypotheses"
+                    text: t:rsi.hypothesis.unlinked
+                    faint: true
               - type: each
                 from:
                   - {}
@@ -7318,6 +7594,7 @@ requests:
       pick: state.pick
       tab: state.tab
       expSec: state.expSec
+      hypothesis: state.hypothesis
       editGoal: state.editGoal
       execStage: state.execStage
       selO: state.selO
