@@ -176,3 +176,11 @@ The demonstration project ran with `codex` preparing and `kimi` evaluating: init
 An abort during async `submit` waits for its job ID under the submit's existing timeout; only submissions without a timeout get a 30-second abort grace. A long registered timeout therefore also bounds cancellation latency. Opus reported the live executor's timeout as 4500 seconds (75 minutes); a stuck submit could postpone cleanup that long. Source: review message `0001795872340418-000369-2ebf194a` (2026-11-28), scope `official.rsi@0.1.0-alpha.137`.
 
 Follow-up: consider a separate, shorter abort acknowledgement limit. Cutting that wait may lose a remotely started job's ID, so timeout must retain an explicit “cleanup unconfirmed” result. This is recorded for later design and does not change alpha.137's reviewed cancellation policy.
+
+
+## alpha.140 review follow-ups (non-blocking)
+
+Source: Opus review `0001795974484382-000366-a9216adf` (2026-11-29).
+
+- Non-direction decisions (`info/addVar/metric/goal`, and `same`) currently mark newly collected alternative directions as declined. These alternatives were not necessarily compared or rejected. Follow-up: distinguish deferred questions from rejected alternatives and set declined only when a direction is explicitly chosen. Historical decisions must not be guessed or rewritten.
+- Automatic `sliceGuardsPass` requires every declared guarded slice table. A cycle intentionally limited to a sustained window cannot satisfy this gate when an overload table is also declared. Follow-up: define explicit scenario-scoped requirements before relaxing the automatic tier gate. Manual group adoption checks scalar guards and records its precise source; it does not treat absent scenario tables as measured passes.

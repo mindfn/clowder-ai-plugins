@@ -258,6 +258,8 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         directionId: { type: 'string', minLength: 1, description: 'expDecide pick="direction" 时的方向 ID。' },
         note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote（非候选 proposed 版本必填晋升依据，最多 240 字）/ abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
+        cycle: { type: 'integer', minimum: 1, description: 'promote 手动采用的实测周期；省略时取该版本最近一轮。' },
+        group: { type: 'string', minLength: 1, description: 'promote 手动采用的实测组 ID；只有唯一候选组时可省略。采用后派生带该组变量的新默认版本。' },
         hypothesisId: { type: 'string', description: 'hypothesis 编辑/搁置已有假设时传入；新建时省略。' },
         title: { type: 'string', minLength: 1, maxLength: 240, description: 'hypothesis 的可验证问题或 requestVersion 的登记标题。' },
         baseVersion: { type: 'string', minLength: 1, description: 'requestVersion 必填：已存在的谱系父版本。' },

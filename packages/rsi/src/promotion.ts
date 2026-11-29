@@ -1,18 +1,41 @@
+import { fingerprint, plannedParameters, parametersMatch } from './parameters.js';
 import type { Data, Experiment } from './types.js';
 
-// Explicit human adoption is a separate path from automatic tier promotion.
-// It still needs completed measurements for this version, not a peer/control's keep.
-export function manualPromotionEvidence(d: Experiment, version: string): number[] {
-  const groups = (r: Data): Data[] => (r.plan?.groups || []).filter((g: Data) => g.version === version &&
-    ((!g.control && g.id !== 'control') || r.plan.groups.every((x: Data) => x.version === version)));
-  const rounds = d.rounds.filter((r: Data) => groups(r).length).sort((a: Data,b: Data) => a.n-b.n);
+export interface ManualAdoption {
+  vars: Data;
+  source: { version: string; cycle: number; group: string; evidence: 'plan' | 'parameters' };
+}
+
+// Human adoption identifies a measured arm, not just a code version. In particular,
+// two non-control arms of the same version cannot share a whole-cycle keep verdict.
+export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?: number, groupId?: string): ManualAdoption | null {
+  const version = d.versions.find((v: Data) => v.id === versionId);
+  if (!version) return null;
+  const candidates = (r: Data): Data[] => (r.plan?.groups || []).filter((g: Data) => !g.control && g.id !== 'control');
+  const rounds = d.rounds.filter((r: Data) => candidates(r).some((g: Data) => g.version === versionId)).sort((a: Data,b: Data) => a.n-b.n);
+  const round = cycle === undefined ? rounds.at(-1) : rounds.find((r: Data) => r.n === cycle);
+  if (!round) return null;
+  const arms = candidates(round);
+  const group = groupId === undefined ? (arms.length === 1 ? arms[0] : undefined) : arms.find((g: Data) => g.id === groupId);
+  if (!group || group.version !== versionId) return null;
   const veto = rounds.filter((r: Data) => r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict)).at(-1)?.n ?? -1;
-  return rounds.filter((r: Data) => {
-    if (r.n <= veto || r.state !== 'done' || r.aborted || r.report?.verdict !== 'keep' || !r.plan.seeds?.length) return false;
-    const targets = groups(r);
-    const otherCandidates = r.plan.groups.some((g: Data) => !g.control && g.id !== 'control' && g.version !== version);
-    return targets.some((g: Data) => (!otherCandidates || r.report.compare?.groups?.some((c: Data) => c.group === g.id && c.eligible && c.beatsControl)) &&
-      r.plan.seeds.every((seed: number) => r.runs?.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true && !run.error)) &&
-      !r.runs?.some((run: Data) => run.group === g.id && (run.error || run.state !== 'done' || run.evidence !== true)));
-  }).map((r: Data) => r.n);
+  if (round.n <= veto || round.state !== 'done' || round.aborted || round.report?.verdict !== 'keep' || !round.plan.seeds?.length) return null;
+  if (arms.length !== 1 && !round.report.compare?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
+  if (!round.runs?.length || round.runs.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return null;
+  if (!round.plan.groups.every((g: Data) => round.plan.seeds.every((seed: number) => round.runs.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;
+  const runs = round.runs.filter((run: Data) => run.group === group.id);
+  const metrics = round.metrics || d.metricHistory?.find((m: Data) => m.version === round.metricVersion) || (!round.metricVersion || round.metricVersion === d.metrics.version ? d.metrics : undefined);
+  if (!metrics) return null;
+  const guards = metrics.items.filter((m: Data) => m.guard);
+  if (runs.some((run: Data) => guards.some((m: Data) => {
+    const value = run.metrics?.[m.id];
+    return typeof value !== 'number' || !Number.isFinite(value) || typeof m.threshold !== 'number' || (m.dir === 'up' ? value < m.threshold : value > m.threshold);
+  }))) return null;
+  const vars = { ...version.vars, ...group.vars };
+  // A one-cycle override must not silently replace the treatment being adopted.
+  if (Object.entries(round.plan.cycleVars || {}).some(([key,value]) => key in vars && fingerprint(value) !== fingerprint(vars[key]))) return null;
+  const expected = plannedParameters({ ...version, vars }, { ...group, vars: {} }, round.plan);
+  if (runs.some((run: Data) => run.parameters !== undefined && !parametersMatch(run.parameters, expected))) return null;
+  return { vars: structuredClone(vars), source: { version: versionId, cycle: round.n, group: group.id,
+    evidence: runs.every((run: Data) => run.parameters !== undefined) ? 'parameters' : 'plan' } };
 }

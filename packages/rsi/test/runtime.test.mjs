@@ -4426,7 +4426,7 @@ test('alpha.140: proposed adoption needs note and real keep evidence; latest neg
  await retain(f.storage,ownerKey('owner'),st=>{st.experiments[o.id]=structuredClone(base);});
  assert.equal((await f.tool('operate',{op:'promote',objectiveId:o.id,version:'v22',note:'Approved'},'codex',o.thread)).status,403);
  const result=await f.tool('operate',{op:'promote',objectiveId:o.id,version:'v22',note:'Owner approved C27 soak and C22–24 pairs'},'mgr',o.thread);assert.equal(result.ok,true,JSON.stringify(result));
- const d=(await f.read()).experiments[o.id];assert.equal(d.objective.currentVersion,'v22');assert.equal(d.versions.at(-1).status,'confirmed');assert.equal(d.upcoming.cycleVars,undefined);assert.match(d.versions.at(-1).promotedNote,/C27/);
+ const d=(await f.read()).experiments[o.id];assert.notEqual(d.objective.currentVersion,'v22');assert.equal(d.versions.at(-1).parent,'v22');assert.equal(d.versions.find(v=>v.id==='v22').status,'proposed');assert.equal(d.versions.at(-1).status,'confirmed');assert.equal(d.upcoming.cycleVars,undefined);assert.match(d.versions.at(-1).promotedNote,/C27/);
 });
 
 test('alpha.140 same decision survives Step 5 plan replacement, explicit unlink remains possible',async(t)=>{
@@ -4460,4 +4460,39 @@ test('alpha.140 choosing a typed direction while a candidate exists requests its
  assert.equal(d.candidate,undefined);assert.equal(d.versions.find(v=>v.id==='v2').status,'proposed');assert.equal(d.versionRequest.hypothesisId,chosen.id);assert.equal(chosen.selection.state,'selected');assert.equal(d.hypotheses.find(h=>h.source.directionId==='backup').selection.state,'declined');
  await f.tool('task',{},'codex',o.thread,'branch-version');assert.equal((await f.tool('version',{change:'Explicit fork',config:{delta:2},tier:'explore'},'codex',o.thread,'branch-version')).ok,true);
  d=(await f.read()).experiments[o.id];assert.equal(d.versions.at(-1).hypothesisId,chosen.id);assert.deepEqual(d.upcoming.hypothesisIds,[chosen.id]);
+});
+
+
+test('alpha.140 manual adoption binds tested variables and whole-cycle evidence',async t=>{
+ const f=await fixture(t),o=await f.create({repair:'0'});await f.initialize(o);
+ await retain(f.storage,ownerKey('owner'),s=>{
+  const d=s.experiments[o.id];d.policy.manager={catId:'mgr',name:'Manager'};
+  d.versions.push({...structuredClone(d.versions[0]),id:'v22',status:'proposed',current:false,vars:{shared:true}});
+  d.rounds=[{n:27,version:'v22',state:'done',tier:'explore',metrics:{version:'M1',items:[{id:'score',guard:true,dir:'up',threshold:70}],slices:[{id:'overload',stats:[{id:'p99',dir:'down',threshold:80}]}]},
+   plan:{groups:[{id:'weighted',version:'v22',vars:{gateway:{routing:'least_inflight',port:8009},instances_per_card:2}}],seeds:[42]},
+   runs:[{group:'weighted',seed:42,state:'done',evidence:true,metrics:{score:78}}],report:{verdict:'keep'},events:[]}];
+ });
+ const base=structuredClone((await f.read()).experiments[o.id]);
+ const reset=async mutate=>retain(f.storage,ownerKey('owner'),s=>{s.experiments[o.id]=structuredClone(base);mutate?.(s.experiments[o.id]);});
+ const adopt=(extra={})=>f.tool('operate',{op:'promote',objectiveId:o.id,version:'v22',note:'Approved weighted configuration',...extra},'mgr',o.thread);
+ const deny=async(mutate,extra={})=>{await reset(mutate);const before=(await f.read()).experiments[o.id];const result=await adopt(extra);assert.equal(result.status,409,JSON.stringify(result));assert.deepEqual((await f.read()).experiments[o.id],before);};
+ const peer=d=>{const r=d.rounds[0];r.plan.groups.push({id:'static',version:'v22',vars:{instances_per_card:1}});r.runs.push({...structuredClone(r.runs[0]),group:'static'});};
+ await deny(peer);await deny(peer,{cycle:27,group:'static'});await deny(peer,{cycle:27,group:'weighted'});
+ await deny(undefined,{cycle:99,group:'weighted'});await deny(undefined,{cycle:27,group:'unknown'});
+ await deny(d=>{peer(d);d.rounds[0].report.compare={groups:[{group:'weighted',eligible:true,beatsControl:true}]};d.rounds[0].runs[1].state='failed';},{cycle:27,group:'weighted'});
+ await deny(d=>{d.rounds[0].runs[0].metrics.score=60});await deny(d=>{delete d.rounds[0].runs[0].metrics.score});
+ await deny(d=>{peer(d);d.rounds[0].runs.pop();d.rounds[0].report.compare={groups:[{group:'weighted',eligible:true,beatsControl:true}]};},{group:'weighted'});
+ await deny(d=>{const r=d.rounds[0],v=d.versions.at(-1),g=r.plan.groups[0];r.runs[0].parameters=executionParameters(v,g,r.plan,{...v.config,...v.vars,...g.vars,instances_per_card:1},v.commit||null)});
+ await deny(d=>{d.rounds[0].runs[0].parameters={format:2}});
+ await deny(d=>{d.rounds[0].plan.cycleVars={instances_per_card:1}});
+ await deny(d=>{d.rounds.push({...structuredClone(d.rounds[0]),n:28,report:{verdict:'rollback'}})},{cycle:27,group:'weighted'});
+ await reset();let result=await adopt({cycle:27,group:'weighted'});assert.equal(result.ok,true,JSON.stringify(result));
+ let d=(await f.read()).experiments[o.id],v=d.versions.find(v=>v.id===result.currentVersion);
+ assert.equal(v.parent,'v22');assert.deepEqual(v.vars,{shared:true,...base.rounds[0].plan.groups[0].vars});
+ assert.deepEqual(d.upcoming.groups.find(g=>g.control).vars,v.vars);assert.deepEqual(d.versions.find(v=>v.id==='v22'),base.versions.find(v=>v.id==='v22'));
+ assert.deepEqual(v.promotedFrom,{version:'v22',cycle:27,group:'weighted',evidence:'plan'});
+ await reset(d=>{peer(d);const r=d.rounds[0];r.report.compare={groups:[{group:'weighted',eligible:true,beatsControl:true}]};const v=d.versions.at(-1),g=r.plan.groups[0];r.runs[0].parameters=executionParameters(v,g,r.plan,{...v.config,...v.vars,...g.vars},v.commit||null)});
+ // Key ordering has no scientific meaning in a frozen configuration.
+ await retain(f.storage,ownerKey('owner'),s=>{s.experiments[o.id].rounds[0].plan.groups[0].vars.gateway={port:8009,routing:'least_inflight'};});
+ result=await adopt({group:'weighted'});assert.equal(result.ok,true,JSON.stringify(result));d=(await f.read()).experiments[o.id];assert.equal(d.versions.at(-1).promotedFrom.evidence,'parameters');
 });

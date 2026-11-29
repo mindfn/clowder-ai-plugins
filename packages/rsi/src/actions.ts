@@ -969,9 +969,11 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (note.length > 240) return { error: '晋升说明请控制在 240 字以内', status: 400 };
       const previous = d.objective.currentVersion;
       const isCandidatePromote = !!candidate && candidate.version === version.id;
+      const manual = !isCandidatePromote && version.status === 'proposed'
+        ? manualPromotionEvidence(d, version.id, body.cycle, body.group) : null;
       if (!isCandidatePromote && version.status !== 'confirmed') {
-        if (version.status !== 'proposed' || !note || !manualPromotionEvidence(d, version.id).length) {
-          return { error: 'Proposed version adoption requires an explicit note and completed real keep evidence after any negative conclusion', status: 409 };
+        if (!manual || !note) {
+          return { error: 'Proposed adoption requires note and an unambiguous tested cycle/group with attributable keep evidence after any negative conclusion', status: 409 };
         }
       }
       if (isCandidatePromote && d.policy.tiers) {
@@ -979,6 +981,12 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
         const plan = { ...selected?.plan, tier: top.id, groups: [candidate], hypothesisIds: selected?.hypothesisIds, scenario: selected?.scenario };
         if (!tierEvidence(d, plan, top.id).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
+      }
+      if (manual) {
+        const next = Math.max(0, ...d.versions.map((v: Data) => /^v\d+$/.test(v.id) ? Number(v.id.slice(1)) : 0)) + 1;
+        version = { ...version, id: `v${next}`, parent: version.id, current: false, at: now, vars: manual.vars, promotedFrom: manual.source };
+        delete version.worktree;
+        d.versions.push(version);
       }
       if (version.id === previous) {
         if (!isCandidatePromote) return { error: `Version ${version.id} is already the current version`, status: 409 };
