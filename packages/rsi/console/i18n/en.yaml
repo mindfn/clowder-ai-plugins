@@ -1347,3 +1347,46 @@ hypothesis:
     incomplete: Evidence incomplete
     positive: Meets criterion
     tested: Tested
+  viewCategory: By direction
+  viewStatus: By status
+  uncategorized: Uncategorized
+  category: Optimization direction
+  method: Method / strategy
+  methodSource: Source (paper / doc / idea)
+  summary: One-line summary
+  rejectionReason: Rejection / negative reason
+  rejectedBy: "Rejected: {0}"
+  refs: Sources & experiment conclusions
+  expRef: "Cycle {0} · {1}"
+
+brief:
+  title: Objective brief
+  edit: Edit brief
+  empty: No objective brief yet; add background, references, key outputs, baseline notes, or prior optimizations anytime.
+  field:
+    background: Background
+    references: References
+    primaryOutput: Key outputs
+    baselineNote: Baseline note
+    priorOptimizations: Prior optimizations in starting version
+
+baseline:
+  title: Champion vs Baseline
+  championTag: "Champion {0}"
+  mode:
+    explicit: Explicit baseline
+    v1: Default baseline (v1)
+  championRef: "Champion: {0}"
+  baselineRef: "Baseline: {0}"
+  missing: Baseline anchor needed
+  vsBaseline: "Baseline {0}"
+  guardFailTitle: "Guardrails · {0}/{1} crossed"
+  guardPassTitle: "Guardrails · {0}/{1} passed"
+  guardState:
+    pass: Pass
+    fail: Crossed
+    unmeasured: Unmeasured
+  roleLabel: Comparison role
+  roleBaseline: Long-term baseline
+  markBaseline: Mark as baseline
+  unmarkBaseline: Unmark baseline

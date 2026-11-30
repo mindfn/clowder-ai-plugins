@@ -154,3 +154,42 @@ test('i18n yaml packs parse cleanly and rsi.exp dual-tab removes trailing lineag
   });
   assert.ok(hasCloseoutMd,'rsi.exp must render $.exp.closeoutReport.markdown for done objectives');
 });
+
+test('alpha.142 console declarations wire brief, baselineRole, hypothesis human fields, and complete zh/en i18n keys',()=>{
+  const pdl=load('console/pdl.yaml');
+  const zh=load('console/i18n/zh.yaml');
+  const en=load('console/i18n/en.yaml');
+  const briefFields=['background','references','primaryOutput','baselineNote','priorOptimizations'];
+  for(const f of briefFields){
+    assert.ok(pdl.views['dlg.rsiNewExp'].fields.some((x)=>x.arg===f&&!x.req),`dlg.rsiNewExp missing optional brief field: ${f}`);
+    assert.equal(pdl.requests.new.body[f],`@${f}`,`requests.new missing brief field: ${f}`);
+    assert.ok(pdl.views['dlg.rsiBrief'].fields.some((x)=>x.arg===f&&!x.req),`dlg.rsiBrief missing field: ${f}`);
+    assert.equal(pdl.requests.brief.body[f],`@${f}`,`requests.brief missing field: ${f}`);
+  }
+  assert.equal(pdl.requests.brief.body.op,'brief');
+  assert.equal(pdl.requests.baselineRole.body.op,'baselineRole');
+  assert.equal(pdl.requests.exp.query.hypView,'state.hypView');
+  for(const f of ['category','method','source','summary','rejectionReason']){
+    assert.ok(pdl.views['dlg.rsiHypothesis'].fields.some((x)=>x.arg===f),`dlg.rsiHypothesis missing field: ${f}`);
+    assert.equal(pdl.requests.hypothesis.body[f],`@${f}`,`requests.hypothesis missing field: ${f}`);
+  }
+  const get=(obj,path)=>path.split('.').reduce((a,k)=>a&&a[k],obj);
+  const missing=[];
+  const walk=(v)=>{
+    if(!v)return;
+    if(typeof v==='string'&&v.startsWith('t:rsi.')){
+      const k=v.slice(6);
+      if(get(zh,k)===undefined)missing.push('zh:'+k);
+      if(get(en,k)===undefined)missing.push('en:'+k);
+    }else if(typeof v==='object'){
+      if(typeof v.t==='string'&&v.t.startsWith('rsi.')){
+        const k=v.t.slice(4);
+        if(get(zh,k)===undefined)missing.push('zh:'+k);
+        if(get(en,k)===undefined)missing.push('en:'+k);
+      }
+      for(const c of Object.values(v))walk(c);
+    }
+  };
+  walk(pdl);
+  assert.deepEqual([...new Set(missing)],[],'missing i18n keys referenced by console/pdl.yaml');
+});

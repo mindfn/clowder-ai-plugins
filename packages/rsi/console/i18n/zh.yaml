@@ -1347,3 +1347,46 @@ hypothesis:
     incomplete: 证据待补
     positive: 通过判据
     tested: 已验证
+  viewCategory: 按优化方向
+  viewStatus: 按状态
+  uncategorized: 未分类方向
+  category: 优化方向
+  method: 方法 / 策略
+  methodSource: 来源（论文 / 资料 / 思路）
+  summary: 一句话说明
+  rejectionReason: 淘汰 / 负结果原因
+  rejectedBy: "淘汰原因：{0}"
+  refs: 来源与实验结论引用
+  expRef: "周期 {0} · {1}"
+
+brief:
+  title: 立项补充
+  edit: 编辑补充
+  empty: 暂无立项补充；可随时补充背景、参考资料、关键输出、对比基线及起点版本已做的优化。
+  field:
+    background: 背景信息
+    references: 参考资料
+    primaryOutput: 关键输出
+    baselineNote: 对比基线
+    priorOptimizations: 起点版本已做的优化
+
+baseline:
+  title: 稳定版 vs 基线
+  championTag: "稳定版 {0}"
+  mode:
+    explicit: 显式基线
+    v1: 默认基线（v1）
+  championRef: "稳定版：{0}"
+  baselineRef: "基线：{0}"
+  missing: 缺同口径基线
+  vsBaseline: "基线 {0}"
+  guardFailTitle: "护栏 · {0}/{1} 项越线"
+  guardPassTitle: "护栏 · {0}/{1} 项通过"
+  guardState:
+    pass: 通过
+    fail: 越线
+    unmeasured: 未测
+  roleLabel: 对比角色
+  roleBaseline: 长期对比基线
+  markBaseline: 设为对比基线
+  unmarkBaseline: 取消对比基线

@@ -2245,3 +2245,70 @@ test('alpha.140 hypothesis navigation projects provenance and reverse links with
  const old=viewModel(state,'exp',{...query,expSec:'execute',selO:`cp-converge/${d.versions[0].id}`});assert.deepEqual(old.linkedHypotheses,[]);
  assert.equal(vm.hypothesisDetail.length,1);assert.deepEqual(state,before);
 });
+
+test('alpha.142 console viewModel projects brief, champion vs baseline with guardrail auto-fold/expand, and categorized human hypotheses',()=>{
+  const fixture=createFixtures(now),{state}=fixture;
+  const id='exp-a142';
+  const d=structuredClone(fixture.templates['cp-converge']);
+  d.objective={...d.objective,id,name:'A2 Embedding QPS',projectId:'cartpole',projectPath:'/tmp/demo',state:'running',currentVersion:'v2',round:2,
+    brief:{background:'A2 单卡多实例',references:'https://example.com/emb',primaryOutput:'<=30ms QPS',baselineNote:'VA baseline',priorOptimizations:'W8A8 + ACLGraph'}};
+  d.metrics={version:'E1',items:[
+    {id:'qps',name:'<=30ms QPS',dir:'up',unit:'req/s',guard:false},
+    {id:'p99',name:'P99',dir:'down',unit:'ms',guard:true,threshold:30},
+  ]};
+  d.versions=[
+    {id:'v1',parent:null,role:'baseline',change:'VA baseline',vars:{},at:now-2000,current:false},
+    {id:'v2',parent:'v1',change:'Single-port v2',vars:{},at:now-1000,current:true},
+  ];
+  d.rounds=[
+    {n:1,state:'done',version:'v2',plan:{seeds:[101],comparison:{dataset:'locomo',spec:'1c4i'},groups:[
+      {id:'va',label:'VA',version:'v1',role:'baseline',control:true,vars:{}},
+      {id:'cand',label:'v2',version:'v2',vars:{}},
+    ]},runs:[
+      {id:'r1',group:'va',seed:101,state:'done',metrics:{qps:450,p99:24}},
+      {id:'r2',group:'cand',seed:101,state:'done',metrics:{qps:695,p99:27.5}},
+    ],report:{verdict:'keep',headline:'v2 beats VA',summary:'v2 beats VA',matrix:[{group:'cand',metric:'qps',mean:695,spread:null}],compare:{comparable:true,groups:[{group:'cand',eligible:true,beatsControl:true,guardrails:[{metric:'p99',pass:true,seed:101}]}]},directions:[{id:'d1',kind:'code',by:'codex',title:'动态合批',category:'调度',method:'max_batch_seqs=32',source:'A5 论文 §3',why:'降低尾延迟',cites:[]}],predictions:[],attribution:{assessedLayers:[]}}},
+  ];
+  d.hypotheses=[
+    {id:'h1',title:'零拷贝分词',category:'Host 预处理',method:'Rust zero-copy tokenizer',methodSource:'serve_bge profiling',summary:'减少 Python GIL 争抢',source:{kind:'manual',by:'lang'},refs:[{kind:'external',url:'https://example.com/tok',label:'Profile'},{kind:'experiment',cycle:1,group:'cand'}],createdAt:1},
+    {id:'h2',title:'未分类实验想法',rejectionReason:'P99=34ms 超过 30ms 护栏',source:{kind:'manual',by:'lang'},createdAt:2},
+  ];
+  state.experiments[id]=d;
+  state.objectives.cartpole.push({id,name:d.objective.name,mode:'exp',state:'running',parent:null});
+
+  const vm=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'execute'});
+  assert.equal(vm.hasBrief,true);
+  assert.equal(vm.briefItems.length,5);
+  assert.equal(vm.championSummary.baselineMode,'explicit');
+  assert.equal(vm.championSummary.notice,'');
+  assert.equal(vm.championSummary.rows.length,1);
+  assert.equal(vm.championSummary.rows[0].scopeLabel,'locomo · 1c4i');
+  assert.equal(vm.championSummary.rows[0].primaryMetrics[0].name,'<=30ms QPS');
+  assert.equal(vm.championSummary.rows[0].primaryMetrics[0].tone,'ok');
+  assert.equal(vm.championSummary.rows[0].guardFoldOpen,false,'all passed guardrails should stay collapsed by default');
+
+  // Guardrail violation auto-expands the disclosure
+  d.rounds[0].runs[1].metrics.p99=34.2;
+  const vmFail=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'execute',selO:`${id}/v1`});
+  assert.equal(vmFail.championSummary.rows[0].hasGuardFail,true);
+  assert.equal(vmFail.championSummary.rows[0].guardFoldOpen,true,'crossed guardrail must auto-expand disclosure');
+  assert.equal(vmFail.ver.isBaseline,true);
+
+  // Hypotheses categorize by direction with uncategorized last and live derived experiment ref links
+  const vmHyp=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'hypotheses'});
+  assert.equal(vmHyp.hypView,'category');
+  assert.equal(vmHyp.hypothesisCategoryGroups.length,2);
+  assert.equal(vmHyp.hypothesisCategoryGroups[0].label,'Host 预处理');
+  assert.equal(vmHyp.hypothesisCategoryGroups[1].uncategorized,true);
+  const h1=vmHyp.hypothesisCategoryGroups[0].items[0];
+  assert.equal(h1.methodLine,'Rust zero-copy tokenizer [serve_bge profiling]');
+  assert.equal(h1.refLinks.length,2);
+  assert.equal(h1.refLinks[0].kind,'external');
+  assert.equal(h1.refLinks[1].kind,'experiment');
+  assert.match(h1.refLinks[1].metricsText,/695/);
+  assert.ok(h1.refLinks[1].pick.includes('>c1.eval'));
+  const vmStatus=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'hypotheses',hypView:'status'});
+  assert.equal(vmStatus.hypView,'status');
+  const vmDiscuss=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'execute',selO:`${id}/v2>c1.discuss`});
+  assert.equal(vmDiscuss.cycle.discussion.members[0].items[0].methodLine,'max_batch_seqs=32 [A5 论文 §3]');
+});

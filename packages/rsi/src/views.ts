@@ -1,3 +1,4 @@
+import { championVsBaseline } from './baseline.js';
 import { hypothesisViews } from './hypotheses.js';
 import { tiersOf } from './tiers.js';
 import { progressView } from './progress.js';
@@ -143,6 +144,7 @@ export function viewModel(state: RsiState, view: string, query: Data = {}): any 
     rsiTab: query.tab || 'version',
     rsiExpSec: typeof query.expSec === 'string' ? query.expSec : '',
     rsiHypothesis: typeof query.hypothesis === 'string' ? query.hypothesis : '',
+    rsiHypView: query.hypView === 'status' ? 'status' : 'category',
     rsiEditGoal: query.editGoal === '1',
     rsiExecStage: typeof query.execStage === 'string' ? query.execStage : '',
     rsiSelO: query.selO || '', rsiSelE: query.selE || '', rsiSelC: query.selC || '',
@@ -465,8 +467,11 @@ function exp(): any {
       let m = members.find((y) => y.id === x.by);
       if (!m) members.push(m = { id: x.by, name: nameOf(x.by), model: x.model, evaluator: x.by === evaluator, analyst: analysts.some((a) => a.catId === x.by), items: [] });
       const at = m.items.findIndex((y: Data) => y.title === x.title && y.kind === x.kind), y = m.items[at];
-      if (at < 0) m.items.push(Object.assign({}, x, { picked: picked(x), first: !m.items.length }));
-      else m.items[at] = Object.assign({}, says(x) > says(y) ? x : y, { cites: [...new Set([...y.cites, ...x.cites])], picked: y.picked || picked(x), first: y.first });
+      const withHuman = (item: Data) => Object.assign({}, item, {
+        methodLine: item.method && item.source ? `${item.method} [${item.source}]` : item.method ? item.method : item.source ? `[${item.source}]` : '',
+      });
+      if (at < 0) m.items.push(Object.assign(withHuman(x), { picked: picked(x), first: !m.items.length }));
+      else m.items[at] = Object.assign(withHuman(says(x) > says(y) ? x : y), { cites: [...new Set([...y.cites, ...x.cites])], picked: y.picked || picked(x), first: y.first });
     }
     // The 首选 the rule compares: the first direction of each discussion member who proposed.
     const firsts = asked ? analysts.filter((a) => !still.includes(a.catId) && !late.includes(a.catId)).map((a) => dirs.find((x: Data) => x.by === a.catId)).filter(Boolean) : [];
@@ -719,6 +724,8 @@ function exp(): any {
     pruneReason: versionMetaById[verRaw.id]?.pruneReason || '',
     commitShort: versionMetaById[verRaw.id]?.commitShort || '',
     metricVersion: versionMetaById[verRaw.id]?.metricVersion || d.metrics.version,
+    role: verRaw.role || '',
+    isBaseline: verRaw.role === 'baseline',
   }) : null;
   const r = m && ver && rounds.find(function (x: any): any { return x.version === ver.id && x.k === +m[1]; });
   const best = function (x: any): any { return x.report && x.report.matrix.filter(function (y: any): any { return y.metric === main && y.mean != null && (!o.projectPath || x.report.compare.groups?.some((g: Data) => g.group === y.group && g.eligible)) && x.plan.groups.find(function (g: any): any { return g.id === y.group; }).version === x.version; }).sort(function (a: any, b: any): any { return d.metrics.items.find((m: Data) => m.id === main).dir === 'down' ? a.mean - b.mean : b.mean - a.mean; })[0]; };
@@ -1443,6 +1450,7 @@ function exp(): any {
       attribution: r.report && r.report.attribution.assessedLayers.length ? r.report.attribution : null,
       // The findings after their first line, which is the headline.
       body: cycleBody,
+      rejectionReason: r.report?.rejectionReason || '',
       detailCard: cycleDetailCard,
       comparisons: r.report ? comparisonsOf(r) : [],
       compare: cycleCompare,
@@ -1676,6 +1684,77 @@ function exp(): any {
   const cTreeObj = rsiTree('rsiSelC', cNodes, { row: key(`C${latestCRev}`) });
   const cSel = cTreeObj.rows.find((x: Data) => x.key === cTreeObj.rowKey) || cTreeObj.rows[cTreeObj.rows.length - 1] || null;
 
+  const brief = {
+    background: d.objective.brief?.background || '',
+    references: d.objective.brief?.references || '',
+    primaryOutput: d.objective.brief?.primaryOutput || '',
+    baselineNote: d.objective.brief?.baselineNote || '',
+    priorOptimizations: d.objective.brief?.priorOptimizations || '',
+  };
+  const briefItems = (['background', 'references', 'primaryOutput', 'baselineNote', 'priorOptimizations'] as const)
+    .filter((k) => !!brief[k])
+    .map((k) => ({ key: k, value: brief[k] }));
+
+  const fmtReading = (rd: { mean: number; spread: number | null } | null, unit: string) =>
+    rd ? `${short(rd.mean)}${rd.spread != null ? ` ± ${short(rd.spread)}` : ''}${unit ? ` ${unit}` : ''}` : '—';
+  const roundEvalPick = (cycleNo: number) => {
+    const target = rounds.find((x: Data) => x.n === cycleNo);
+    return target ? `${key(target.version)}>c${target.k}.eval` : '';
+  };
+  const cvb = championVsBaseline(d);
+  const championSummary = {
+    championVersion: cvb.championVersion,
+    metricVersion: cvb.metricVersion,
+    baselineMode: cvb.baselineMode,
+    notice: cvb.notice || '',
+    hasRows: cvb.rows.length > 0,
+    rows: cvb.rows.map((row) => {
+      const scopeParts = [row.scope.scenario, row.scope.dataset, row.scope.spec].filter(Boolean);
+      const primaryMetrics = row.metrics.filter((m) => !m.guard).map((m) => ({
+        id: m.id,
+        name: m.name,
+        championText: fmtReading(m.champion, m.unit),
+        baselineText: fmtReading(m.baseline, m.unit),
+        deltaText: m.delta == null ? '—' : `${signed(m.delta)}${m.unit ? ` ${m.unit}` : ''}`,
+        tone: m.delta == null || Math.abs(m.delta) < 1e-12 ? '' : (m.dir === 'down' ? m.delta < 0 : m.delta > 0) ? 'ok' : 'danger',
+      }));
+      const guardMetrics = row.metrics.filter((m) => m.guard).map((m) => {
+        const status = m.champion.guardPassed === true ? 'pass' : m.champion.guardPassed === false ? 'fail' : 'unmeasured';
+        return {
+          id: m.id,
+          name: m.name,
+          championText: fmtReading(m.champion, m.unit),
+          baselineText: fmtReading(m.baseline, m.unit),
+          limitText: m.threshold != null ? `${m.dir === 'up' ? '≥' : '≤'} ${short(m.threshold)}${m.unit ? ` ${m.unit}` : ''}` : '',
+          status,
+          tone: status === 'pass' ? 'ok' : status === 'fail' ? 'danger' : '',
+        };
+      });
+      const guardFailCount = guardMetrics.filter((g) => g.status === 'fail').length;
+      const guardPassCount = guardMetrics.filter((g) => g.status === 'pass').length;
+      return {
+        id: `c${row.champion.cycle}-${row.champion.group}`,
+        foldKey: `rsi-champ-guard-${row.champion.cycle}-${row.champion.group}`,
+        scopeLabel: scopeParts.join(' · '),
+        hasScope: scopeParts.length > 0,
+        championLabel: `${row.champion.version} · C${row.champion.cycle} · ${row.champion.label}`,
+        championPick: roundEvalPick(row.champion.cycle),
+        hasBaseline: !!row.baseline,
+        baselineLabel: row.baseline ? `${row.baseline.version} · C${row.baseline.cycle} · ${row.baseline.label}` : '',
+        baselinePick: row.baseline ? roundEvalPick(row.baseline.cycle) : '',
+        primaryMetrics,
+        guardMetrics,
+        hasGuards: guardMetrics.length > 0,
+        guardCount: guardMetrics.length,
+        guardPassCount,
+        guardFailCount,
+        hasGuardFail: guardFailCount > 0,
+        guardFoldOpen: guardFailCount > 0,
+      };
+    }),
+  };
+
+  const metricMetaById = new Map<string, Data>((d.metrics?.items || []).map((m: Data) => [m.id, m]));
   const hypotheses = hypothesisViews(d).map((h: Data) => {
     const cycleLink = (x: Data) => ({ n: x.n, tier: x.tier || null, tierLabel: x.plan?.tierRule?.label || tiersOf(d).find(t => t.id === x.tier)?.label || x.tier || null,
       state: x.state, verdict: x.report?.verdict || null, scenario: x.scenario || null,
@@ -1683,7 +1762,43 @@ function exp(): any {
     const linkedRounds = rounds.filter((x: Data) => h.cycles.includes(x.n));
     const parent = d.hypotheses?.find((x: Data) => x.id === h.parentHypothesisId);
     const sourceRound = h.source.kind === 'direction' ? rounds.find((x: Data) => x.n === h.source.cycle) : null;
+    const category = h.category || '';
+    const method = h.method || '';
+    const methodSource = h.methodSource || '';
+    const summary = h.summary || '';
+    const rejectionReason = h.rejectionReason || '';
+    const methodLine = method && methodSource ? `${method} [${methodSource}]` : method ? method : methodSource ? `[${methodSource}]` : '';
+    const refLinks = (h.referenceViews || []).map((rv: Data) => {
+      if (rv.kind === 'external') return { kind: 'external', label: rv.label || rv.url, url: rv.url };
+      const c = rv.conclusion;
+      const metrics = Array.isArray(c?.metrics) ? c.metrics : [];
+      const leadMetrics = [...metrics.filter((m: Data) => !metricMetaById.get(m.id)?.guard), ...metrics.filter((m: Data) => metricMetaById.get(m.id)?.guard)].slice(0, 2);
+      const metricsText = leadMetrics.map((m: Data) => {
+        const meta = metricMetaById.get(m.id);
+        const u = meta?.unit ? ` ${meta.unit}` : '';
+        return `${meta?.name || m.id} ${short(m.mean)}${u}`;
+      }).join(' · ') || c?.label || c?.version || c?.verdict || '—';
+      return {
+        kind: 'experiment',
+        cycle: rv.cycle,
+        label: c?.label || rv.group || '',
+        version: c?.version || '',
+        verdict: c?.verdict || '',
+        headline: c?.headline || '',
+        rejectionReason: c?.rejectionReason || '',
+        metricsText,
+        pick: roundEvalPick(rv.cycle),
+      };
+    });
     return { ...h,
+      category,
+      method,
+      methodSource,
+      summary,
+      rejectionReason,
+      methodLine,
+      refLinks,
+      hasRefLinks: refLinks.length > 0,
       group: ['archived','declined'].includes(h.status) ? 'parked' : h.status === 'untested' ? 'queued'
         : h.status === 'negative' || ['tested','positive'].includes(h.status) && linkedRounds.at(-1)?.tier === tiersOf(d).at(-1)?.id ? 'closed' : 'active',
       sourceCycles: sourceRound ? [cycleLink(sourceRound)] : [],
@@ -1698,14 +1813,35 @@ function exp(): any {
         return { id: t.id, label: t.label, verdict: x?.report?.verdict || null, state: x?.state || null }; }),
     };
   });
+  const groupOrder: Record<string, number> = { active: 0, queued: 1, closed: 2, parked: 3 };
+  const categoryMap = new Map<string, Data[]>();
+  for (const h of hypotheses) {
+    const keyCat = h.category || '__uncategorized__';
+    const arr = categoryMap.get(keyCat) || [];
+    arr.push(h);
+    categoryMap.set(keyCat, arr);
+  }
+  const hypothesisCategoryGroups = [...categoryMap.entries()]
+    .sort(([a], [b]) => a === '__uncategorized__' ? 1 : b === '__uncategorized__' ? -1 : a.localeCompare(b))
+    .map(([id, items]) => ({
+      id,
+      label: id === '__uncategorized__' ? '' : id,
+      uncategorized: id === '__uncategorized__',
+      count: items.length,
+      items: [...items].sort((a, b) => (groupOrder[a.group] ?? 9) - (groupOrder[b.group] ?? 9)),
+    }));
   const linkedHypothesisIds = r ? r.hypothesisIds || [] : ver?.hypothesisId ? [ver.hypothesisId] : [];
   const abortedRound = [...d.rounds].reverse().find((r: Data) => r.aborted);
   const lastAbort = abortedRound && (abortedRound === d.rounds.at(-1) || o.state === 'paused') ? { ...abortedRound.aborted, cycle: abortedRound.n, note: abortedRound.aborted.note || '',
     cleanup: abortedRound.runs.filter((r: Data) => r.cancelResult).map((r: Data) => ({ run: r.id, jobId: r.jobId || null, ...r.cancelResult })) } : null;
   return { id: o.id, name: clipTitle(o.name, 64, o.id),
+    brief, briefItems, hasBrief: briefItems.length > 0,
+    championSummary,
     hypotheses, hypothesis: hypotheses.find((h: Data) => h.id === S.rsiHypothesis) || null,
     hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),
+    hypView: S.rsiHypView,
     hypothesisGroups: ['active','queued','closed','parked'].map(id => ({ id, items: hypotheses.filter((h: Data) => h.group === id) })),
+    hypothesisCategoryGroups,
     linkedHypotheses: hypotheses.filter((h: Data) => linkedHypothesisIds.includes(h.id)).map((h: Data) => ({ id: h.id, title: h.title })),
     tiers: tiersOf(d), scenarios: d.policy.scenarios || [],
     hypothesisVersions: d.versions.map((v: Data) => ({ id: v.id, hypothesisId: v.hypothesisId || null })),

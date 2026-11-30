@@ -392,13 +392,189 @@ views:
                   kind: rsiHypothesis
                   objective: $.exp.id
             blocks:
+              - type: toolbar
+                when:
+                  - $.exp.hypotheses
+                  - "!$.exp.hypothesis"
+                left:
+                  - type: seg
+                    value: $.exp.hypView
+                    options:
+                      - v: category
+                        label: t:rsi.hypothesis.viewCategory
+                      - v: status
+                        label: t:rsi.hypothesis.viewStatus
+                    act: plugSet
+                    args:
+                      k: hypView
               - type: notice
                 when: "!$.exp.hypotheses"
                 text: t:rsi.hypothesis.empty
                 tone: info
               - type: each
+                from: $.exp.hypothesisCategoryGroups
+                when:
+                  - "!$.exp.hypothesis"
+                  - of: $.exp.hypView
+                    map:
+                      category: true
+                      _: false
+                blocks:
+                  - type: section
+                    title:
+                      of: "@uncategorized"
+                      map:
+                        "true": t:rsi.hypothesis.uncategorized
+                        _: "@label"
+                    blocks:
+                      - type: each
+                        from: "@items"
+                        blocks:
+                          - type: box
+                            blocks:
+                              - type: toolbar
+                                left:
+                                  - type: button
+                                    label: "@title"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                                right:
+                                  - type: status
+                                    text:
+                                      t: rsi.hypothesis.status
+                                      args:
+                                        - "@status"
+                              - type: text
+                                when: "@summary"
+                                text: "@summary"
+                              - type: text
+                                when: "@methodLine"
+                                text: "@methodLine"
+                                faint: true
+                              - type: text
+                                when: "@rejectionReason"
+                                tone: danger
+                                text:
+                                  t: rsi.hypothesis.rejectedBy
+                                  args:
+                                    - "@rejectionReason"
+                              - type: toolbar
+                                when: "@hasRefLinks"
+                                left:
+                                  - type: each
+                                    from: "@refLinks"
+                                    control:
+                                      type: button
+                                      when: "@pick"
+                                      label:
+                                        t: rsi.hypothesis.expRef
+                                        args:
+                                          - "@cycle"
+                                          - "@metricsText"
+                                      act: plugSet
+                                      args:
+                                        k: selO
+                                        v: "@pick"
+                                        also:
+                                          expSec: execute
+                                          tab: version
+                                  - type: each
+                                    from: "@refLinks"
+                                    control:
+                                      type: chip
+                                      when: "!@pick"
+                                      label: "@label"
+                              - type: toolbar
+                                left:
+                                  - type: each
+                                    from: "@recentVersions"
+                                    control:
+                                      type: button
+                                      label: "@id"
+                                      act: plugSet
+                                      args:
+                                        k: selO
+                                        v: "@pick"
+                                        also:
+                                          expSec: execute
+                                          tab: version
+                                  - type: each
+                                    from: "@recentCycles"
+                                    control:
+                                      type: button
+                                      label:
+                                        t: rsi.hypothesis.cycle
+                                        args:
+                                          - "@n"
+                                      act: plugSet
+                                      args:
+                                        k: selO
+                                        v: "@pick"
+                                        also:
+                                          expSec: execute
+                                          tab: version
+                                  - type: button
+                                    when: "@moreCycles"
+                                    label:
+                                      t: rsi.hypothesis.moreCycles
+                                      args:
+                                        - "@moreCycles"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                                  - type: button
+                                    when: "@moreVersions"
+                                    label:
+                                      t: rsi.hypothesis.moreVersions
+                                      args:
+                                        - "@moreVersions"
+                                    act: plugSet
+                                    args:
+                                      k: hypothesis
+                                      v: "@id"
+                                      also:
+                                        expSec: hypotheses
+                              - type: toolbar
+                                items:
+                                  - type: each
+                                    from: "@stages"
+                                    control:
+                                      type: status
+                                      text:
+                                        t: rsi.hypothesis.stage
+                                        args:
+                                          - "@label"
+                                          - of: "@verdict"
+                                            map:
+                                              keep: t:rsi.hypothesis.result.keep
+                                              rollback: t:rsi.hypothesis.result.rollback
+                                              sunset: t:rsi.hypothesis.result.sunset
+                                              insufficient: t:rsi.hypothesis.result.insufficient
+                                              baseline: t:rsi.hypothesis.result.baseline
+                                              tune: t:rsi.hypothesis.result.tune
+                                              _:
+                                                of: "@state"
+                                                map:
+                                                  running: t:rsi.hypothesis.result.running
+                                                  evaluating: t:rsi.hypothesis.result.evaluating
+                                                  interrupted: t:rsi.hypothesis.result.interrupted
+                                                  aborted: t:rsi.hypothesis.result.aborted
+                                                  _: t:rsi.hypothesis.result.pending
+              - type: each
                 from: $.exp.hypothesisGroups
-                when: "!$.exp.hypothesis"
+                when:
+                  - "!$.exp.hypothesis"
+                  - of: $.exp.hypView
+                    map:
+                      status: true
+                      _: false
                 blocks:
                   - type: section
                     title:
@@ -426,11 +602,28 @@ views:
                                       also:
                                         expSec: hypotheses
                                 right:
+                                  - type: chip
+                                    when: "@category"
+                                    label: "@category"
                                   - type: status
                                     text:
                                       t: rsi.hypothesis.status
                                       args:
                                         - "@status"
+                              - type: text
+                                when: "@summary"
+                                text: "@summary"
+                              - type: text
+                                when: "@methodLine"
+                                text: "@methodLine"
+                                faint: true
+                              - type: text
+                                when: "@rejectionReason"
+                                tone: danger
+                                text:
+                                  t: rsi.hypothesis.rejectedBy
+                                  args:
+                                    - "@rejectionReason"
                               - type: toolbar
                                 left:
                                   - type: each
@@ -530,6 +723,11 @@ views:
                           objective: $.exp.id
                           hypothesisId: "@id"
                           title: "@title"
+                          category: "@category"
+                          method: "@method"
+                          source: "@methodSource"
+                          summary: "@summary"
+                          rejectionReason: "@rejectionReason"
                           note: "@note"
                           scenariosText: "@scenariosText"
                           cards: "@budget.cards"
@@ -555,11 +753,71 @@ views:
                           archived: false
                   - type: label
                     text: "@title"
-                  - type: status
+                  - type: toolbar
+                    left:
+                      - type: chip
+                        when: "@category"
+                        label: "@category"
+                      - type: status
+                        text:
+                          t: rsi.hypothesis.status
+                          args:
+                            - "@status"
+                  - type: text
+                    when: "@summary"
+                    text: "@summary"
+                  - type: text
+                    when: "@methodLine"
+                    text: "@methodLine"
+                    faint: true
+                  - type: notice
+                    when: "@rejectionReason"
+                    tone: danger
                     text:
-                      t: rsi.hypothesis.status
+                      t: rsi.hypothesis.rejectedBy
                       args:
-                        - "@status"
+                        - "@rejectionReason"
+                  - type: section
+                    when: "@hasRefLinks"
+                    title: t:rsi.hypothesis.refs
+                    blocks:
+                      - type: each
+                        from: "@refLinks"
+                        blocks:
+                          - type: toolbar
+                            when: "@pick"
+                            left:
+                              - type: button
+                                label:
+                                  t: rsi.hypothesis.expRef
+                                  args:
+                                    - "@cycle"
+                                    - "@metricsText"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@pick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                            right:
+                              - type: status
+                                when: "@verdict"
+                                text:
+                                  t: rsi.exp.verdict
+                                  args:
+                                    - "@verdict"
+                          - type: text
+                            when: "@headline"
+                            text: "@headline"
+                            faint: true
+                          - type: text
+                            when: "!@pick"
+                            parts:
+                              - text: "@label"
+                              - text: "@url"
+                                faint: true
+                                when: "@url"
                   - type: section
                     title: t:rsi.hypothesis.origin
                     blocks:
@@ -784,6 +1042,35 @@ views:
                 args:
                   request: goalEdit
                   objective: $.exp.id
+          - type: section
+            title: t:rsi.brief.title
+            actions:
+              - type: button
+                label: t:rsi.brief.edit
+                act: dialog
+                args:
+                  kind: rsiBrief
+                  objective: $.exp.id
+                  background: $.exp.brief.background
+                  references: $.exp.brief.references
+                  primaryOutput: $.exp.brief.primaryOutput
+                  baselineNote: $.exp.brief.baselineNote
+                  priorOptimizations: $.exp.brief.priorOptimizations
+            blocks:
+              - type: text
+                when: "!$.exp.hasBrief"
+                text: t:rsi.brief.empty
+                faint: true
+              - type: each
+                from: $.exp.briefItems
+                blocks:
+                  - type: label
+                    text:
+                      t: rsi.brief.field
+                      args:
+                        - "@key"
+                  - type: text
+                    text: "@value"
           - type: section
             title: t:rsi.hypothesis.specification
             blocks:
@@ -1639,6 +1926,126 @@ views:
               - {}
             when: $.exp.hasRounds
             blocks:
+              - type: section
+                title: t:rsi.baseline.title
+                blocks:
+                  - type: toolbar
+                    left:
+                      - type: chip
+                        label:
+                          t: rsi.baseline.championTag
+                          args:
+                            - $.exp.championSummary.championVersion
+                      - type: chip
+                        label: $.exp.championSummary.metricVersion
+                      - type: status
+                        text:
+                          t: rsi.baseline.mode
+                          args:
+                            - $.exp.championSummary.baselineMode
+                  - type: notice
+                    when: $.exp.championSummary.notice
+                    tone: warn
+                    text: $.exp.championSummary.notice
+                  - type: each
+                    from: $.exp.championSummary.rows
+                    blocks:
+                      - type: box
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: text
+                                when: "@hasScope"
+                                parts:
+                                  - text: "@scopeLabel"
+                                    strong: true
+                              - type: button
+                                when: "@championPick"
+                                label:
+                                  t: rsi.baseline.championRef
+                                  args:
+                                    - "@championLabel"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@championPick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                            right:
+                              - type: button
+                                when: "@baselinePick"
+                                label:
+                                  t: rsi.baseline.baselineRef
+                                  args:
+                                    - "@baselineLabel"
+                                act: plugSet
+                                args:
+                                  k: selO
+                                  v: "@baselinePick"
+                                  also:
+                                    expSec: execute
+                                    tab: version
+                              - type: status
+                                when: "!@hasBaseline"
+                                tone: warn
+                                text: t:rsi.baseline.missing
+                          - type: each
+                            from: "@primaryMetrics"
+                            blocks:
+                              - type: toolbar
+                                left:
+                                  - type: text
+                                    parts:
+                                      - text: "@name"
+                                      - text: "@championText"
+                                        strong: true
+                                      - text:
+                                          t: rsi.baseline.vsBaseline
+                                          args:
+                                            - "@baselineText"
+                                        faint: true
+                                right:
+                                  - type: status
+                                    tone: "@tone"
+                                    text: "@deltaText"
+                          - type: disclosure
+                            when: "@hasGuards"
+                            key: "@foldKey"
+                            open: "@guardFoldOpen"
+                            title:
+                              of: "@hasGuardFail"
+                              map:
+                                "true":
+                                  t: rsi.baseline.guardFailTitle
+                                  args:
+                                    - "@guardFailCount"
+                                    - "@guardCount"
+                                _:
+                                  t: rsi.baseline.guardPassTitle
+                                  args:
+                                    - "@guardPassCount"
+                                    - "@guardCount"
+                            blocks:
+                              - type: each
+                                from: "@guardMetrics"
+                                blocks:
+                                  - type: toolbar
+                                    left:
+                                      - type: text
+                                        parts:
+                                          - text: "@name"
+                                          - text: "@championText"
+                                          - text: "@limitText"
+                                            faint: true
+                                            when: "@limitText"
+                                    right:
+                                      - type: status
+                                        tone: "@tone"
+                                        text:
+                                          t: rsi.baseline.guardState
+                                          args:
+                                            - "@status"
               - type: toolbar
                 left:
                   - type: text
@@ -2040,6 +2447,36 @@ views:
                       of: $.exp.ver.at
                       fmt: stamp
                     when: $.exp.ver.at
+                  - k: t:rsi.baseline.roleLabel
+                    v: t:rsi.baseline.roleBaseline
+                    when: $.exp.ver.isBaseline
+              - type: toolbar
+                when:
+                  of: $.exp.step
+                  map:
+                    _: false
+                    node: true
+                left:
+                  - type: button
+                    when: "!$.exp.ver.isBaseline"
+                    label: t:rsi.baseline.markBaseline
+                    act: plugin
+                    args:
+                      request: baselineRole
+                      objective: $.exp.id
+                      version: $.exp.ver.id
+                      role: baseline
+                    disabled: $.pending
+                  - type: button
+                    when: $.exp.ver.isBaseline
+                    label: t:rsi.baseline.unmarkBaseline
+                    act: plugin
+                    args:
+                      request: baselineRole
+                      objective: $.exp.id
+                      version: $.exp.ver.id
+                      role: null
+                    disabled: $.pending
               - type: each
                 from:
                   - {}
@@ -2755,6 +3192,13 @@ views:
                     text: t:rsi.exp.noCompare
                   - type: label
                     text: t:rsi.exp.conclusion
+                  - type: notice
+                    when: $.exp.cycle.rejectionReason
+                    tone: danger
+                    text:
+                      t: rsi.hypothesis.rejectedBy
+                      args:
+                        - $.exp.cycle.rejectionReason
                   - type: component
                     when: $.exp.cycle.detailCard
                     use: plugin:official.rsi/rsiCycleCard
@@ -6594,6 +7038,31 @@ views:
         req: true
         max: '240'
         arg: title
+      - id: dlg-hypothesis-category
+        label: t:rsi.hypothesis.category
+        value: $.category
+        max: '120'
+        arg: category
+      - id: dlg-hypothesis-method
+        label: t:rsi.hypothesis.method
+        value: $.method
+        max: '300'
+        arg: method
+      - id: dlg-hypothesis-source
+        label: t:rsi.hypothesis.methodSource
+        value: $.source
+        max: '600'
+        arg: source
+      - id: dlg-hypothesis-summary
+        label: t:rsi.hypothesis.summary
+        value: $.summary
+        max: '240'
+        arg: summary
+      - id: dlg-hypothesis-rejectionReason
+        label: t:rsi.hypothesis.rejectionReason
+        value: $.rejectionReason
+        max: '600'
+        arg: rejectionReason
       - id: dlg-hypothesis-note
         label: t:rsi.hypothesis.note
         value: $.note
@@ -6623,6 +7092,50 @@ views:
       request: hypothesis
       objective: $.objective
       hypothesisId: $.hypothesisId
+  dlg.rsiBrief:
+    title: t:rsi.brief.title
+    wide: true
+    fields:
+      - id: dlg-brief-background
+        label: t:rsi.brief.field.background
+        value: $.background
+        area: true
+        rows: 3
+        max: '4000'
+        arg: background
+      - id: dlg-brief-references
+        label: t:rsi.brief.field.references
+        value: $.references
+        area: true
+        rows: 2
+        max: '4000'
+        arg: references
+      - id: dlg-brief-primaryOutput
+        label: t:rsi.brief.field.primaryOutput
+        value: $.primaryOutput
+        area: true
+        rows: 2
+        max: '4000'
+        arg: primaryOutput
+      - id: dlg-brief-baselineNote
+        label: t:rsi.brief.field.baselineNote
+        value: $.baselineNote
+        area: true
+        rows: 2
+        max: '4000'
+        arg: baselineNote
+      - id: dlg-brief-priorOptimizations
+        label: t:rsi.brief.field.priorOptimizations
+        value: $.priorOptimizations
+        area: true
+        rows: 3
+        max: '4000'
+        arg: priorOptimizations
+    ok: t:rsi.common.save
+    okAct: plugin
+    okArgs:
+      request: brief
+      objective: $.objective
   dlg.rsiAbortCycle:
     title: t:rsi.abort.action
     danger: true
@@ -7111,6 +7624,36 @@ views:
         placeholder: t:rsi.newExp.statementHint
         req: true
         arg: statement
+      - id: dlg-new-background
+        label: t:rsi.brief.field.background
+        area: true
+        rows: 2
+        max: '4000'
+        arg: background
+      - id: dlg-new-references
+        label: t:rsi.brief.field.references
+        area: true
+        rows: 2
+        max: '4000'
+        arg: references
+      - id: dlg-new-primaryOutput
+        label: t:rsi.brief.field.primaryOutput
+        area: true
+        rows: 2
+        max: '4000'
+        arg: primaryOutput
+      - id: dlg-new-baselineNote
+        label: t:rsi.brief.field.baselineNote
+        area: true
+        rows: 2
+        max: '4000'
+        arg: baselineNote
+      - id: dlg-new-priorOptimizations
+        label: t:rsi.brief.field.priorOptimizations
+        area: true
+        rows: 2
+        max: '4000'
+        arg: priorOptimizations
       - id: dlg-prepare
         label: t:rsi.newExp.prepare
         value: codex
@@ -7277,9 +7820,13 @@ rows:
         when: "@first"
       - chip: t:rsi.exp.picked
         when: "@picked"
+      - chip: "@category"
+        when: "@category"
     sub:
       sep: " · "
       parts:
+        - text: "@methodLine"
+          when: "@methodLine"
         - text:
             t: rsi.exp.disc.target
             args:
@@ -7595,6 +8142,7 @@ requests:
       tab: state.tab
       expSec: state.expSec
       hypothesis: state.hypothesis
+      hypView: state.hypView
       editGoal: state.editGoal
       execStage: state.execStage
       selO: state.selO
@@ -7731,6 +8279,11 @@ requests:
       thread: "@thread"
       threadMode: "@threadMode"
       statement: "@statement"
+      background: "@background"
+      references: "@references"
+      primaryOutput: "@primaryOutput"
+      baselineNote: "@baselineNote"
+      priorOptimizations: "@priorOptimizations"
       prepare: "@prepare"
       evaluate: "@evaluate"
       iterate: "@iterate"
@@ -8325,11 +8878,35 @@ requests:
       objective: "@objective"
       hypothesisId: "@hypothesisId"
       title: "@title"
+      category: "@category"
+      method: "@method"
+      source: "@source"
+      summary: "@summary"
+      rejectionReason: "@rejectionReason"
       note: "@note"
       scenariosText: "@scenariosText"
       cards: "@cards"
       minutes: "@minutes"
       cardHours: "@cardHours"
+  brief:
+    path: rsi/act
+    method: POST
+    body:
+      op: brief
+      objective: "@objective"
+      background: "@background"
+      references: "@references"
+      primaryOutput: "@primaryOutput"
+      baselineNote: "@baselineNote"
+      priorOptimizations: "@priorOptimizations"
+  baselineRole:
+    path: rsi/act
+    method: POST
+    body:
+      op: baselineRole
+      objective: "@objective"
+      version: "@version"
+      role: "@role"
   hypothesisArchive:
     path: rsi/act
     method: POST
