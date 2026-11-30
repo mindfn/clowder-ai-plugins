@@ -510,8 +510,7 @@ schedule:
 newExp:
   help: 建好后默认在当前对话里启动初始化（也可以选新建独立对话），按七步推进，每步 @ 负责的成员；agent 一直往下起草，要你判断的在评估项页逐条列出。机器和时段不用现在填，第 3 步由 agent 查项目后起草。
   threadMode: 评估项对话
-  threadModeHelp: 默认复用当前对话直接推进初始化；若当前对话已绑定其他评估项或想隔离讨论，可选新建独立对话
-  threadCurrent: 使用当前对话（默认）
+  threadModeHelp: 可选择同一项目下尚未绑定评估项的对话。
   threadNew: 新建独立对话
   statement: 要改进什么（一句话）
   statementHint: 比如：让算术题准确率提高，训练不崩
@@ -1359,6 +1358,10 @@ hypothesis:
   refs: 来源与实验结论引用
   expRef: "周期 {0} · {1}"
 
+threadRebind:
+  title: 改绑对话
+  help: 首周期前、没有活跃执行时，可以把评估项移到同项目的另一条对话。
+  save: 改绑并打开
 brief:
   title: 立项补充
   edit: 编辑补充

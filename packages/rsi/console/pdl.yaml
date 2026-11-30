@@ -81,6 +81,7 @@ views:
                       kind: rsiNewExp
                       thread: $.currentThread.id
                       project: $.home.projectId
+                      threadPicker: $.home.threadPicker
                       cats: $.members.rows
                     disabled: $.pending
                     when: $.home.exp
@@ -204,6 +205,7 @@ views:
                       kind: rsiNewExp
                       thread: $.currentThread.id
                       project: $.home.projectId
+                      threadPicker: $.home.threadPicker
                       cats: $.members.rows
                     disabled: $.pending
                     when: "@exp"
@@ -1045,6 +1047,15 @@ views:
           - type: section
             title: t:rsi.brief.title
             actions:
+              - type: button
+                label: t:rsi.threadRebind.title
+                when: $.exp.threadPicker.options
+                disabled: $.pending
+                act: dialog
+                args:
+                  kind: rsiThreadRebind
+                  objective: $.exp.id
+                  threads: $.exp.threadPicker.options
               - type: button
                 label: t:rsi.brief.edit
                 act: dialog
@@ -5784,6 +5795,7 @@ views:
                   kind: rsiNewExp
                   thread: $.currentThread.id
                   project: $.home.projectId
+                  threadPicker: $.home.threadPicker
                   cats: $.members.rows
                 disabled: $.pending
                 when: "@exp"
@@ -5867,6 +5879,7 @@ views:
                   kind: rsiNewExp
                   thread: $.currentThread.id
                   project: $.home.projectId
+                  threadPicker: $.home.threadPicker
                   cats: $.members.rows
                 disabled: $.pending
                 when: "@exp"
@@ -7101,6 +7114,24 @@ views:
       request: hypothesis
       objective: $.objective
       hypothesisId: $.hypothesisId
+  dlg.rsiThreadRebind:
+    title: t:rsi.threadRebind.title
+    help: t:rsi.threadRebind.help
+    fields:
+      - id: dlg-rsi-rebind-thread
+        label: t:rsi.newExp.threadMode
+        req: true
+        options:
+          - from: $.threads
+            item:
+              v: "@value"
+              label: "@label"
+        arg: threadMode
+    ok: t:rsi.threadRebind.save
+    okAct: plugin
+    okArgs:
+      request: threadRebind
+      objective: $.objective
   dlg.rsiBrief:
     title: t:rsi.brief.title
     wide: true
@@ -7621,12 +7652,14 @@ views:
       - id: dlg-thread-mode
         label: t:rsi.newExp.threadMode
         help: t:rsi.newExp.threadModeHelp
-        value: current
+        value: $.threadPicker.defaultValue
         options:
-          - v: current
-            label: t:rsi.newExp.threadCurrent
           - v: new
             label: t:rsi.newExp.threadNew
+          - from: $.threadPicker.options
+            item:
+              v: "@value"
+              label: "@label"
         arg: threadMode
       - id: dlg-name
         label: t:rsi.newExp.statement
@@ -8897,6 +8930,13 @@ requests:
       cards: "@cards"
       minutes: "@minutes"
       cardHours: "@cardHours"
+  threadRebind:
+    path: rsi/act
+    method: POST
+    body:
+      op: rebindThread
+      objective: "@objective"
+      threadMode: "@threadMode"
   brief:
     path: rsi/act
     method: POST

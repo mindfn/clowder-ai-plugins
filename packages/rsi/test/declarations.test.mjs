@@ -25,19 +25,33 @@ test('all new-objective openers bind currentThread and selected panel project; w
   for(const view of Object.values(pdl.views))walk(view,(node)=>{
     if(node.kind!=='rsiNewExp')return;
     openers++;assert.equal(node.thread,'$.currentThread.id');assert.equal(node.project,'$.home.projectId');
-    assert.equal(view.sources.currentThread,'host:currentThread');
+    assert.equal(view.sources.currentThread,'host:currentThread');assert.equal(node.threadPicker,'$.home.threadPicker');
   });
   assert.ok(openers>=4);
   const dialog=pdl.views['dlg.rsiNewExp'];
   assert.equal(dialog.fields.find((f)=>f.arg==='project'),undefined);
   assert.equal(dialog.okArgs.project,'$.project');
-  assert.equal(dialog.fields.find((f)=>f.arg==='threadMode').value,'current');
-  assert.deepEqual(dialog.fields.find((f)=>f.arg==='threadMode').options.map((o)=>o.v),['current','new']);
+  const threadField=dialog.fields.find((f)=>f.arg==='threadMode');
+  assert.equal(threadField.value,'$.threadPicker.defaultValue');
+  assert.equal(threadField.options[0].v,'new');
+  assert.equal(threadField.options[1].from,'$.threadPicker.options');
+  assert.equal(threadField.options[1].item.label,'@label');
   assert.equal(dialog.okArgs.thread,'$.thread');
   assert.equal(dialog.fields.find((f)=>f.arg==='prepare').value,'codex');
   assert.equal(dialog.fields.find((f)=>f.arg==='evaluate').value,'cat-b5ddoo9l');
   assert.equal(pdl.requests.new.body.project,'@project');assert.equal(pdl.requests.new.body.thread,'@thread');assert.equal(pdl.requests.new.body.threadMode,'@threadMode');
   assert.equal(pdl.requests.runCycle.body.op,'runCycle');assert.equal(pdl.requests.refresh.body.op,'refresh');
+});
+
+test('the rebind dialog consumes eligible conversations and posts the exact selected objective and target',()=>{
+  const pdl=load('console/pdl.yaml');
+  const brief=pdl.views['rsi.exp'].blocks.find((block)=>JSON.stringify(block).includes('rsiThreadRebind'));
+  const declaration=JSON.stringify(brief);
+  assert.ok(declaration.includes('$.exp.threadPicker.options'));
+  const dialog=pdl.views['dlg.rsiThreadRebind'];
+  assert.equal(dialog.fields[0].options[0].from,'$.threads');
+  assert.equal(dialog.okArgs.request,'threadRebind');
+  assert.deepEqual(pdl.requests.threadRebind.body,{op:'rebindThread',objective:'@objective',threadMode:'@threadMode'});
 });
 
 test('all thread navigation buttons use host act: thread with id, never legacy act: open kind: msg',()=>{

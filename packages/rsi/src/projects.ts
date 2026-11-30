@@ -1,12 +1,14 @@
 import { basename, dirname } from 'node:path';
-import type { Data, RsiHost, RsiState } from './types.js';
+import type { Data, HostThread, RsiHost, RsiState } from './types.js';
 
 export const PROJECTS_TTL_MS = 30_000;
 
+type ProjectCatalog = { live: Data[]; threads: HostThread[] };
+
 interface ProjectsCacheEntry {
   at: number;
-  live?: Data[];
-  inflight?: Promise<Data[]>;
+  catalog?: ProjectCatalog;
+  inflight?: Promise<ProjectCatalog>;
 }
 
 const projectsCache = new WeakMap<RsiHost, ProjectsCacheEntry>();
@@ -17,39 +19,47 @@ export function invalidateProjects(host: RsiHost) {
 }
 
 export async function projects(host: RsiHost, options?: { fresh?: boolean }): Promise<Data[]> {
+  return (await projectCatalog(host, options)).live;
+}
+
+export async function projectCatalog(host: RsiHost, options?: { fresh?: boolean }): Promise<ProjectCatalog> {
   const now = Date.now();
   const entry = projectsCache.get(host);
-  if (!options?.fresh && entry?.live && now - entry.at < PROJECTS_TTL_MS) return entry.live;
+  if (!options?.fresh && entry?.catalog && now - entry.at < PROJECTS_TTL_MS) return entry.catalog;
   if (!options?.fresh && entry?.inflight) return entry.inflight;
   const load = (async () => {
-    const paths = new Set<string>();
+    const paths = new Set<string>(), threads: HostThread[] = [];
     let before: { id: string; lastActiveAt: number } | undefined;
     for (;;) {
       const rows = await host.threads.list({ limit: 50, ...(before ? { before } : {}) });
-      for (const row of rows) if (row.projectRef && row.projectRef !== 'default') paths.add(row.projectRef);
+      for (const row of rows) if (row.projectRef && row.projectRef !== 'default') {
+        paths.add(row.projectRef);
+        threads.push(row);
+      }
       if (rows.length < 50) break;
       const last = rows[rows.length - 1];
       before = { id: last.id, lastActiveAt: last.lastActiveAt };
     }
     const names = [...paths].map((path) => basename(path));
-    return [...paths].map((path, i) => ({
+    const live = [...paths].map((path, i) => ({
       id: path,
       name: names.indexOf(names[i]) === names.lastIndexOf(names[i]) ? names[i] : basename(dirname(path)) + '/' + names[i],
       exp: true,
       projectPath: path,
     }));
+    return { live, threads };
   })();
-  const nextEntry: ProjectsCacheEntry = { at: entry?.at ?? 0, live: entry?.live, inflight: load };
+  const nextEntry: ProjectsCacheEntry = { at: entry?.at ?? 0, catalog: entry?.catalog, inflight: load };
   projectsCache.set(host, nextEntry);
   try {
-    const live = await load;
+    const catalog = await load;
     if (projectsCache.get(host) === nextEntry) {
-      projectsCache.set(host, { at: Date.now(), live });
+      projectsCache.set(host, { at: Date.now(), catalog });
     }
-    return live;
+    return catalog;
   } catch (err) {
     if (projectsCache.get(host) === nextEntry) {
-      if (nextEntry.live) projectsCache.set(host, { at: nextEntry.at, live: nextEntry.live });
+      if (nextEntry.catalog) projectsCache.set(host, { at: nextEntry.at, catalog: nextEntry.catalog });
       else projectsCache.delete(host);
     }
     throw err;

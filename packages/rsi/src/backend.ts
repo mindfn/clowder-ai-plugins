@@ -1,8 +1,9 @@
 import { follow, viewModel } from './views.js';
 import { act } from './actions.js';
 import { createRuntime } from './runtime.js';
-import { invalidateProjects, mergeProjects, projects, threadProject, withLiveProjects } from './projects.js';
+import { invalidateProjects, mergeProjects, projectCatalog, threadProject, withLiveProjects } from './projects.js';
 import { isState, load, ownerKey, readState, record, update } from './store.js';
+import { canRebindThread, threadPicker } from './threads.js';
 import { operateAction, statusAction, toolAction } from './tools.js';
 import type { Data, Experiment, OwnerContext, RsiHost, ToolContext } from './types.js';
 export { ownerKey, readState } from './store.js';
@@ -27,46 +28,65 @@ export function createRsi(host: RsiHost) {
     if (!current) return json(409, { error: 'RSI state changed, please retry' });
     if (!isState(current.value)) return json(500, { error: 'Invalid RSI data' });
     const postOp = method === 'POST' ? (input.request.body as Data).op : undefined;
-    let refreshed = typeof postOp === 'string' && ['new', 'newExp', 'refresh'].includes(postOp);
-    const [initialLive, currentThreadProject] = await Promise.all([
-      projects(host, { fresh: refreshed }),
+    let refreshed = typeof postOp === 'string' && ['new', 'newExp', 'rebindThread', 'refresh'].includes(postOp);
+    const [initialCatalog, currentThreadProject] = await Promise.all([
+      projectCatalog(host, { fresh: refreshed }),
       typeof query.thread === 'string' && query.thread ? threadProject(host, query.thread) : Promise.resolve(undefined),
     ]);
-    let live = initialLive;
+    let catalog = initialCatalog;
     // The current conversation's project: the page follows it when nothing was chosen in this conversation.
     if (typeof query.thread === 'string' && query.thread) query.threadProject = currentThreadProject;
     if (!refreshed && typeof currentThreadProject === 'string' && currentThreadProject && currentThreadProject !== 'default'
-      && !live.some((p) => p.id === currentThreadProject)) {
-      live = await projects(host, { fresh: true });
+      && !catalog.live.some((p) => p.id === currentThreadProject)) {
+      catalog = await projectCatalog(host, { fresh: true });
       refreshed = true;
     }
     if (method === 'GET') {
       if (typeof query.view !== 'string') return json(400, { error: 'Provide a view' });
-      let state = withLiveProjects(current.value, live);
+      let state = withLiveProjects(current.value, catalog.live);
       if (follow(state, query).missing && !refreshed) {
-        live = await projects(host, { fresh: true });
-        state = withLiveProjects(current.value, live);
+        catalog = await projectCatalog(host, { fresh: true });
+        state = withLiveProjects(current.value, catalog.live);
       }
       if (follow(state, query).missing) return json(404, { error: 'Project not found' });
       const result = viewModel(state, query.view, query);
-      return result === undefined ? json(400, { error: 'Unknown view' }) : json(200, result);
+      if (result === undefined) return json(400, { error: 'Unknown view' });
+      if (result && (query.view === 'home' || query.view === 'exp')) {
+        const experiment = query.view === 'exp' ? state.experiments[result.id] : undefined;
+        const project = experiment?.objective.projectPath || state.projects.find(p => p.id === result.projectId)?.projectPath;
+        if (project && (query.view === 'home' || experiment && canRebindThread(state, experiment))) {
+          result.threadPicker = threadPicker(state, catalog.threads, project, query.view === 'home' ? query.thread : undefined);
+        }
+      }
+      return json(200, result);
     }
     const body: Data = { ...input.request.body };
+    // Resolve targets from the fresh owner-visible directory; a submitted ID alone does not establish visibility.
+    delete body.targetThread;
+    delete body.reuseThread;
     if (['new', 'newExp'].includes(body.op)) {
-      const threadMode = body.threadMode === 'new' ? 'new' : 'current';
-      const currentThread = typeof body.thread === 'string' && body.thread && body.thread !== 'default'
-        ? await host.threads.get(body.thread).catch(() => null)
-        : null;
+      const mode = body.threadMode;
+      const currentId = typeof body.thread === 'string' && body.thread !== 'default' ? body.thread : '';
+      const selectedId = typeof mode === 'string' && mode.startsWith('thread:') ? mode.slice('thread:'.length) : '';
+      const currentThread = catalog.threads.find(thread => thread.id === currentId);
+      const selectedThread = catalog.threads.find(thread => thread.id === selectedId);
       if (body.project === '') {
         if (typeof body.thread !== 'string') return json(400, { error: 'Choose a project or open this dialog from a project conversation' });
         if (!currentThread?.projectRef) return json(400, { error: 'The current conversation has no project' });
         body.project = currentThread.projectRef;
       }
-      body.reuseThread = threadMode === 'current' && currentThread ? currentThread.id : null;
+      if (typeof mode === 'string' && mode.startsWith('thread:') && !selectedThread) return json(400, { error: '所选对话已不存在或不可用' });
+      if (mode === 'current' && currentId && !currentThread) return json(400, { error: '当前对话已不存在或不可用' });
+      body.targetThread = selectedThread || (mode === 'current' || !mode ? currentThread : null);
+    } else if (body.op === 'rebindThread') {
+      const targetId = typeof body.threadMode === 'string' && body.threadMode.startsWith('thread:') ? body.threadMode.slice('thread:'.length) : '';
+      if (!targetId) return json(400, { error: '请选择要改绑的已有对话' });
+      body.targetThread = catalog.threads.find(thread => thread.id === targetId);
+      if (!body.targetThread) return json(400, { error: '所选对话已不存在或不可用' });
     }
     let created: string | undefined, removed: Experiment[] = [];
     const result = await update(host.storage, key, (next) => {
-      mergeProjects(next, live);
+      mergeProjects(next, catalog.live);
       // A write acts on what the page shows: the followed or chosen project and pick, without the conversation tag.
       const at = follow(next, query), shown = { ...query, project: at.project, pick: at.pick };
       const project = next.projects.find((p) => p.id === (body.project || shown.project));

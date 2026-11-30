@@ -1,3 +1,4 @@
+import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis } from './hypotheses.js';
@@ -6,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
-import { clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
+import { bindObjectiveThread, clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
 import { record } from './store.js';
 import type { Data, Experiment, RsiState, Section } from './types.js';
 
@@ -79,6 +80,22 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       } else if (body.role === null) delete version.role;
       else return { error: 'role must be baseline or null', status: 400 };
       return { ok: true, version: version.id, role: version.role ?? null };
+    }
+    case 'rebindThread': {
+      if (!d) return { error: 'Experiment not found', status: 404 };
+      const target = body.targetThread;
+      if (!target) return { error: '请选择要改绑的已有对话', status: 400 };
+      const issue = threadBindingIssue(state, d.objective.projectPath, target, d.objective.id);
+      if (issue) return issue;
+      if (target.id !== d.objective.thread) {
+        if (!canRebindThread(state, d)) return { error: '只有首周期前、没有活跃执行的评估项可以改绑', status: 409 };
+        const previousThread = d.objective.thread;
+        bindObjectiveThread(state, d.objective.id, target.id);
+        for (const entry of state.outbox) if (entry.objective === d.objective.id && !entry.sent && entry.kind === 'message') entry.thread = target.id;
+        enqueue(state, d, 'subscribeThread', { previousThread });
+        message(state, d, now, `评估项已切换对话：${d.objective.name}`, d.objective.goal.statement, 'goal');
+      }
+      return { ok: true, acts: [{ act: 'thread', args: { id: target.id } }, { act: 'open', args: { ref: 'plugin:official.rsi/rsi.panel' } }] };
     }
     case 'refresh': return { ok: true };
     case 'groupRename': {
@@ -420,11 +437,13 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         if (body.statement == null) return { ok: true, act: 'dialog', args: { kind: 'rsiNewExp' } };
         if (typeof body.statement !== 'string' || !body.statement.trim() || typeof body.prepare !== 'string' || !body.prepare || typeof body.evaluate !== 'string' || !body.evaluate)
           return { error: 'Provide a statement and prepare/evaluate member ids' };
-        if (typeof body.threadMode === 'string' && body.threadMode && !['current', 'new'].includes(body.threadMode))
-          return { error: 'Invalid thread mode' };
-        const reuseThread = body.projectPath && typeof body.reuseThread === 'string' && body.reuseThread ? body.reuseThread : null;
-        if (reuseThread && Object.values(state.experiments).some((x) => x.objective.thread === reuseThread))
-          return { error: '当前对话已绑定其他评估项，请改选「新建独立对话」或切换到其他对话' };
+        const mode = body.threadMode;
+        if (mode != null && mode !== '' && (typeof mode !== 'string' || !['current', 'new'].includes(mode) && !mode.startsWith('thread:')))
+          return { error: 'Invalid thread mode', status: 400 };
+        const target = body.targetThread;
+        const issue = target && threadBindingIssue(state, body.projectPath, target);
+        if (issue && mode) return issue;
+        const reuseThread = target && !issue ? target.id : null;
         const limits = stopOf(body);
         if (limits.error) return limits;
         const repair = repairCount(body.repair);
@@ -433,7 +452,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         if ('error' in auto) return auto;
         const { error, brief } = parseBrief(briefInput(body));
         if (error) return { error, status: 400 };
-        const objective = rsiExpNew(state, project, { ...body, brief }, now);
+        const objective = rsiExpNew(state, project, { ...body, brief, reuseThread }, now);
         return objective.thread ? { ok: true, act: 'thread', args: { id: objective.thread } } : { ok: true };
       }
       if (body.name == null) return { ok: true, act: 'dialog', args: { kind: 'rsiNew' } };
