@@ -26,6 +26,13 @@ function executionEvents(state: import('./types.js').RsiState, d: Experiment) {
         state.outbox.push({ ...handed, id: `${handed.id}-wake`, inTurn: undefined, sent: undefined, messageId: undefined });
       }
       state.experiments[d.objective.id].lifecycle[id].applied = true;
+    } else if (dispatch.action === 'refreshHypotheses') {
+      const refresh = d.hypothesisRefresh;
+      if (refresh?.id === dispatch.refreshId && refresh.state === 'pending') {
+        refresh.state = 'failed';
+        refresh.outcome = event.outcome;
+      }
+      event.applied = true;
     } else if (dispatch.action && ['evaluate', 'version', 'direction'].includes(dispatch.action)) {
       const same = state.outbox.filter((e) => e.kind === 'agent' && e.objective === d.objective.id && e.action === dispatch.action && e.cycle === dispatch.cycle && e.member === dispatch.member);
       if (same.at(-1)?.id === dispatch.id) {
@@ -86,6 +93,10 @@ export function createRuntime(host: RsiHost) {
         await subscribe(thread);
       } else if (entry.kind === 'message' || entry.kind === 'agent') {
         if (!d.objective.thread) return;
+        if (entry.action === 'refreshHypotheses' && (d.hypothesisRefresh?.id !== entry.refreshId || d.hypothesisRefresh.state !== 'pending')) {
+          await retain(host.storage, key, next => { mark(next, entry.id); });
+          continue;
+        }
         if (entry.kind === 'agent' && entry.section && d.exec?.[entry.section as Section]?.id !== entry.executionId) {
           await retain(host.storage, key, (next) => { mark(next, entry.id); });
           continue;

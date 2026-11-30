@@ -140,3 +140,49 @@ export function planAssociations(d: Experiment, plan: Data): string | null {
   if (plan.hypothesisIds !== undefined && (!Array.isArray(plan.hypothesisIds) || new Set(plan.hypothesisIds).size !== plan.hypothesisIds.length || plan.hypothesisIds.some((id: unknown) => !(d.hypotheses || []).some((h: Data) => h.id === id && !h.archived)))) return 'hypothesisIds must reference distinct active hypotheses';
   return null;
 }
+
+export function hypothesisBatchIssue(d: Experiment, value: unknown): string | null {
+  if (!Array.isArray(value) || value.length > 24 || Buffer.byteLength(JSON.stringify(value)) > 24 * 1024)
+    return 'hypotheses must contain up to 24 entries and fit within 24 KiB';
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!record(item) || !text(item.key) || !/^[a-z0-9][a-z0-9._-]{0,119}$/.test(item.key)
+        || seen.has(item.key) || !text(item.title) || item.title.trim().length > 240 || !text(item.summary))
+      return 'Each hypothesis needs a unique stable key, title (up to 240 characters), and one-line summary';
+    const issue = hypothesisFieldsIssue(d, item);
+    if (issue) return issue;
+    if (/\r|\n/.test(item.summary)) return 'Hypothesis summary must be one line';
+    seen.add(item.key);
+  }
+  return null;
+}
+
+const comparableTitle = (title: string) => title.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase();
+
+export function importHypotheses(d: Experiment, entries: Data[], by: string, now: number, via: 'initialization' | 'refresh') {
+  const pool: Data[] = d.hypotheses ||= [];
+  let added = 0, updated = 0;
+  for (const item of entries) {
+    const fields = poolFields(item);
+    const title = item.title.trim(), titleKey = comparableTitle(title);
+    const existing = pool.find(h => h.importKey === item.key || comparableTitle(h.title) === titleKey);
+    if (!existing) {
+      pool.push({ id: `h-${randomUUID()}`, title, importKey: item.key, source: { kind: 'prepared', by, via }, createdAt: now, ...fields });
+      added++;
+      continue;
+    }
+    // Keep owner edits, archive state and the original provenance. Add missing detail and new references only.
+    const patch: Data = {};
+    for (const key of ['category', 'method', 'methodSource', 'summary', 'rejectionReason'])
+      if (!existing[key] && fields[key]) patch[key] = fields[key];
+    if (fields.refs?.length) {
+      const refKey = (ref: HypothesisRef) => ref.kind === 'external' ? ref.url : `cycle:${ref.cycle}:${ref.group || ''}`;
+      const refs = new Map((existing.refs || []).map((ref: HypothesisRef) => [refKey(ref), ref]));
+      for (const ref of fields.refs) if (refs.size < 20 && !refs.has(refKey(ref))) refs.set(refKey(ref), ref);
+      if (refs.size > (existing.refs?.length || 0)) patch.refs = [...refs.values()];
+    }
+    if (!existing.importKey) patch.importKey = item.key;
+    if (Object.keys(patch).length) { Object.assign(existing, patch); updated++; }
+  }
+  return { added, updated };
+}

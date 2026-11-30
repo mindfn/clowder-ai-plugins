@@ -3,10 +3,10 @@ import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
-import { askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
+import { analystsOf, askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
-import { clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
+import { clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stepMemberOf, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
 import { record } from './store.js';
 import type { Data, Experiment, RsiState, Section } from './types.js';
 
@@ -34,7 +34,7 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
     // A same decision accepts the already prepared successor. It cannot replace the
     // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
     if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
@@ -79,6 +79,18 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       } else if (body.role === null) delete version.role;
       else return { error: 'role must be baseline or null', status: 400 };
       return { ok: true, version: version.id, role: version.role ?? null };
+    }
+    case 'refreshHypotheses': {
+      if (!d?.objective.projectPath || !d.objective.thread) return { error: 'Requires a bound experiment', status: 409 };
+      const prior = d.hypothesisRefresh;
+      if (prior?.state === 'pending') return { ok: true, refreshId: prior.id, pending: true };
+      const member = analystsOf(d).find(m => m.catId) || stepMemberOf(d, 'design') || d.members.find(m => m.role === 'prepare' && m.catId);
+      if (!member?.catId) return { error: 'Assign an analysis or preparation member first', status: 409 };
+      const id = randomUUID();
+      d.hypothesisRefresh = { id, state: 'pending', member: member.catId, requestedAt: now };
+      enqueue(state, d, 'agent', { action: 'refreshHypotheses', refreshId: id, member: member.catId,
+        message: { title: '刷新假设池', body: `${mention(member)} 调用 rsi_task 读取立项资料和周期结论，增量提交有依据的一句话假设，已有条目保留。没有新增请交空数组。` } });
+      return { ok: true, refreshId: id };
     }
     case 'refresh': return { ok: true };
     case 'groupRename': {

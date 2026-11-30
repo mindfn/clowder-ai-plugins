@@ -28,7 +28,7 @@ try {
  const attempt=await readFile(counter,'utf8').then(Number,()=>0)+1;
  await writeFile(counter,String(attempt));
  if(config.fail==='always'||config.fail==='once'&&attempt===1) {process.exitCode=7;}
- else await writeFile(run+'/metrics.json',JSON.stringify({metrics:{score:Number(seed)+(config.delta||0)}}));
+ else await writeFile(run+'/metrics.json',JSON.stringify({metrics:{score:Number(seed)+(config.delta||0)},dataBlocks:config.reportData}));
 } finally {await rm(lock,{recursive:true,force:true});}
 `;
 
@@ -4611,4 +4611,103 @@ test('requestVersion allows standalone registration after settled aborted cycle 
   assert.equal(afterStatus.active.canRunCycle, false);
   assert.equal(afterStatus.active.versionRequest, null);
   assert.ok(afterStatus.active.blockers.some(({ code }) => code === 'explicitPlan'));
+});
+
+test('initial hypothesis intake and a claimed pool refresh preserve entries and consume the current sources', async (t) => {
+  const f = await fixture(t), o = await f.create({ priorOptimizations: 'A previously tried method' });
+  const seed = { key: 'cache-lookup', title: 'Reuse lookup', summary: 'Reuse the prior lookup.', category: 'Lookup' };
+  const ctx = ['cat-b5ddoo9l', o.thread, 'goal-turn'];
+  const goal = (await f.tool('task', {}, ...ctx)).steps.find(step => step.section === 'goal');
+  assert.ok(goal.hypothesisIntake);
+  const items = goal.items.filter(item => !item.userOwned).map(item => ({ id: item.id, value: 'Confirmed criteria' }));
+  const bad = await f.tool('submit', { step: 'goal', items, hypotheses: [{ ...seed, summary: 'bad\nline' }] }, ...ctx);
+  assert.match(bad.error, /one line/);
+  assert.equal((await f.read()).experiments[o.id].hypotheses?.length || 0, 0);
+  const submitted = await f.tool('submit', { step: 'goal', items, hypotheses: [seed],
+    docs: [{ id: 'existing-run', kind: 'provided', title: 'Prior lookup evidence', body: 'Prior lookup was measured' }] }, ...ctx);
+  assert.equal(submitted.ok, true, JSON.stringify(submitted));
+  const original = (await f.read()).experiments[o.id].hypotheses[0];
+  assert.equal(original.source.via, 'initialization');
+  assert.equal((await f.http('POST', { op: 'hypothesis', objective: o.id, hypothesisId: original.id, title: 'Edited lookup', archived: true })).status, 200);
+
+  const requestRefresh = () => f.http('POST', { op: 'refreshHypotheses', objective: o.id });
+  const request = await requestRefresh();
+  assert.equal(request.status, 200);
+  assert.equal((await requestRefresh()).refreshId, request.refreshId);
+  const wakeups = () => f.sends.filter(sent => sent.wake && sent.payload.elements[0].payload.text.includes('刷新假设池'));
+  assert.equal(wakeups().length, 1);
+  const turn = ['codex', o.thread, 'pool-turn'];
+  const carry = { ...seed, refs: [{ kind: 'external', url: 'https://example.test/evidence' }] };
+  const next = { key: 'queue-reuse', title: 'Reuse queue', summary: 'Keep one queue per target.' };
+  const submit = (who, hypotheses, refreshId = request.refreshId) =>
+    f.tool('submit', { step: 'hypotheses', refreshId, hypotheses }, ...who);
+  assert.equal((await submit(turn, [carry])).status, 409);
+  const work = (await f.tool('task', {}, ...turn)).hypothesisRefresh;
+  assert.equal(work.id, request.refreshId);
+  assert.equal(work.existing[0].key, 'cache-lookup');
+  assert.equal(work.library[0].title, 'Prior lookup evidence');
+  assert.equal((await submit(['cat-b5ddoo9l', o.thread, 'other'], [next])).status, 409);
+  assert.equal((await submit(turn, [next], 'stale')).status, 409);
+  assert.deepEqual(await submit(turn, [carry, next]), { ok: true, added: 1, updated: 1 });
+  const view = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, expSec: 'hypotheses' });
+  assert.equal(view.hypothesisRefresh.state, 'done');
+  const stored = (await f.read()).experiments[o.id].hypotheses;
+  assert.equal(stored.length, 2);
+  assert.deepEqual([stored[0].id, stored[0].title, stored[0].archived], [original.id, 'Edited lookup', true]);
+  assert.deepEqual(stored[0].refs, carry.refs);
+  assert.equal(stored[1].source.via, 'refresh');
+  assert.equal((await submit(turn, [next])).status, 409);
+
+  const again = await requestRefresh();
+  assert.notEqual(again.refreshId, request.refreshId);
+  const event = { kind: 'execution_status', threadId: o.thread, executionId: 'refresh-cancelled' };
+  await f.activation().deliver({ ...event, deliveryId: 'start-refresh-cancelled', state: 'started', replyTo: wakeups().at(-1).messageId });
+  await f.activation().deliver({ ...event, deliveryId: 'finish-refresh-cancelled', state: 'settled', outcome: 'cancelled' });
+  assert.equal((await f.read()).experiments[o.id].hypothesisRefresh.state, 'failed');
+  const retry = await requestRefresh();
+  const retryTurn = ['codex', o.thread, 'pool-retry'];
+  await f.tool('task', {}, ...retryTurn);
+  assert.deepEqual(await submit(retryTurn, [], retry.refreshId), { ok: true, added: 0, updated: 0 });
+});
+
+test('plan, collection, conclusion, discussion, and governance share project-defined cycle data blocks', async (t) => {
+  const f = await fixture(t);
+  const o = await f.create();
+  assert.equal((await f.http('POST', { op: 'analystAdd', objective: o.id, catId: 'analyst', cats: [{ id: 'analyst', name: 'Analyst' }] })).status, 200);
+  const blocks = name => ({ tables: [{ title: name, columns: [{ key: 'p', label: 'Point' }, { key: 'read', label: 'Observed', unit: 's' }], rows: [{ p: false, read: 0 }] }],
+    kv: [{ label: 'Fixture', value: name }], refs: [{ label: 'Evidence', url: 'https://example.test/artifact' }] });
+  const plan = { dataBlocks: blocks('Plan data'), seeds: [11], groups: [
+    { id: 'control', label: 'Control', vars: { reportData: blocks('Collection data') }, control: true },
+    { id: 'bad', label: 'Malformed display only', vars: { reportData: { refs: [{ label: 'Invalid URL', url: 'javascript:alert(1)' }] } } },
+  ] };
+  await f.initialize(o, plan);
+  await execute(f, o);
+  const ran = (await f.read()).experiments[o.id].rounds[0];
+  assert.deepEqual(ran.runs[0].dataBlocks, blocks('Collection data'));
+  assert.match(ran.runs[1].dataBlocksIssue, /HTTP/);
+  assert.equal(ran.runs[1].error, null);
+  assert.equal(ran.runs[1].metrics.score, 11);
+  await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
+  const badConclusion = await f.tool('conclude', { cycle: 1, verdict: 'tune', findings: ['Result'], dataBlocks: { bad: [] } }, 'cat-b5ddoo9l', o.thread);
+  assert.match(badConclusion.error, /dataBlocks/);
+  const conclusion = await f.tool('conclude', { cycle: 1, verdict: 'tune', findings: ['Result'], dataBlocks: blocks('Conclusion data') }, 'cat-b5ddoo9l', o.thread);
+  assert.equal(conclusion.ok, true, JSON.stringify(conclusion));
+  assert.ok((await f.tool('task', {}, 'analyst', o.thread)).analyze);
+  const direction = await f.tool('propose', { cycle: 1, dataBlocks: { ...blocks('Discussion data'), refs: [{ label: 'Prior run', cycle: 1, group: 'control' }] },
+    options: [{ k: 'queue', title: 'Tune queue', why: 'Reuse setup', kind: 'code', target: 'queue' }] }, 'analyst', o.thread);
+  assert.equal(direction.ok, true, JSON.stringify(direction));
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'direction', directionId: 'queue' })).status, 200);
+  await f.tool('task', {}, 'codex', o.thread);
+  const version = await f.tool('version', { change: 'Tune queue', config: {}, dataBlocks: blocks('Governance data') }, 'codex', o.thread);
+  assert.equal(version.ok, true, JSON.stringify(version));
+  const status = await f.tool('status', { cycle: 1 }, 'codex', o.thread);
+  const data = status.round.dataNodes;
+  assert.deepEqual(Object.keys(data), ['apply', 'collect', 'eval', 'discuss', 'gov']);
+  assert.deepEqual(Object.values(data).map(entries => entries[0].data.tables[0].title),
+    ['Plan data', 'Collection data', 'Conclusion data', 'Discussion data', 'Governance data']);
+  for (const [stage, expected] of [['apply', 'Plan data'], ['collect', 'Collection data'], ['eval', 'Conclusion data'], ['discuss', 'Discussion data'], ['gov', 'Governance data']]) {
+    const view = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.${stage}`, expSec: 'execute' });
+    assert.equal(view.nodeData[0]?.blocks?.tables[0].title, expected, stage);
+    assert.deepEqual(view.nodeData[0].blocks.tables[0].rows[0].cells, [{ label: 'Point', value: 'false' }, { label: 'Observed (s)', value: '0' }]);
+  }
 });

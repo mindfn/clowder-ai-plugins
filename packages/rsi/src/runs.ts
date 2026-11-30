@@ -1,3 +1,4 @@
+import { parseDataBlocks, RUN_BLOCKS_BUDGET } from './structured-data.js';
 import { executionParameters, fingerprint } from './parameters.js';
 import { tierEvidence } from './tiers.js';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -231,6 +232,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (!acquired || stopped || aborting) continue;
       busy = d.objective.id; runId = run.id;
       const priorEnv = run.jobId ? (run.attempts?.slice().reverse().find((a: Data) => a.jobId === run.jobId && record(a.env))?.env || (record(run.env) ? run.env : null)) : null;
+      let collectedBlocks: ReturnType<typeof parseDataBlocks> = {};
       let metrics: Data = {}, slices: Data | undefined, env: Data = { ...(priorEnv || {}), seed: run.seed, hardware: { os: `${platform()} ${release()}`, arch: arch(), chip: cpus()[0]?.model || 'unknown' } };
       let log = '', error: string | undefined, kind = 'env', step = 'prepare', jobId = run.jobId, timedOut = false, pollLost = false, pollLostRetryable = false, collectRetryable = false, remoteEnded = false, submitted = !!jobId;
       // The foreground submit's limit: the registered timeout, else three times this objective's longest successful attempt (at least 10 minutes); none before one has succeeded.
@@ -490,6 +492,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         kind = 'real';
         const output = parseResult(raw);
         if (!record(output)) throw new Error('Collected metrics must be a JSON object');
+        collectedBlocks = parseDataBlocks(output.dataBlocks);
         if (output.dataVersion !== undefined) env.data = output.dataVersion;
         const roundScale = roundMetrics(d, round);
         slices = normalizeSlicesInput(output.slices, roundScale.slices);
@@ -560,6 +563,14 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         const unconfirmed = keepJob && !remoteEnded ? `远端作业 ${jobId} 未确认结束或取消，可能仍在运行` : '';
         const end = Date.now(), failure = error ? { kind, step, raw: clip(unconfirmed ? `${unconfirmed}；${error}` : error), ...(analysis ? { analysis } : {}) } : null;
         Object.assign(entry, { end, metrics, ...(slices ? { slices } : {}), env, log: keptLog, error: failure, evidence: !error || kind === 'real' });
+        if (collectedBlocks.data) {
+          const size = Buffer.byteLength(JSON.stringify(collectedBlocks.data));
+          const stored = cycle.runs.reduce((sum: number, current: Data) => sum
+            + (current !== entry && current.dataBlocks ? Buffer.byteLength(JSON.stringify(current.dataBlocks)) : 0), 0);
+          if (stored + size <= RUN_BLOCKS_BUDGET) entry.dataBlocks = collectedBlocks.data;
+          else collectedBlocks.error = 'Cycle data blocks exceed the 96 KiB budget; link the full artifact instead';
+        }
+        if (collectedBlocks.error) entry.dataBlocksIssue = collectedBlocks.error;
         entry.attempts ||= [];
         entry.attempts.push({ start, end, env, metrics, ...(slices ? { slices } : {}), error: failure, jobId: jobId || null });
         if (cleanup) entry.cancelResult = cleanup;

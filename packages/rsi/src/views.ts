@@ -1,3 +1,4 @@
+import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
 import { hypothesisViews } from './hypotheses.js';
 import { tiersOf } from './tiers.js';
@@ -1428,9 +1429,22 @@ function exp(): any {
     const { matrix: _dropMatrix, slices: _dropSlices, ...rest } = r.report;
     return rest;
   })() : null;
+  const roundEvalPick = (cycleNo: number) => {
+    const target = rounds.find((x: Data) => x.n === cycleNo);
+    return target ? `${key(target.version)}>c${target.k}.eval` : '';
+  };
+  const selectedVersionData = currentStep === 'node' && ver ? dataBlockViews(d.versions.find((v: Data) => v.id === ver.id)?.dataBlocks, roundEvalPick) : null;
   const cycleView = r ? (() => {
     const { runs: _dropRawRuns, report: _dropRawReport, metrics: _dropRawMetrics, ...rRest } = r;
+    const stage = stageOfCycle(r, currentStep);
+    const dataNodes: Data = cycleDataNodes(d.versions, r);
+    const stageData = (dataNodes[currentStep] || []).map((entry: Data) => ({
+      group: r.plan?.groups?.find((g: Data) => g.id === entry.group)?.label || entry.group,
+      seed: entry.seed, member: d.members.find((m: Data) => m.catId === entry.member)?.name || entry.member,
+      version: entry.version, issue: entry.issue, blocks: dataBlockViews(entry.data, roundEvalPick),
+    })).filter((entry: Data) => entry.blocks || entry.issue);
     return Object.assign({}, rRest, {
+      stageData,
       report: cycleReportSlim,
       versionRound: `${r.version}-${r.k}`,
       canReeval: !!o.projectPath && ['done', 'evaluating'].includes(r.state),
@@ -1441,7 +1455,7 @@ function exp(): any {
       evalMetrics: evalMetricsOf(r),
       groups: cycleGroups,
       main: mainOf(r),
-      stage: stageOfCycle(r, currentStep),
+      stage,
       stageOwners: stageOwnersOf(r),
       runs: cycleRuns,
       collectSummary,
@@ -1697,10 +1711,7 @@ function exp(): any {
 
   const fmtReading = (rd: { mean: number; spread: number | null } | null, unit: string) =>
     rd ? `${short(rd.mean)}${rd.spread != null ? ` ± ${short(rd.spread)}` : ''}${unit ? ` ${unit}` : ''}` : '—';
-  const roundEvalPick = (cycleNo: number) => {
-    const target = rounds.find((x: Data) => x.n === cycleNo);
-    return target ? `${key(target.version)}>c${target.k}.eval` : '';
-  };
+
   const cvb = championVsBaseline(d);
   const championSummary = {
     championVersion: cvb.championVersion,
@@ -1838,6 +1849,8 @@ function exp(): any {
   return { id: o.id, name: clipTitle(o.name, 64, o.id),
     brief, briefItems, hasBrief: briefItems.length > 0,
     championSummary,
+    hypothesisRefresh: o.projectPath ? { state: d.hypothesisRefresh?.state || 'idle',
+      added: d.hypothesisRefresh?.added || 0, updated: d.hypothesisRefresh?.updated || 0 } : null,
     hypotheses, hypothesis: hypotheses.find((h: Data) => h.id === S.rsiHypothesis) || null,
     hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),
     hypView: S.rsiHypView,
@@ -1861,6 +1874,7 @@ function exp(): any {
     hitRate: { hit: preds.filter(function (p: any): any { return p.result === 'hit'; }).length, all: preds.filter(function (p: any): any { return p.result !== 'unresolved'; }).length },
     versions: tree.rows, ver: ver, step: currentStep, prepStage, candidate: d.candidate ? d.candidate.version : null,
     cycle: cycleView,
+    nodeData: selectedVersionData ? [{ blocks: selectedVersionData }] : cycleView?.stageData || [],
     prep: { needYou: needYou, steps: slimPrepSteps, dagNodes: dagNodes, visibleSteps: slimPrepSteps.filter((s: Data) => s.visible), ready: readyInfo, activeKey: activeKey, showAll: showAll }, executor: d.executor && Object.assign({}, d.executor, { ops: executorOpsOf(d.executor) }), members: o.projectPath ? d.members.filter(function (m: any): any { return m.catId; }) : d.members, roleMembers: o.projectPath ? d.members.filter(function (m: any): any { return m.catId && m.role !== 'analyze'; }) : d.members, execStages, discussion: d.members.filter(function (m: any): any { return m.role === 'analyze' && m.catId; }).map(function (m: any): any { return { id: m.catId, name: m.name }; }), memberIds: { prepare: (d.members.find(function (m: any): any { return m.role === 'prepare'; }) || {}).catId, evaluate: (d.members.find(function (m: any): any { return m.role === 'evaluate'; }) || {}).catId, iterate: (d.members.find(function (m: any): any { return m.role === 'iterate'; }) || {}).catId }, policy: policyOf(d, o, schedNow), policyEditor: policyEditorOf(d, schedNow), metrics: d.metrics,
     eTree: eTreeObj.rows, eSel, cTree: cTreeObj.rows, cSel };
 };

@@ -111,3 +111,54 @@ An owner or delegated manager may adopt a non-candidate `proposed` version using
 Adoption creates a new confirmed child of the source version with its inherited variables plus the selected group's variables. The original version and historical groups remain unchanged; the new default control uses those adopted variables. `promotedFrom` records the exact source version/cycle/group, alongside `promotedAt/By/Note`. One-shot `cycleVars` are not persisted as defaults; an override conflicting with adopted group variables blocks adoption. Subsequent cycles still require their own workload/resource binding.
 
 New direction hypotheses record their explicit baseline and single parent hypothesis when known. Decisions distinguish selected directions from declined alternatives; chosen versions and subsequent Step 5 plans inherit those associations when omitted (an explicit `hypothesisIds: []` unlinks a plan). The Hypotheses view groups compact summaries and links origin, versions, tier outcomes and descendants; version/cycle details link back by title. Historical missing associations remain unlinked.
+
+### Hypothesis intake and cycle data
+
+During Step 1 or 5 an assigned member may include `hypotheses` in
+`rsi_submit`. Use a stable `key`, a `title`, a one-line `summary`, and
+optional `category`, `method`, `source`, `rejectionReason`, or `refs`.
+Reuse the same key when supplying additional references. The pool keeps
+the existing entry, its edits and its archive state. Experiment references
+identify a cycle and optionally a group. Their conclusions are read from
+the recorded cycle.
+
+The owner or delegated manager can request `refreshHypotheses`. The assigned
+analysis or preparation member claims the request with `rsi_task` and replies
+with `rsi_submit({ step: "hypotheses", refreshId, hypotheses })`. An empty
+array records a completed refresh with no additions.
+
+Plans (`upcoming.dataBlocks`), executor `collect` JSON, `rsi_conclude`,
+`rsi_propose` and `rsi_version` can supply the same data shape:
+
+```json
+{
+  "tables": [
+    {
+      "title": "Measured operating points",
+      "columns": [
+        { "key": "level", "label": "Level" },
+        { "key": "reading", "label": "Reading", "unit": "ms", "align": "end" }
+      ],
+      "rows": [{ "level": "small", "reading": 0 }]
+    }
+  ],
+  "kv": [{ "label": "Dataset", "value": "Frozen validation set" }],
+  "refs": [{ "label": "Run archive", "url": "https://example.com/archive" }]
+}
+```
+
+Cells accept strings, finite numbers, booleans, or null. A reference can also use
+`{label, cycle, group?}` to point to a recorded experiment. A malformed optional
+collect block is reported in the node while the normal metrics pipeline is
+evaluated independently. Each payload is limited to 12 KiB, with a further
+96 KiB cap across collected blocks per cycle. Link full artifacts for larger
+results. Use the metric and slice contracts for evidence that controls adoption.
+
+**Design library component contract.** The grouped key-value view can be
+replaced by a shared PDL table accepting `columns` and `rows` as above,
+with optional row headers and a stable row key. It needs horizontal overflow
+with a pinned first column, semantic row and column headers, readable empty
+cells, and cell slots for a short label, status and an optional link/action.
+The hypothesis matrix uses direction as the row key and method or scenario as
+column keys. Cell data carries references to observations so the component
+can offer navigation using ordinary PDL actions.

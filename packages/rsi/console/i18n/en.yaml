@@ -1276,7 +1276,15 @@ reservedIssue:
   history: "Overlaps historical seeds: {0}"
   scheduled: "Overlaps this cycle's outer seeds: {0}"
 
+nodeData:
+  title: Additional experiment data
+  run: "{0} · Seed {1}"
 hypothesis:
+  refresh: Refresh hypotheses
+  refreshState:
+    pending: Refreshing hypotheses from sources and experiment results
+    failed: No refresh was submitted. You can retry.
+    done: "{0} added, {1} updated"
   moreCycles: "{0} more cycles"
   moreVersions: "{0} more versions"
   stage: "{0} · {1}"
@@ -1325,6 +1333,7 @@ hypothesis:
   unlinked: Unlinked
   cycle: "Cycle {0}"
   source:
+    prepared: "Prepared from existing sources by {1}"
     manual: "Proposed manually · {0}"
     direction: "From cycle {1} · {2}"
   control:

@@ -386,12 +386,44 @@ views:
             title: t:rsi.hypothesis.pool
             actions:
               - type: button
+                label: t:rsi.hypothesis.refresh
+                when: $.exp.hypothesisRefresh
+                disabled:
+                  of: $.exp.hypothesisRefresh.state
+                  map:
+                    pending: true
+                    _: $.pending
+                act: plugin
+                args:
+                  request: refreshHypotheses
+                  objective: $.exp.id
+              - type: button
                 label: t:rsi.hypothesis.create
                 act: dialog
                 args:
                   kind: rsiHypothesis
                   objective: $.exp.id
             blocks:
+              - type: notice
+                when:
+                  of: $.exp.hypothesisRefresh.state
+                  map:
+                    pending: true
+                    failed: true
+                    done: true
+                    _: false
+                tone:
+                  of: $.exp.hypothesisRefresh.state
+                  map:
+                    pending: info
+                    failed: warn
+                    done: ok
+                text:
+                  t: rsi.hypothesis.refreshState
+                  args:
+                    - $.exp.hypothesisRefresh.state
+                    - $.exp.hypothesisRefresh.added
+                    - $.exp.hypothesisRefresh.updated
               - type: toolbar
                 when:
                   - $.exp.hypotheses
@@ -2486,6 +2518,10 @@ views:
                       version: $.exp.ver.id
                       role: null
                     disabled: $.pending
+              - type: view
+                id: rsi.nodeData
+                data: $.exp
+                when: $.exp.nodeData
               - type: each
                 from:
                   - {}
@@ -4212,6 +4248,64 @@ views:
       members: host:members
     loading: t:rsi.console.loading
     error: t:rsi.console.error
+  rsi.nodeData:
+    blocks:
+      - type: section
+        title: t:rsi.nodeData.title
+        blocks:
+          - type: each
+            from: $.nodeData
+            blocks:
+              - type: label
+                when: "@group"
+                text:
+                  t: rsi.nodeData.run
+                  args:
+                    - "@group"
+                    - "@seed"
+              - type: label
+                when: "@member"
+                text: "@member"
+              - type: label
+                when: "@version"
+                text: "@version"
+              - type: notice
+                when: "@issue"
+                tone: warn
+                text: "@issue"
+              - type: kv
+                from: "@blocks.kv"
+              - type: each
+                from: "@blocks.tables"
+                blocks:
+                  - type: label
+                    text: "@title"
+                  - type: each
+                    from: "@rows"
+                    blocks:
+                      - type: kv
+                        from: "@cells"
+              - type: each
+                from: "@blocks.refs"
+                blocks:
+                  - type: markdown
+                    text: "@markdown"
+                    when: "@markdown"
+                  - type: toolbar
+                    when: "@pick"
+                    left:
+                      - type: button
+                        label: "@label"
+                        act: plugSet
+                        args:
+                          k: selO
+                          v: "@pick"
+                          also:
+                            expSec: execute
+                            tab: version
+                  - type: text
+                    text: "@label"
+                    when: ["!@markdown", "!@pick"]
   rsi.objective:
     blocks:
       - type: head
@@ -8879,6 +8973,12 @@ requests:
       op: policy
       key: "@key"
       v: "@v"
+  refreshHypotheses:
+    path: rsi/act
+    method: POST
+    body:
+      op: refreshHypotheses
+      objective: "@objective"
   hypothesis:
     path: rsi/act
     method: POST

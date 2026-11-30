@@ -14,7 +14,7 @@ The installed `official.rsi` plugin registers a native MCP server (`rsi-native`)
 - `rsi_propose` — Submit direction proposals during cycle discussion (`cycle`, `options`).
 - `rsi_version` — Deliver a new version or execution repair (`change`, optional `commit`, optional `baseVersion`, `config` or `configPath`, optional `hypothesisId` / `scenario` / `tier` / `seeds` / `order` (`"grouped" | "interleaved" | "balanced"`) / `reservedSeeds` / `skipControl`, optional `aspects` (`["object" | "observability" | "rubric"]`), optional `changes`; or `cannot` when a repair or direction request cannot be satisfied). When `commit` is provided without `baseVersion`, the plugin derives `parent` from the nearest registered git-ancestor version automatically.
 - `rsi_status` — Pure read-only inspection (`{}` inside an objective thread, `{ objectiveId, cycle?, scope?: "brief" | "full", sinceVersion?, versionsLimit? }` cross-thread, or `{}` outside an objective thread to list real objectives). Prefer `scope: "brief"` or `sinceVersion` for routine polling to keep context slim. Never open a browser just to inspect RSI state.
-- `rsi_operate` — Delegated operator control (`hypothesis`, `abortCycle`, `requestVersion`, `expDecide`, `promote`, `requireCycleVars`, `cycleVars`, `prepConfirm`, `initStepRefresh`, `initRetry`, `stepMember`, `life`, `runCycle`, `evalAgain`, `discussAgain`, `versionAgain`, `lineageFix`), strictly gated to the owner-designated `policy.manager`. Cannot modify `policy.manager`, stop conditions, or delete objectives.
+- `rsi_operate` — Delegated operator control (`hypothesis`, `refreshHypotheses`, `abortCycle`, `requestVersion`, `expDecide`, `promote`, `requireCycleVars`, `cycleVars`, `prepConfirm`, `initStepRefresh`, `initRetry`, `stepMember`, `life`, `runCycle`, `evalAgain`, `discussAgain`, `versionAgain`, `lineageFix`), strictly gated to the owner-designated `policy.manager`. Cannot modify `policy.manager`, stop conditions, or delete objectives.
 
 ## Core Rules
 
@@ -43,7 +43,11 @@ The owner or delegated manager may use `rsi_operate({op:"abortCycle", objectiveI
 
 ## Hypotheses and tiered experiments (alpha.138)
 
-Use `rsi_operate(op="hypothesis", title, scenarios?, budget?, note?)` as the designated manager to create a hypothesis; pass `hypothesisId` to edit it or `archived: true/false` to archive/restore. Console owners have the same actions. Budget fields are `cards`, `minutes`, `cardHours`. IDs and source attribution are assigned by the plugin. Conclusions automatically collect `code`, `variable`, `discriminate` directions once per source cycle/member/direction; maintenance directions stay outside the pool.
+Use `rsi_operate(op="hypothesis", title, scenarios?, budget?, note?)` as the designated manager to create a hypothesis; pass `hypothesisId` to edit it or `archived: true/false` to archive/restore. Console owners have the same actions. Budget fields are `cards`, `minutes`, `cardHours`. IDs and source attribution are assigned by the plugin. Conclusions automatically collect `code` and `variable` directions once per source cycle/member/direction; maintenance directions stay outside the pool.
+
+During Step 1 or 5, include optional `hypotheses: [{key,title,summary,category?,method?,source?,rejectionReason?,refs?}]` to carry forward source-backed ideas from the objective brief and project record. Use a stable key and a one-line summary. When woken for a refresh, claim `rsi_task` and use its `hypothesisRefresh.id`, current entries and evidence. Submit with `rsi_submit({step:"hypotheses",refreshId,hypotheses})`, keeping existing keys. Submit an empty array when the review turns up no additions.
+
+Attach optional `dataBlocks` to `upcoming`, collect JSON, `rsi_conclude`, `rsi_propose` or `rsi_version` when there is project-specific evidence for that node. Use `tables: [{title,columns:[{key,label,unit?,align?}],rows}]`, `kv: [{label,value,tone?}]`, or `refs: [{label,url}]` (or `{label,cycle,group?}`). Cells are scalar values. Continue to use the declared metric/slice protocol for evidence required by the adoption gate.
 
 Step 5 contains the **experiment specification**, separate from the hypothesis pool. Submit `specification: { tiers, scenarios? }` with `rsi_submit(step=5, ..., upcoming)`:
 

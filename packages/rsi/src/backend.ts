@@ -111,7 +111,7 @@ export function createRsi(host: RsiHost) {
           : toolAction(state, method, input, ctx, Date.now());
         if (result.error) return result;
         // Steps that became this member's while it is still in this turn (same thread): tell it here instead of waking it again.
-        const mine = state.outbox.slice(before).filter((e) => e.kind === 'agent' && e.member === ctx.catId && e.thread === ctx.threadId && !e.sent);
+        const mine = state.outbox.slice(before).filter((e) => e.kind === 'agent' && e.action !== 'refreshHypotheses' && e.member === ctx.catId && e.thread === ctx.threadId && !e.sent);
         for (const e of mine) e.inTurn = ctx.invocationId;
         const steps = mine.filter((e) => e.section).map((e) => state.experiments[e.objective].plan.findIndex((p) => p.k === e.section) + 1);
         const turns = [...(steps.length ? [`第 ${steps.join('、')} 步`] : []), ...mine.filter((e) => !e.section).map((e) => `「${e.message?.title}」`)].join('、');

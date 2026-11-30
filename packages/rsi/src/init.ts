@@ -1,4 +1,5 @@
 import { formatBrief, parseBrief } from './brief.js';
+import { hypothesisBatchIssue, importHypotheses } from './hypotheses.js';
 import { randomUUID } from 'node:crypto';
 import { createFixtures, RSI_CP_INIT } from './fixtures.js';
 import { hasValidSchedule, parseScheduleText, scheduleOf, scheduleSummary, timeRange } from './schedule.js';
@@ -125,6 +126,7 @@ export interface InitSubmission {
   docs?: Data[];
   upcoming?: Data;
   specification?: Data;
+  hypotheses?: Data[];
   window?: string;
 }
 
@@ -136,6 +138,11 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
   if (!Array.isArray(submission.items) || !submission.items.length || submission.items.some((p) => p.section !== section || typeof p.id !== 'string' || typeof p.value !== 'string'
     || (real && !d.prep.some((x) => x.id === p.id) && (typeof p.title !== 'string' || !p.title.trim())))
     || d.prep.some((p) => p.section === section && !p.mine && (!real || p.section === 'goal') && !submission.items.some((x) => x.id === p.id))) return { error: 'Submit all items for this step; a new item needs a title' };
+  if (submission.hypotheses !== undefined) {
+    if (!['goal', 'design'].includes(section)) return { error: 'Initial hypotheses belong to Step 1 or Step 5' };
+    const issue = hypothesisBatchIssue(d, submission.hypotheses);
+    if (issue) return { error: issue };
+  }
   const old = d.steps?.[section];
   const moved = plan.deps.some((k) => !d.steps?.[k] || d.steps[k]!.stale || d.steps[k]!.rev !== execution.base[k]);
   const config = RSI_CP_INIT.find((p) => p.section === section)!;
@@ -196,6 +203,7 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
     if (tiers) d.policy.tiers = structuredClone(tiers);
     if (scenarios) d.policy.scenarios = [...scenarios];
   }
+  if (!moved && submission.hypotheses?.length) importHypotheses(d, submission.hypotheses, execution.by, now, 'initialization');
   if (submission.upcoming) {
     // A preparation plan cannot grant the owner's one-cycle runtime binding.
     const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, ...plan } = submission.upcoming;

@@ -1276,7 +1276,15 @@ reservedIssue:
   history: "与历史种子重叠：{0}"
   scheduled: "与本轮外层种子重叠：{0}"
 
+nodeData:
+  title: 附加实验数据
+  run: "{0} · 种子 {1}"
 hypothesis:
+  refresh: 刷新假设池
+  refreshState:
+    pending: 正在根据资料和实测刷新假设池
+    failed: 刷新未提交，可重试
+    done: 已新增 {0} 条，补充 {1} 条
   moreCycles: "另 {0} 轮"
   moreVersions: "另 {0} 个版本"
   stage: "{0} · {1}"
@@ -1325,6 +1333,7 @@ hypothesis:
   unlinked: 未关联
   cycle: "周期 {0}"
   source:
+    prepared: "由 {1} 从已有资料整理"
     manual: "手动提出 · {0}"
     direction: "来自周期 {1} · {2}"
   control:

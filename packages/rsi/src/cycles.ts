@@ -1,3 +1,4 @@
+import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
 import { collectHypotheses, decideHypotheses, hypothesisFields, hypothesisFieldsIssue, hypothesisViews } from './hypotheses.js';
 import { tierOf, screeningRound, tierEvidence } from './tiers.js';
@@ -29,6 +30,7 @@ export function validPlan(plan: unknown): plan is Data {
   return record(plan) && Array.isArray(plan.groups) && plan.groups.length > 0 && Array.isArray(plan.seeds) && plan.seeds.length > 0
     && plan.seeds.every((s: unknown) => Number.isSafeInteger(s) && Number(s) >= 0) && new Set(plan.seeds).size === plan.seeds.length
     && (plan.order === undefined || validOrder(plan.order))
+    && !parseDataBlocks(plan.dataBlocks).error
     && validComparisonScope(plan.comparison)
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
     && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides)
@@ -656,6 +658,8 @@ function checkPredictions(d: Experiment, round: Data, compared: Data): Data[] {
 export function conclude(state: RsiState, d: Experiment, input: Data, now: number) {
   const round = d.rounds.find((r: Data) => r.n === input.cycle && r.state === 'evaluating');
   if (!round) return { error: 'Cycle is not awaiting evaluation' };
+  const blocks = parseDataBlocks(input.dataBlocks);
+  if (blocks.error) return { error: blocks.error };
   // With analysts the evaluator judges the cycle and may leave the directions to them.
   const analysts = analystsOf(d), options = input.options === undefined && analysts.length ? [] : input.options;
   if (!['baseline', 'keep', 'tune', 'rollback', 'sunset', 'insufficient'].includes(input.verdict)
@@ -695,6 +699,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       verdict: input.verdict,
       headline: findings.split('\n')[0],
       summary: findings,
+      ...(blocks.data ? { dataBlocks: blocks.data } : {}),
       ...(rejectionReason !== undefined ? { rejectionReason } : {}),
       matrix: cells,
       ...(slices.length ? { slices } : {}),
@@ -729,7 +734,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0], candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -773,6 +778,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   // The comparison's cells are stored once, as the report's matrix.
   round.report = { verdict: input.verdict, headline: findings.split('\n')[0], summary: findings, matrix: cells,
     ...(rejectionReason ? { rejectionReason } : {}),
+    ...(blocks.data ? { dataBlocks: blocks.data } : {}),
     ...(slices.length ? { slices } : {}),
     ...(disposition ? { disposition } : {}),
     ...(tag ? { tag } : {}),
@@ -888,6 +894,9 @@ export function propose(state: RsiState, d: Experiment, input: Data, catId: stri
   const round = d.rounds.find((r: Data) => r.n === input.cycle && r.analysis?.waiting.includes(catId));
   if (!round) return { error: 'This cycle is not waiting for your directions', status: 409 };
   if (badOptions(state, d, input.options, round.n)) return { error: 'Provide distinct options {k,title,why,kind?,target?,cites?}; cite previous cycle library entries when available' };
+  const blocks = parseDataBlocks(input.dataBlocks);
+  if (blocks.error) return { error: blocks.error };
+  if (blocks.data) round.report.directionData = { ...round.report.directionData, [catId]: blocks.data };
   round.report.directions.push(...directionsFrom(d, input.options, d.members.find((m) => m.catId === catId)!, round.report.directions.map((x: Data) => x.id)));
   round.analysis.waiting = round.analysis.waiting.filter((id: string) => id !== catId);
   if (!round.analysis.waiting.length) finishAnalysis(state, d, round, now);

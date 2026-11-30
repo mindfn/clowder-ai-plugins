@@ -41,6 +41,19 @@ const HYPOTHESIS_FIELDS = {
   } },
 };
 
+const HYPOTHESIS_BATCH_SCHEMA = {
+  type: 'array', maxItems: 24,
+  items: { type: 'object', additionalProperties: false, required: ['key', 'title', 'summary'], properties: {
+    key: { type: 'string', description: '稳定来源标识，小写字母、数字、点、下划线或短横线。' },
+    title: { type: 'string', minLength: 1, maxLength: 240 }, ...HYPOTHESIS_FIELDS,
+  } },
+};
+
+const DATA_BLOCKS_SCHEMA = {
+  type: 'object', additionalProperties: true,
+  description: '可选结构化节点数据 { tables: [{title,columns:[{key,label,unit?,align?}],rows}], kv:[{label,value,tone?}], refs:[{label,url}] }。',
+};
+
 const BRIEF_SCHEMA = {
   type: 'object', additionalProperties: false,
   properties: Object.fromEntries(['background', 'references', 'primaryOutput', 'baselineNote', 'priorOptimizations']
@@ -88,8 +101,10 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         step: {
           type: 'string',
-          description: '步骤编号 "1"–"7" 或阶段名 goal/scope/run/rules/design/feedback/baseline。',
+          description: '步骤编号 "1"–"7" 或阶段名 goal/scope/run/rules/design/feedback/baseline，或刷新任务的 hypotheses。',
         },
+        refreshId: { type: 'string', description: 'step=hypotheses 时使用 rsi_task 返回的刷新请求 ID。' },
+        hypotheses: HYPOTHESIS_BATCH_SCHEMA,
         items: {
           type: 'array',
           minItems: 1,
@@ -133,7 +148,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         executor: { type: 'object', additionalProperties: true, description: '第 3 步可选内联执行器命令对象。' },
         metrics: { type: 'object', additionalProperties: true, description: '第 4 步量尺定义 { version, items, slices? }；可选 slices 声明分档量尺 [{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]。' },
         specification: { type: 'object', additionalProperties: false, properties: { tiers: { type: 'array', items: { type: 'object', additionalProperties: true } }, scenarios: { type: 'array', items: { type: 'string' } } }, description: '第 5 步实验规约。tiers 为有序层级：id/label/requireControl/seedPolicy(fresh|fixed)/requireCycleVars；高一级必须 promoteFrom 指向前级，promotion 可设 verdicts、minCycles、sameScenario；resourceVars 显式列出可随层级变化的资源/拓扑参数（如 lease/cards，关联层级须声明同一份分类），其他有效参数必须一致。末级必须对照+新种子。' },
-        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, explicitSeeds?, order?, tier?, scenario?, hypothesisIds?, comparison?: { dataset?, spec? } }；组可声明 role: baseline，或单独覆盖 comparison。explicitSeeds=true 保留提交的未用种子。order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
+        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, explicitSeeds?, order?, tier?, scenario?, hypothesisIds?, dataBlocks?, comparison?: { dataset?, spec? } }；组可声明 role: baseline，或单独覆盖 comparison。explicitSeeds=true 保留提交的未用种子。order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
         docs: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '可选附带项目/参考文档。' },
       },
     },
@@ -187,6 +202,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         config: { type: 'object', additionalProperties: true, description: '版本配置对象。' },
         configPath: { type: 'string', minLength: 1, description: '或者传项目内 JSON 配置文件路径。' },
         cannot: { type: 'string', minLength: 1, description: '修复失败时转交评估成员；非修复版本请求若方向无法满足或契约冲突时退回重新选方向。' },
+        dataBlocks: DATA_BLOCKS_SCHEMA,
         changes: { type: 'object', additionalProperties: true, description: '可选结构化变更摘要 { pr?, files?, items? }。' },
         aspects: { type: 'array', items: { type: 'string', enum: ['object', 'observability', 'rubric'] }, minItems: 1, maxItems: 3, description: '可选变更维度声明：object（治理对象）、observability（执行采集/探针/运行链）、rubric（好坏规约/指标门禁）。' },
         role: { type: 'string', enum: ['baseline'], description: '独立基线版本角色，与当前周期对照组无关。' },
@@ -220,6 +236,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
           items: { type: 'string', minLength: 1 },
           description: '逐条评估发现。',
         },
+        dataBlocks: DATA_BLOCKS_SCHEMA,
         rejectionReason: REJECTION_REASON,
         options: { type: 'array', minItems: 1, items: OPTION_SCHEMA },
         comparisons: {
@@ -240,6 +257,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       required: ['cycle', 'options'],
       properties: {
         cycle: { type: 'integer', minimum: 1 },
+        dataBlocks: DATA_BLOCKS_SCHEMA,
         options: { type: 'array', minItems: 1, items: OPTION_SCHEMA },
       },
     },
@@ -273,7 +291,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         op: {
           type: 'string',
-          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole'],
+          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses'],
           description: '要执行的受托管理操作。',
         },
         objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程代操作时传入）。' },

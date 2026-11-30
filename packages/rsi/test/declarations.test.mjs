@@ -193,3 +193,22 @@ test('alpha.142 console declarations wire brief, baselineRole, hypothesis human 
   walk(pdl);
   assert.deepEqual([...new Set(missing)],[],'missing i18n keys referenced by console/pdl.yaml');
 });
+
+test('hypothesis refresh requests the active objective and cycle node evidence uses the common PDL view', () => {
+  const doc = load('console/pdl.yaml');
+  assert.deepEqual(doc.requests.refreshHypotheses.body, { op: 'refreshHypotheses', objective: '@objective' });
+  const walk = function *(node) {
+    if (!node || typeof node !== 'object') return;
+    yield node;
+    for (const child of Object.values(node)) yield* walk(child);
+  };
+  const exp = [...walk(doc.views['rsi.exp'])];
+  const button = exp.find(node => node.args?.request === 'refreshHypotheses');
+  assert.equal(button.args.objective, '$.exp.id');
+  assert.equal(button.disabled.map.pending, true);
+  assert.equal(exp.find(node => node.id === 'rsi.nodeData').data, '$.exp');
+  const nodes = [...walk(doc.views['rsi.nodeData'])];
+  assert.ok(nodes.some(node => node.type === 'kv' && node.from === '@cells'));
+  assert.ok(nodes.some(node => node.type === 'markdown' && node.text === '@markdown'));
+  assert.ok(nodes.some(node => node.args?.v === '@pick'));
+});
