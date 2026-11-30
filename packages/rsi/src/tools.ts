@@ -1,3 +1,4 @@
+import { controlSkipped, groupSkip } from './groups.js';
 import { championVsBaseline } from './baseline.js';
 import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisRefreshState, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
 import { tierOf, tiersOf, validateTiers } from './tiers.js';
@@ -115,9 +116,9 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       library: (state.library[d.objective.projectId] || []).filter(doc => doc.objectives?.includes(d.objective.id)).slice(-20)
         .map(doc => ({ id: doc.id, cycle: doc.cycle, title: doc.title, url: doc.url, path: doc.path, excerpt: doc.body?.slice(0, 1200) })),
       conclusions: d.rounds.filter((r: Data) => r.report).slice(-8).map((r: Data) => ({ ...experimentConclusion(r),
-        groups: (r.plan?.groups || []).map((g: Data) => ({ id: g.id, label: g.label, version: g.version })) })),
+        groups: (r.plan?.groups || []).map((g: Data) => ({ id: g.id, label: g.label, version: g.version, ...(groupSkip(r, g.id) ? { skipped: groupSkip(r, g.id) } : {}) })) })),
       next: '用 rsi_submit({step:"hypotheses",refreshId,hypotheses:[{key,title,summary,category?,method?,source?,rejectionReason?,refs?}]}) 提交。沿用已有 key，复用真实周期/组引用；没有新增或补充时提交 []。',
-    } } : {}), ...(evaluate ? { evaluate: { cycle: evaluate.n, aborted: evaluate.aborted || null, plan: evaluate.plan, runs: evaluate.runs, metrics: roundMetrics(d, evaluate), comparison: comparison(d, evaluate), ...(evalSlices.length ? { slices: evalSlices } : {}), library: cycleLibrary(state, d), next: '调用原生 MCP 工具 rsi_conclude 提交 verdict/findings/options；方向 cites 引用之前周期的资料库条目。' } } : {}),
+    } } : {}), ...(evaluate ? { evaluate: { cycle: evaluate.n, aborted: evaluate.aborted || null, ...(evaluate.skipped ? { skipped: evaluate.skipped } : {}), plan: evaluate.plan, runs: evaluate.runs, metrics: roundMetrics(d, evaluate), comparison: comparison(d, evaluate), ...(evalSlices.length ? { slices: evalSlices } : {}), library: cycleLibrary(state, d), next: (controlSkipped(evaluate) ? '对照组已跳过，仅评估绝对读数；本周期不能比较、采用或晋升。' : '') + '调用原生 MCP 工具 rsi_conclude 提交 verdict/findings/options；方向 cites 引用之前周期的资料库条目。' } } : {}),
     ...(analyze ? { analyze: { cycle: analyze.n, report: { verdict: analyze.report.verdict, findings: analyze.report.summary, confirmation: analyze.confirmation }, plan: analyze.plan, runs: analyze.runs,
       metrics: roundMetrics(d, analyze), comparison: comparison(d, analyze), ...(analyzeSlices.length ? { slices: analyzeSlices } : {}), library: cycleLibrary(state, d),
       next: '调用原生 MCP 工具 rsi_propose({cycle,options:[{k,title,why,kind?,target?,cites?}]}) 交你的方向。target 写这个方向要改的对象（例如 lr、group_size、train.py 的奖励），几个分析成员的第一方向种类和对象都相同就算意见一致。' } } : {}),
@@ -282,7 +283,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       Object.assign(version, { status: 'confirmed', direct: true, config: before.config, vars: before.vars || {} });
       for (const v of d.versions) v.current = v.id === id;
       d.objective.currentVersion = id;
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, ...cleanLastPlan } = last.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, ...cleanLastPlan } = last.plan;
       const directOrder = (input.order ?? cleanLastPlan.order) as (RunOrder | undefined);
       if (d.versionRequest.repair) {
         // A repair reruns the failed cycle's plan on the fixed version; the failed cycle stays as it ran, marked repaired, and is not evaluated.
@@ -666,7 +667,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses',
+  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -771,6 +772,7 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
   if (op === 'refreshHypotheses') return act(state, { op, objective: d.objective.id }, query, now, actor);
   if (op === 'hypothesis') return act(state, { ...input, op, objective: d.objective.id }, query, now, actor);
   if (op === 'confirmCleanup') return act(state, { op, objective: d.objective.id, n: input.n, runId: input.runId, jobId: input.jobId, note: input.note }, query, now, actor);
+  if (op === 'skipGroup') return act(state, { op, objective: d.objective.id, n: input.n, group: input.group, reason: input.reason }, query, now, actor);
   if (op === 'abortCycle') return act(state, { op, objective: d.objective.id, reason: input.reason, note: input.note }, query, now, actor);
 
   if (op === 'cycleVars') {

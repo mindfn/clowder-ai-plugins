@@ -1,5 +1,6 @@
 import { plannedParameters, parametersMatch } from './parameters.js';
 import { record, text } from './store.js';
+import { activeGroups, activeRuns, controlSkipped } from './groups.js';
 import type { Data, Experiment } from './types.js';
 
 export interface Tier {
@@ -61,8 +62,9 @@ export function sliceGuardsPass(metrics: Data, round: Data): boolean {
     if (!guards.length) return true;
     // Every observed workload level must be measured in every arm/seed. A missing
     // required table or value is not a pass, even if other rows have good averages.
-    const levels = new Set(round.runs.flatMap((run: Data) => (run.slices?.[spec.id] || []).map((row: Data) => String(row.at))));
-    return levels.size > 0 && round.runs.every((run: Data) => [...levels].every(at => {
+    const runs = activeRuns(round);
+    const levels = new Set(runs.flatMap((run: Data) => (run.slices?.[spec.id] || []).map((row: Data) => String(row.at))));
+    return levels.size > 0 && runs.every((run: Data) => [...levels].every(at => {
       const row = run.slices?.[spec.id]?.find((row: Data) => String(row.at) === at);
       return row && row.pass !== false && guards.every((s: Data) => {
         const value = row.values?.[s.id];
@@ -86,16 +88,17 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     if (rule.sameScenario !== false && r.scenario !== plan.scenario) return false;
     const metrics = r.metrics || d.metricHistory?.find((m: Data) => m.version === r.metricVersion);
     if (!metrics || !same({version:metrics.version,items:metrics.items,slices:metrics.slices}, {version:d.metrics.version,items:d.metrics.items,slices:d.metrics.slices})) return false;
-    if (!r.plan.seeds?.length || !r.plan.groups?.length || r.runs.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return false;
+    const groups = activeGroups(r), runs = activeRuns(r);
+    if (controlSkipped(r) || !r.plan.seeds?.length || !groups.length || !runs.length || runs.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return false;
     const guards = metrics.items.filter((m: Data) => m.guard);
-    if (r.runs.some((run: Data) => guards.some((m: Data) => {
+    if (runs.some((run: Data) => guards.some((m: Data) => {
       const value = run.metrics?.[m.id];
       return typeof value !== 'number' || !Number.isFinite(value) || (m.dir === 'up' ? value < m.threshold : value > m.threshold);
     }))) return false;
-    if (!r.plan.groups.every((g: Data) => r.plan.seeds.every((seed: number) => r.runs.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true)))) return false;
+    if (!groups.every((g: Data) => r.plan.seeds.every((seed: number) => runs.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true)))) return false;
     if (!sliceGuardsPass(metrics, r)) return false;
-    const candidates = r.plan.groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
-    const hasControl = r.plan.groups.some((g: Data) => g.control || g.id === 'control');
+    const candidates = groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
+    const hasControl = groups.some((g: Data) => g.control || g.id === 'control');
     // A whole-cycle verdict only identifies an arm in a single-arm screen. With
     // control, use the plugin's per-arm criterion; never borrow a control or peer's win.
     const qualified = candidates.filter((g: Data) => hasControl

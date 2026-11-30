@@ -1,3 +1,4 @@
+import { activeRuns, controlSkipped } from './groups.js';
 import { short, signed, testedVersion } from './cycles.js';
 import { record, text } from './store.js';
 import type { Data, Experiment } from './types.js';
@@ -286,10 +287,10 @@ export function sliceSpecsOf(d: Experiment, round: Data): SliceTableSpec[] {
 export function sliceMatrix(d: Experiment, round: Data): Data[] {
   const specs = sliceSpecsOf(d, round);
   if (!specs.length) return [];
-  const out: Data[] = [];
+  const out: Data[] = [], runs = activeRuns(round);
   for (const spec of specs) {
     const levelMap = new Map<string, string | number>();
-    for (const run of round.runs || []) {
+    for (const run of runs) {
       const rows = run.slices?.[spec.id];
       if (!Array.isArray(rows)) continue;
       for (const row of rows) {
@@ -302,7 +303,7 @@ export function sliceMatrix(d: Experiment, round: Data): Data[] {
     const levels = sortSliceKeys([...levelMap.values()]);
     const cells: Data[] = [];
     for (const group of round.plan?.groups || []) {
-      const groupRuns = (round.runs || []).filter((r: Data) => r.group === group.id);
+      const groupRuns = runs.filter((r: Data) => r.group === group.id);
       for (const at of levels) {
         const atKey = String(at);
         const matchedRuns = groupRuns.map((run: Data) => {
@@ -581,7 +582,7 @@ function resolveColumnSelection(
   const evalColIds = new Set<string>(evalCols.map((c) => c.id));
 
   const anchorScale = anchorCol?.metricVersion || scaleOf(round);
-  const hasPair = !!(anchorCol && compareCol);
+  const hasPair = !controlSkipped(round) && !!(anchorCol && compareCol);
   const pairSameCycle = !!(hasPair && anchorCol!.sameCycle && compareCol!.sameCycle);
   const pairSameScale = !!(hasPair && anchorCol!.metricVersion === compareCol!.metricVersion);
   const pairReferenceOnly = !!(hasPair && (!pairSameCycle || !sameCycleCtrlCol));
@@ -1165,7 +1166,7 @@ export function formatComparisonMarkdown(d: Experiment, round: Data): string {
   const table = buildComparisonTable(d, target, allRounds, {});
   if (!table.columns?.length) return '';
 
-  const lines: string[] = [];
+  const lines: string[] = controlSkipped(round) ? ['> 对照组已跳过，仅绝对读数。'] : [];
   const colHdr = (c: Data) => `${c.label}${c.crossCycle ? ' (跨周期参考)' : ''}`;
 
   if (table.isSliceView && table.sliceTable?.rows?.length) {

@@ -206,7 +206,8 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
   if (!moved && submission.hypotheses?.length) importHypotheses(d, submission.hypotheses, execution.by, now, 'initialization');
   if (submission.upcoming) {
     // A preparation plan cannot grant the owner's one-cycle runtime binding.
-    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, ...plan } = submission.upcoming;
+    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, rerunOf: _dropRerunOf, ...plan } = submission.upcoming;
+    d.prep = d.prep.filter(p => p.id !== `${d.objective.id}-rerun-skipped`);
     const inherited = d.upcoming?.hypothesisIds ?? d.rounds.at(-1)?.decision?.hypothesisIds;
     d.upcoming = structuredClone(plan);
     if (plan.hypothesisIds === undefined && inherited?.length) {

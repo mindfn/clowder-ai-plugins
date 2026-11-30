@@ -1,3 +1,4 @@
+import { groupSkip } from './groups.js';
 import { randomUUID } from 'node:crypto';
 import { record, text } from './store.js';
 import type { Data, Experiment } from './types.js';
@@ -42,13 +43,15 @@ function poolFields(input: Data): Data {
 
 export function experimentConclusion(round: Data, groupId?: string) {
   const group = groupId ? round.plan?.groups?.find((g: Data) => g.id === groupId) : null;
-  const result = groupId ? round.report?.compare?.groups?.find((g: Data) => g.group === groupId) : null;
-  const matrix = groupId ? (round.report?.matrix || []).filter((m: Data) => m.group === groupId) : [];
+  const skipped = groupId ? groupSkip(round, groupId) : undefined;
+  const result = groupId && !skipped ? round.report?.compare?.groups?.find((g: Data) => g.group === groupId) : null;
+  const matrix = groupId && !skipped ? (round.report?.matrix || []).filter((m: Data) => m.group === groupId) : [];
   return {
     cycle: round.n, group: groupId ?? null, label: group?.label ?? null, version: group?.version ?? round.version ?? null,
     tier: round.tier ?? round.plan?.tier ?? null, scenario: round.scenario ?? round.plan?.scenario ?? null,
-    state: round.state, verdict: round.report?.verdict ?? null, disposition: round.report?.disposition ?? null,
-    headline: round.report?.headline ?? null, rejectionReason: round.report?.rejectionReason ?? null,
+    state: skipped ? 'skipped' : round.state, ...(skipped ? { skipped } : {}), verdict: skipped ? null : round.report?.verdict ?? null,
+    disposition: skipped ? null : round.report?.disposition ?? null, headline: skipped ? null : round.report?.headline ?? null,
+    rejectionReason: skipped ? null : round.report?.rejectionReason ?? null,
     groupResult: result ? { eligible: !!result.eligible, beatsControl: !!result.beatsControl } : null,
     metrics: matrix.map((m: Data) => ({ id: m.metric, mean: m.mean, spread: m.spread ?? null })),
   };

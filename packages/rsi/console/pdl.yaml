@@ -505,10 +505,14 @@ views:
                                       type: button
                                       when: "@pick"
                                       label:
-                                        t: rsi.hypothesis.expRef
-                                        args:
-                                          - "@cycle"
-                                          - "@metricsText"
+                                        of: "@unmeasured"
+                                        map:
+                                          "true":
+                                            t: rsi.hypothesis.unmeasuredRef
+                                            args: ["@cycle", "@label"]
+                                          _:
+                                            t: rsi.hypothesis.expRef
+                                            args: ["@cycle", "@metricsText"]
                                       act: plugSet
                                       args:
                                         k: selO
@@ -823,10 +827,14 @@ views:
                             left:
                               - type: button
                                 label:
-                                  t: rsi.hypothesis.expRef
-                                  args:
-                                    - "@cycle"
-                                    - "@metricsText"
+                                  of: "@unmeasured"
+                                  map:
+                                    "true":
+                                      t: rsi.hypothesis.unmeasuredRef
+                                      args: ["@cycle", "@label"]
+                                    _:
+                                      t: rsi.hypothesis.expRef
+                                      args: ["@cycle", "@metricsText"]
                                 act: plugSet
                                 args:
                                   k: selO
@@ -2603,6 +2611,20 @@ views:
                           sep: " "
                       - k: t:rsi.exp.plan.window
                         v: $.exp.cycle.plan.window
+                  - type: notice
+                    when: $.exp.cycle.absoluteOnly
+                    tone: info
+                    text: t:rsi.exp.groupSkip.absoluteOnly
+                  - type: toolbar
+                    when: $.exp.cycle.canRerunSkipped
+                    right:
+                      - type: button
+                        label: t:rsi.exp.groupSkip.rerun
+                        act: plugin
+                        args:
+                          request: rerunSkipped
+                          objective: $.exp.id
+                          n: $.exp.cycle.n
                   - type: list
                     id: rsi-exp-plan
                     label: t:rsi.exp.groups
@@ -2613,6 +2635,8 @@ views:
                       key: "@id"
                       title: "@shortTitle"
                       inline:
+                        - chip: t:rsi.exp.groupSkip.state
+                          when: "@skipped"
                         - chip: t:rsi.exp.control
                           when: "@control"
                         - chip: t:rsi.exp.confirm
@@ -2651,6 +2675,20 @@ views:
                           w: label
                           when: "@failed"
                       expand:
+                        - type: text
+                          when: "@skipped"
+                          text: "@skipped.reason"
+                        - type: toolbar
+                          when: "@canSkip"
+                          right:
+                            - type: button
+                              label: t:rsi.exp.groupSkip.action
+                              act: dialog
+                              args:
+                                kind: rsiSkipGroup
+                                objective: $.exp.id
+                                n: $.exp.cycle.n
+                                group: "@id"
                         - type: kv
                           from:
                             - k: t:rsi.exp.groupChange
@@ -2728,7 +2766,14 @@ views:
                   - type: each
                     from: $.exp.cycle.groups
                     blocks:
+                      - type: notice
+                        when: "@skipped"
+                        tone: info
+                        text:
+                          t: rsi.exp.groupSkip.detail
+                          args: ["@shortTitle", "@skipped.reason"]
                       - type: list
+                        when: "!@skipped"
                         id: "@runListId"
                         label:
                           t: rsi.exp.groupHead
@@ -7241,6 +7286,21 @@ views:
     okArgs:
       request: brief
       objective: $.objective
+  dlg.rsiSkipGroup:
+    title: t:rsi.exp.groupSkip.action
+    fields:
+      - id: dlg-skip-group-reason
+        label: t:rsi.exp.groupSkip.reason
+        req: true
+        max: '240'
+        arg: reason
+    ok: t:rsi.exp.groupSkip.action
+    okAct: plugin
+    okArgs:
+      request: skipGroup
+      objective: $.objective
+      n: $.n
+      group: $.group
   dlg.rsiAbortCycle:
     title: t:rsi.abort.action
     danger: true
@@ -9026,6 +9086,22 @@ requests:
       objective: "@objective"
       hypothesisId: "@hypothesisId"
       archived: "@archived"
+  skipGroup:
+    path: rsi/act
+    method: POST
+    body:
+      op: skipGroup
+      objective: "@objective"
+      n: "@n"
+      group: "@group"
+      reason: "@reason"
+  rerunSkipped:
+    path: rsi/act
+    method: POST
+    body:
+      op: rerunSkipped
+      objective: "@objective"
+      n: "@n"
   abortCycle:
     path: rsi/act
     method: POST

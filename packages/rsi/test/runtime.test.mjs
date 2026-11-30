@@ -22,6 +22,12 @@ try {
  await writeFile(run+'/pid',String(process.pid));
  if(config.logDir) await mkdir(run+'/rsi.log');
  await appendFile('starts',run+'\\n');
+ if(config.holdForRelease) {
+  for(let attempt=0;attempt<250;attempt++) {
+   if(await readFile('release-run','utf8').catch(()=>'')) break;
+   await new Promise(r=>setTimeout(r,20));
+  }
+ }
  if(config.slow) await new Promise(r=>setTimeout(r,30000));
  // Attempts are counted outside the run directory: a retry starts in an empty one.
  const counter=process.cwd()+'/attempts-'+run.split('/').slice(-2).join('-');
@@ -4734,4 +4740,173 @@ test('plan, collection, conclusion, discussion, and governance share project-def
     assert.equal(view.nodeData[0]?.blocks?.tables[0].title, expected, stage);
     assert.deepEqual(view.nodeData[0].blocks.tables[0].rows[0].cells, [{ label: 'Point', value: 'false' }, { label: 'Observed (s)', value: '0' }]);
   }
+});
+
+async function queueBehindSlowRun(t) {
+  const f = await fixture(t), blocker = await f.create({ repair: '0' });
+  await f.initialize(blocker, { groups: [{ id: 'hold', label: 'Hold executor', vars: { holdForRelease: true } }], seeds: [1] });
+  const hold = async () => {
+    assert.equal((await f.http('POST', { op: 'runCycle', objective: blocker.id })).status, 200);
+    await until(async () => (await readFile(join(f.project, 'starts'), 'utf8').catch(() => '')),
+      x => x.split('\n').some(line => line.includes(blocker.id) && line.endsWith('hold-s1')), 'slow objective acquired global executor');
+  };
+  const release = () => writeFile(join(f.project, 'release-run'), 'ok');
+  return { f, hold, release };
+}
+
+const skipTestPlan = {
+  groups: [
+    { id: 'control', label: 'Control', control: true, vars: { delta: 0 } },
+    { id: 'change', label: 'Measured change', version: 'v2', vars: { delta: 8 } },
+    { id: 'extra', label: 'Unmeasured change', vars: { delta: -4 } },
+  ],
+  order: 'balanced', seeds: [11, 23],
+};
+
+async function registerSkipTestVersion(f, o) {
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions.push({ ...d.versions[0], id: 'v2', parent: 'v1', current: false, status: 'proposed', vars: {} });
+  });
+}
+
+test('group skip excludes unstarted arms and creates a separately confirmed rerun with fresh paired seeds', async (t) => {
+  const { f, hold, release } = await queueBehindSlowRun(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, skipTestPlan);
+  await registerSkipTestVersion(f, o);
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  const read = async () => (await f.read()).experiments[o.id];
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  const manager = { id: 'mgr', name: 'Manager' };
+  assert.equal((await post('manager', { v: manager.id, cats: [manager] })).status, 200);
+  await hold();
+  assert.equal((await post('runCycle')).status, 200);
+  const before = (await read()).rounds[0].plan;
+  const input = { op: 'skipGroup', objectiveId: o.id, n: 1, group: 'extra', reason: 'Required fixture unavailable' };
+  assert.equal((await f.tool('operate', input, 'codex', o.thread)).status, 403);
+  assert.equal((await post('skipGroup', { n: 1, group: 'extra', reason: ' ' })).status, 400);
+  const skipped = await f.tool('operate', input, manager.id, o.thread);
+  assert.equal(skipped.ok, true);
+  assert.equal(skipped.skipped.stage, 'manual');
+  assert.equal(skipped.skipped.by, manager.name + '（受托）');
+  assert.deepEqual((await f.tool('operate', input, manager.id, o.thread)).skipped, skipped.skipped);
+  assert.equal((await post('rerunSkipped', { n: 1 })).status, 409);
+  await release();
+  let d = await until(read, x => x.rounds[0]?.state === 'evaluating');
+  assert.deepEqual(d.rounds[0].plan, before);
+  assert.deepEqual(d.rounds[0].runs.filter(r => r.group === 'extra').map(r => [r.state, r.attempts.length]), [['skipped', 0], ['skipped', 0]]);
+  const outcome = await report(f, o, 'keep');
+  assert.equal(outcome.comparison.groups.find(g => g.group === 'extra').eligible, false);
+  assert.equal(outcome.comparison.groups.find(g => g.group === 'change').beatsControl, true);
+  d = await read();
+  assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change')?.source.group, 'change');
+  assert.equal(manualPromotionEvidence(d, 'v1', 1, 'extra'), null);
+  await decide(f, o);
+  const rerun = await f.tool('operate', { op: 'rerunSkipped', objectiveId: o.id, n: 1 }, manager.id, o.thread);
+  assert.equal(rerun.ok, true, JSON.stringify(rerun));
+  assert.deepEqual(rerun.plan.groups.map(g => g.id), ['control', 'extra']);
+  assert.deepEqual(rerun.plan.seeds, [24, 25]);
+  assert.equal(rerun.plan.explicitSeeds, true);
+  assert.equal(rerun.plan.order, 'balanced');
+  assert.ok(!rerun.plan.cycleVars);
+  assert.deepEqual((await read()).rounds[0].plan, before);
+  assert.equal((await post('runCycle')).status, 400);
+  assert.equal((await read()).rounds.length, 1);
+  assert.equal((await f.tool('operate', { op: 'prepConfirm', objectiveId: o.id, itemId: rerun.itemId }, manager.id, o.thread)).ok, true);
+  assert.equal((await post('runCycle')).status, 200);
+  d = await until(read, x => x.rounds[1]?.state === 'evaluating');
+  assert.deepEqual(d.rounds[1].runs.map(r => [r.group, r.seed, r.state]), [
+    ['control', 24, 'done'], ['extra', 24, 'done'], ['extra', 25, 'done'], ['control', 25, 'done'],
+  ]);
+  assert.deepEqual(d.rounds[0].plan, before);
+});
+
+test('group skip of control keeps only absolute evidence and renders experiment references unmeasured', async (t) => {
+  const { f, hold, release } = await queueBehindSlowRun(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, skipTestPlan);
+  await registerSkipTestVersion(f, o);
+  const read = async () => (await f.read()).experiments[o.id];
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  await hold();
+  assert.equal((await post('runCycle')).status, 200);
+  assert.equal((await post('skipGroup', { n: 1, group: 'control', reason: 'Control unavailable' })).status, 200);
+  await release();
+  await until(read, x => x.rounds[0]?.state === 'evaluating');
+  const task = await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
+  assert.match(task.evaluate.next, /仅评估绝对读数/);
+  const result = await report(f, o, 'keep');
+  assert.equal(result.comparison.absoluteOnly, true);
+  assert.equal(result.comparison.comparable, false);
+  assert.ok(result.comparison.groups.every(g => !g.eligible && !g.beatsControl));
+  assert.equal(result.confirmation, null);
+  assert.equal((await post('promote', { version: 'v2', cycle: 1, group: 'change', note: 'Attempt without control' })).status, 409);
+  const pool = await post('hypothesis', { title: 'Source group was skipped', refs: [{ kind: 'experiment', cycle: 1, group: 'control' }] });
+  assert.equal(pool.status, 200);
+  const status = await f.tool('status', { objectiveId: o.id }, 'codex', o.thread);
+  const ref = status.hypotheses.find(h => h.title === 'Source group was skipped').referenceViews[0].conclusion;
+  assert.equal(ref.state, 'skipped');
+  assert.equal(ref.verdict, null); assert.equal(ref.rejectionReason, null); assert.deepEqual(ref.metrics, []);
+  const view = await f.http('GET', undefined, { project: f.project, pick: 'obj:' + o.id, view: 'exp', expSec: 'hypotheses' });
+  assert.equal(view.hypotheses.find(h => h.title === 'Source group was skipped').refLinks[0].unmeasured, true);
+});
+
+test('group skip of every arm closes the cycle without dispatch, evaluation, or budget use', async (t) => {
+  const { f, hold, release } = await queueBehindSlowRun(t), o = await f.create();
+  await f.initialize(o, plan({ delta: 4 }));
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  await hold();
+  assert.equal((await post('runCycle')).status, 200);
+  for (const group of ['control', 'change']) assert.equal((await post('skipGroup', { n: 1, group, reason: 'No lease' })).status, 200);
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.rounds[0].state, 'aborted');
+  assert.equal(d.rounds[0].aborted.allSkipped, true);
+  assert.equal(d.objective.state, 'paused');
+  assert.equal(d.objective.budget.used, 0);
+  assert.equal(d.rounds[0].evalAskedAt, undefined);
+  assert.equal((await post('rerunSkipped', { n: 1 })).status, 200);
+  await release();
+  assert.doesNotMatch(await readFile(join(f.project, 'starts'), 'utf8'), new RegExp(o.id));
+});
+
+test('group skip rejects formal attempts in progress, pending retry, or already failed', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, plan({ fail: 'always' }));
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  const { canSkipGroup } = await import('../dist/groups.js');
+  const retry = { state: 'queued', group: 'change', start: null, attempts: [{ error: { kind: 'env' } }] };
+  assert.equal(canSkipGroup({ state: 'running', runs: [retry] }, 'change'), false);
+  const round = await execute(f, o);
+  assert.ok(round.runs.some(r => r.group === 'change' && r.state === 'failed'));
+  assert.equal((await post('skipGroup', { n: 1, group: 'change', reason: 'After formal failure' })).status, 409);
+  const slow = await f.create({ repair: '0' });
+  await f.initialize(slow, { groups: [{ id: 'hold', label: 'Hold executor', vars: { holdForRelease: true } }], seeds: [1] });
+  assert.equal((await post('abortCycle', { reason: 'manual' })).status, 409);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: slow.id })).status, 200);
+  await until(async () => await readFile(join(f.project, 'starts'), 'utf8'), x => x.split('\n').some(line => line.includes(slow.id) && line.endsWith('hold-s1')));
+  assert.equal((await f.http('POST', { op: 'skipGroup', objective: slow.id, n: 1, group: 'hold', reason: 'During an attempt' })).status, 409);
+  await writeFile(join(f.project, 'release-run'), 'ok');
+});
+
+test('group skip tier evidence requires a measured control and all remaining runs, including slice guards', async () => {
+  const { tierEvidence } = await import('../dist/tiers.js');
+  const screening = { id: 'screen', label: 'Screen', requireControl: false, seedPolicy: 'fresh', requireCycleVars: false };
+  const adoption = { ...screening, id: 'adopt', label: 'Adopt', requireControl: true, promoteFrom: 'screen' };
+  const metrics = { version: 'E1', items: [], slices: [{ id: 'series', stats: [{ id: 'guard', dir: 'up', threshold: 1 }] }] };
+  const version = { id: 'v1', config: {}, vars: {} };
+  const groups = [{ id: 'control', control: true, version: 'v1', vars: {} }, { id: 'treatment', version: 'v1', vars: { delta: 1 } }, { id: 'extra', version: 'v1', vars: { delta: 2 } }];
+  const plan = { tier: 'screen', groups, seeds: [1], tierRule: screening, hypothesisIds: ['h1'] };
+  const target = { ...plan, tier: 'adopt', groups: [groups[1]] };
+  const passed = (group) => ({ group: group.id, seed: 1, state: 'done', evidence: true,
+    parameters: executionParameters(version, group, plan, group.vars, null), slices: { series: [{ at: 1, values: { guard: 2 } }] } });
+  const skipped = { stage: 'manual', reason: 'Missing fixture', by: 'owner', at: 1 };
+  const round = { n: 1, tier: 'screen', plan, hypothesisIds: ['h1'], metrics, state: 'done',
+    skipped: { extra: skipped }, runs: [passed(groups[0]), passed(groups[1]), { state: 'skipped', group: 'extra', seed: 1 }],
+    report: { verdict: 'keep', compare: { groups: [{ group: 'treatment', eligible: true, beatsControl: true }] } } };
+  const d = { rounds: [round], versions: [version], metrics, objective: { currentVersion: 'v1' }, policy: { tiers: [screening, adoption] } };
+  assert.deepEqual(tierEvidence(d, target, 'screen'), [1]);
+  round.skipped.control = skipped;
+  assert.deepEqual(tierEvidence(d, target, 'screen'), []);
+  delete round.skipped.control;
+  round.runs[0].state = 'failed';
+  assert.deepEqual(tierEvidence(d, target, 'screen'), []);
 });

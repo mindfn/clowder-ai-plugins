@@ -1,3 +1,4 @@
+import { canSkipGroup, controlSkipped, groupSkip } from './groups.js';
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
 import { hypothesisRefreshState, hypothesisViews } from './hypotheses.js';
@@ -7,7 +8,7 @@ import { AUTO, autoKey, clipTitle, REPAIR_DEFAULT, repairText, stepMemberOf, sto
 import type { Data, RsiState } from './types.js';
 import { projectOf, todoOf, cardsOf, libraryOf, tracesOf, runsOf, objectiveData, memberIds } from './data.js';
 import { formatPolicy, maxRunsText, nextScheduledRuns, policiesOf, scheduleForm, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
-import { analystsOf, buildCloseoutReport, resolveRsiParent, short, signed, testedVersion } from './cycles.js';
+import { analystsOf, buildCloseoutReport, canStageSkippedRerun, resolveRsiParent, short, signed, testedVersion } from './cycles.js';
 import { buildComparisonTable, roundMetrics, roundMetricVersion } from './compare.js';
 
 const tc = (key: string, ...args: unknown[]) => ({ t: key, args });
@@ -961,6 +962,8 @@ function exp(): any {
       // A variable may hold an object (reward weights): it reads as JSON.
       return Object.assign({}, g, {
         runListId: `rsi-exp-runs:${x.n}:${g.id}`,
+        canSkip: !!o.projectPath && canSkipGroup(x, g.id),
+        skipped: groupSkip(x, g.id) || null,
         shortTitle,
         fullDesc: rawLabel,
         versionChange: v?.change || '',
@@ -1454,6 +1457,8 @@ function exp(): any {
       discussState: discussStateOf(r),
       evalMetrics: evalMetricsOf(r),
       groups: cycleGroups,
+      absoluteOnly: controlSkipped(r),
+      canRerunSkipped: !!o.projectPath && canStageSkippedRerun(d, r),
       main: mainOf(r),
       stage,
       stageOwners: stageOwnersOf(r),
@@ -1796,6 +1801,7 @@ function exp(): any {
         label: c?.label || rv.group || '',
         version: c?.version || '',
         verdict: c?.verdict || '',
+        unmeasured: c?.state === 'skipped',
         headline: c?.headline || '',
         rejectionReason: c?.rejectionReason || '',
         metricsText,

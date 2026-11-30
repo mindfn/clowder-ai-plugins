@@ -106,11 +106,28 @@ Step 5 accepts an experiment specification (`tiers`, optional `scenarios`). `pro
 
 ### Explicit adoption and hypothesis relations (alpha.140)
 
-An owner or delegated manager may adopt a non-candidate `proposed` version using `promote` with `version`, `cycle`, `group` and an explicit `note`. Omitting `cycle` selects the latest cycle containing that version as a candidate; omitting `group` is allowed only for a single-candidate cycle. The selected cycle must have an attributable `keep` after the version's latest negative conclusion: a sole candidate or a positive `eligible && beatsControl` comparison for that arm. Every planned run in the cycle must succeed with evidence, and the selected arm must pass its scalar guardrails. Available parameter fingerprints must match; legacy cycles without fingerprints use weaker plan-level evidence, recorded as `promotedFrom.evidence="plan"`. Scenario-specific slice tables are not required by this manual path. Existing automatic and active-candidate tier gates are unchanged.
+An owner or delegated manager may adopt a non-candidate `proposed` version using `promote` with `version`, `cycle`, `group` and an explicit `note`. Omitting `cycle` selects the latest cycle containing that version as a candidate; omitting `group` is allowed only for a single-candidate cycle. The selected cycle must have an attributable `keep` after the version's latest negative conclusion: a sole candidate or a positive `eligible && beatsControl` comparison for that arm. Every run in the remaining groups must succeed with evidence, including the control when planned. The selected arm must pass its scalar guardrails. Available parameter fingerprints must match; legacy cycles without fingerprints use weaker plan-level evidence, recorded as `promotedFrom.evidence="plan"`. Scenario-specific slice tables are not required by this manual path. Existing automatic and active-candidate tier gates are unchanged.
 
 Adoption creates a new confirmed child of the source version with its inherited variables plus the selected group's variables. The original version and historical groups remain unchanged; the new default control uses those adopted variables. `promotedFrom` records the exact source version/cycle/group, alongside `promotedAt/By/Note`. One-shot `cycleVars` are not persisted as defaults; an override conflicting with adopted group variables blocks adoption. Subsequent cycles still require their own workload/resource binding.
 
 New direction hypotheses record their explicit baseline and single parent hypothesis when known. Decisions distinguish selected directions from declined alternatives; chosen versions and subsequent Step 5 plans inherit those associations when omitted (an explicit `hypothesisIds: []` unlinks a plan). The Hypotheses view groups compact summaries and links origin, versions, tier outcomes and descendants; version/cycle details link back by title. Historical missing associations remain unlinked.
+
+### Skipping and rerunning a group
+
+On a cycle's plan, the owner can skip a group that has no formal attempts
+started. A delegated manager can do the same with
+`rsi_operate({op:"skipGroup", n, group, reason})`. The original plan and
+audit reason stay in the cycle. A skipped control leaves only absolute
+readings and supplies no adoption or tier evidence. A cycle with every
+group skipped ends without evaluation or budget use.
+
+After the cycle and its decision are settled, use **Rerun skipped groups**
+or `rsi_operate({op:"rerunSkipped", n})`. Confirm the resulting Step 5 item
+and bind fresh runtime parameters before running as required by policy.
+The plan pairs unmeasured groups with a control under fresh seeds in a new
+cycle. When only the control was skipped, it is remeasured alongside its
+treatments. If the original control version or variables have changed,
+submit a new comparison in Step 5.
 
 ### Hypothesis intake and cycle data
 

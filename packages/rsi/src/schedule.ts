@@ -639,6 +639,6 @@ export function withinWindowLimit(schedule: Data | null | undefined, rounds: Dat
   const maxRuns = schedule?.maxRuns;
   if (typeof maxRuns !== 'number' || maxRuns <= 0) return true;
   const since = windowStart(schedule!, now);
-  const count = rounds.filter((r) => r.scheduled && typeof r.start === 'number' && r.start >= since).length;
+  const count = rounds.filter((r) => !r.aborted?.allSkipped && r.scheduled && typeof r.start === 'number' && r.start >= since).length;
   return count < maxRuns;
 }

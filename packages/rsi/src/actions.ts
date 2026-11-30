@@ -1,9 +1,10 @@
+import { activeGroups } from './groups.js';
 import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
-import { analystsOf, askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
+import { analystsOf, askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
 import { clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stepMemberOf, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
@@ -34,10 +35,10 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
     // A same decision accepts the already prepared successor. It cannot replace the
     // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
     if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, ...basePlan } = round.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
-        ? { ...basePlan, seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
+        ? { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
         : { ...basePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
     }
     const hypothesisIds = decideHypotheses(d, round, now);
@@ -643,6 +644,15 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         body: `${mention(member)} 重新触发治理任务「${d.versionRequest.title}」：先调原生 MCP 工具 rsi_task 看要求，完成后调 rsi_version 提交。` } });
       return { ok: true };
     }
+    case 'skipGroup':
+    case 'rerunSkipped': {
+      if (!d?.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
+      const n = Number(body.n);
+      if (!Number.isSafeInteger(n) || n < 1) return { error: 'Provide cycle number n', status: 400 };
+      if (body.op === 'skipGroup') return skipGroup(state, d, body, actor, now);
+      const round = d.rounds.find((r: Data) => r.n === n);
+      return round ? rerunSkipped(state, d, round, actor, now) : { error: 'Cycle not found', status: 404 };
+    }
     case 'runCycle':
       return d?.objective.projectPath ? runCycle(state, d, now) : { error: 'Select a real experimental project' };
     case 'life': {
@@ -1041,7 +1051,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (d.upcoming) {
         delete d.upcoming.cycleVars;
         const rest = (d.upcoming.groups || []).filter((g: Data) => !g.control && g.id !== 'control' && !(g.confirm && (g.version === requestedId || g.version === candidate?.version)));
-        d.upcoming.groups = [controlGroup(d), ...rest];
+        if (!d.upcoming.rerunOf) d.upcoming.groups = [controlGroup(d), ...rest];
       }
       const lastRound = d.rounds.at(-1);
       if (isCandidatePromote && lastRound?.decision?.deferred && lastRound.decision.pick === 'same') {

@@ -1,3 +1,4 @@
+import { activeGroups, activeRuns, controlSkipped } from './groups.js';
 import { fingerprint, plannedParameters, parametersMatch } from './parameters.js';
 import type { Data, Experiment } from './types.js';
 
@@ -11,19 +12,20 @@ export interface ManualAdoption {
 export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?: number, groupId?: string): ManualAdoption | null {
   const version = d.versions.find((v: Data) => v.id === versionId);
   if (!version) return null;
-  const candidates = (r: Data): Data[] => (r.plan?.groups || []).filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
+  const candidates = (r: Data): Data[] => activeGroups(r).filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
   const rounds = d.rounds.filter((r: Data) => candidates(r).some((g: Data) => g.version === versionId)).sort((a: Data,b: Data) => a.n-b.n);
   const round = cycle === undefined ? rounds.at(-1) : rounds.find((r: Data) => r.n === cycle);
-  if (!round) return null;
+  if (!round || controlSkipped(round)) return null;
   const arms = candidates(round);
   const group = groupId === undefined ? (arms.length === 1 ? arms[0] : undefined) : arms.find((g: Data) => g.id === groupId);
   if (!group || group.version !== versionId) return null;
-  const veto = rounds.filter((r: Data) => r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict)).at(-1)?.n ?? -1;
+  const veto = rounds.filter((r: Data) => !controlSkipped(r) && (r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict))).at(-1)?.n ?? -1;
   if (round.n <= veto || round.state !== 'done' || round.aborted || round.report?.verdict !== 'keep' || !round.plan.seeds?.length) return null;
   if (arms.length !== 1 && !round.report.compare?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
-  if (!round.runs?.length || round.runs.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return null;
-  if (!round.plan.groups.every((g: Data) => round.plan.seeds.every((seed: number) => round.runs.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;
-  const runs = round.runs.filter((run: Data) => run.group === group.id);
+  const measured = activeRuns(round);
+  if (!measured.length || measured.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return null;
+  if (!activeGroups(round).every((g: Data) => round.plan.seeds.every((seed: number) => measured.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;
+  const runs = measured.filter((run: Data) => run.group === group.id);
   const metrics = round.metrics || d.metricHistory?.find((m: Data) => m.version === round.metricVersion) || (!round.metricVersion || round.metricVersion === d.metrics.version ? d.metrics : undefined);
   if (!metrics) return null;
   const guards = metrics.items.filter((m: Data) => m.guard);

@@ -587,6 +587,13 @@ library:
   sources: Evidence
   refs: References read for this evaluation
 exp:
+  groupSkip:
+    action: "Skip group"
+    reason: "Reason"
+    state: "Skipped"
+    rerun: "Rerun skipped groups"
+    absoluteOnly: "Control was skipped. Only absolute measurements are shown."
+    detail: "{0} skipped: {1}"
   seedsOf: "{0}"
   control: Control
   confirm: Confirm winner
@@ -1280,6 +1287,7 @@ nodeData:
   title: Additional experiment data
   run: "{0} · Seed {1}"
 hypothesis:
+  unmeasuredRef: "C{0} · {1} · Unmeasured"
   refresh: Refresh hypotheses
   refreshState:
     pending: Refreshing hypotheses from sources and experiment results

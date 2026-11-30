@@ -587,6 +587,13 @@ library:
   sources: 依据
   refs: 这次评估读的资料
 exp:
+  groupSkip:
+    action: "跳过此组"
+    reason: "跳过原因"
+    state: "已跳过"
+    rerun: "补跑跳过组"
+    absoluteOnly: "对照组已跳过，仅展示各组绝对读数。"
+    detail: "{0} 已跳过：{1}"
   seedsOf: "{0} 个"
   control: 对照
   confirm: 确认赢家
@@ -1280,6 +1287,7 @@ nodeData:
   title: 附加实验数据
   run: "{0} · 种子 {1}"
 hypothesis:
+  unmeasuredRef: "C{0} · {1} · 未测"
   refresh: 刷新假设池
   refreshState:
     pending: 正在根据资料和实测刷新假设池

@@ -2,7 +2,7 @@ import { groupUsesVersionDefaults } from './baseline.js';
 import { planAssociations } from './hypotheses.js';
 import { tierOf, tierBlocker, tiersOf } from './tiers.js';
 import { prepSettled, stepMemberOf } from './init.js';
-import { cycleVarsConflicts, explicitSeedIssue, freshSeeds, hasCycleVars, validPlan, reservedSeedIssue } from './cycles.js';
+import { cycleVarsConflicts, explicitSeedIssue, freshSeeds, hasCycleVars, rerunControlChanged, validPlan, reservedSeedIssue } from './cycles.js';
 import { insideWindow, withinWindowLimit } from './schedule.js';
 import type { Data, Experiment } from './types.js';
 
@@ -81,6 +81,7 @@ export function progress(d: Experiment, now: number) {
       const current = d.versions.find((v: Data) => v.id === d.objective.currentVersion);
       if (!current) add('versionMissing', 'Unknown current version', 'iterate', 'version');
       else {
+        if (rerunControlChanged(d, plan)) add('rerunControl', '补跑的原对照已变化，请在第 5 步重新确认比较计划。', 'prepare', 'plan');
         const declared = plan.groups.find((g: Data) => g.control || g.id === 'control');
         const vars = current.vars ?? ((!declared?.version || declared.version === current.id) ? declared?.vars ?? declared?.overrides ?? {} : {});
         initialVars = structuredClone(vars);
