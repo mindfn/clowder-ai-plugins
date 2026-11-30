@@ -212,3 +212,10 @@ test('hypothesis refresh requests the active objective and cycle node evidence u
   assert.ok(nodes.some(node => node.type === 'markdown' && node.text === '@markdown'));
   assert.ok(nodes.some(node => node.args?.v === '@pick'));
 });
+
+test('prepared hypothesis provenance uses the author argument after the locale selector', () => {
+  const zh = load('console/i18n/zh.yaml');
+  const en = load('console/i18n/en.yaml');
+  assert.equal(zh.hypothesis.source.prepared, '由 {0} 从已有资料整理');
+  assert.equal(en.hypothesis.source.prepared, 'Prepared from existing sources by {0}');
+});

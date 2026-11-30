@@ -563,6 +563,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         const unconfirmed = keepJob && !remoteEnded ? `远端作业 ${jobId} 未确认结束或取消，可能仍在运行` : '';
         const end = Date.now(), failure = error ? { kind, step, raw: clip(unconfirmed ? `${unconfirmed}；${error}` : error), ...(analysis ? { analysis } : {}) } : null;
         Object.assign(entry, { end, metrics, ...(slices ? { slices } : {}), env, log: keptLog, error: failure, evidence: !error || kind === 'real' });
+        delete entry.dataBlocks;
+        delete entry.dataBlocksIssue;
         if (collectedBlocks.data) {
           const size = Buffer.byteLength(JSON.stringify(collectedBlocks.data));
           const stored = cycle.runs.reduce((sum: number, current: Data) => sum

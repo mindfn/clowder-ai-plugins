@@ -125,7 +125,8 @@ the recorded cycle.
 The owner or delegated manager can request `refreshHypotheses`. The assigned
 analysis or preparation member claims the request with `rsi_task` and replies
 with `rsi_submit({ step: "hypotheses", refreshId, hypotheses })`. An empty
-array records a completed refresh with no additions.
+array records a completed refresh with no additions. A request still waiting
+after 10 minutes can be replaced. Only the current request accepts a submission.
 
 Plans (`upcoming.dataBlocks`), executor `collect` JSON, `rsi_conclude`,
 `rsi_propose` and `rsi_version` can supply the same data shape:

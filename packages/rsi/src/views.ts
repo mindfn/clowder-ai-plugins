@@ -1,6 +1,6 @@
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
-import { hypothesisViews } from './hypotheses.js';
+import { hypothesisRefreshState, hypothesisViews } from './hypotheses.js';
 import { tiersOf } from './tiers.js';
 import { progressView } from './progress.js';
 import { AUTO, autoKey, clipTitle, REPAIR_DEFAULT, repairText, stepMemberOf, stopText } from './init.js';
@@ -1803,6 +1803,7 @@ function exp(): any {
       };
     });
     return { ...h,
+      source: h.source.kind === 'prepared' ? { ...h.source, by: nameOf(h.source.by) } : h.source,
       category,
       method,
       methodSource,
@@ -1849,7 +1850,7 @@ function exp(): any {
   return { id: o.id, name: clipTitle(o.name, 64, o.id),
     brief, briefItems, hasBrief: briefItems.length > 0,
     championSummary,
-    hypothesisRefresh: o.projectPath ? { state: d.hypothesisRefresh?.state || 'idle',
+    hypothesisRefresh: o.projectPath ? { state: hypothesisRefreshState(d.hypothesisRefresh, liveNow),
       added: d.hypothesisRefresh?.added || 0, updated: d.hypothesisRefresh?.updated || 0 } : null,
     hypotheses, hypothesis: hypotheses.find((h: Data) => h.id === S.rsiHypothesis) || null,
     hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),

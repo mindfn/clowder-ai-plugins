@@ -1284,6 +1284,7 @@ hypothesis:
   refreshState:
     pending: Refreshing hypotheses from sources and experiment results
     failed: No refresh was submitted. You can retry.
+    stale: Still waiting after 10 minutes. You can retry.
     done: "{0} added, {1} updated"
   moreCycles: "{0} more cycles"
   moreVersions: "{0} more versions"
@@ -1333,7 +1334,7 @@ hypothesis:
   unlinked: Unlinked
   cycle: "Cycle {0}"
   source:
-    prepared: "Prepared from existing sources by {1}"
+    prepared: "Prepared from existing sources by {0}"
     manual: "Proposed manually · {0}"
     direction: "From cycle {1} · {2}"
   control:

@@ -1,5 +1,5 @@
 import { championVsBaseline } from './baseline.js';
-import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
+import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisRefreshState, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
 import { tierOf, tiersOf, validateTiers } from './tiers.js';
 import { progressView } from './progress.js';
 import { RSI_CP_INIT, createFixtures } from './fixtures.js';
@@ -623,7 +623,7 @@ function projectStatus(d: Experiment, input: Data): Data {
     },
     hypotheses: hypothesisViews(d), specification: { tiers: tiersOf(d), scenarios: d.policy.scenarios || [] },
     championVsBaseline: championVsBaseline(d),
-    hypothesisRefresh: d.hypothesisRefresh ? { state: d.hypothesisRefresh.state, added: d.hypothesisRefresh.added, updated: d.hypothesisRefresh.updated } : null,
+    hypothesisRefresh: d.hypothesisRefresh ? { state: hypothesisRefreshState(d.hypothesisRefresh, Date.now()), added: d.hypothesisRefresh.added, updated: d.hypothesisRefresh.updated } : null,
     ...(closeoutReport ? { closeoutReport } : {}),
     policy: {
       manager: d.policy?.manager || null,

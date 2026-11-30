@@ -1284,6 +1284,7 @@ hypothesis:
   refreshState:
     pending: 正在根据资料和实测刷新假设池
     failed: 刷新未提交，可重试
+    stale: 已等待 10 分钟，可重新发起刷新
     done: 已新增 {0} 条，补充 {1} 条
   moreCycles: "另 {0} 轮"
   moreVersions: "另 {0} 个版本"
@@ -1333,7 +1334,7 @@ hypothesis:
   unlinked: 未关联
   cycle: "周期 {0}"
   source:
-    prepared: "由 {1} 从已有资料整理"
+    prepared: "由 {0} 从已有资料整理"
     manual: "手动提出 · {0}"
     direction: "来自周期 {1} · {2}"
   control:

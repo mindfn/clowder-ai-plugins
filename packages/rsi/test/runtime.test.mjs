@@ -394,10 +394,19 @@ test('stop kills the owned process and restart restores subscriptions with faile
   let d=(await f.read()).experiments[o.id];
   assert.equal(d.rounds[0].state,'interrupted'); assert.equal(d.rounds[0].runs[0].state,'failed'); assert.equal(d.rounds[0].runs[0].retryable,true);
   assert.equal(f.subscriptions.length,subscriptions+1);
-  await retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].rounds[0].plan.groups[0].vars.slow = false; });
+  await retain(f.storage, ownerKey('owner'), (state) => {
+    const round = state.experiments[o.id].rounds[0];
+    round.plan.groups[0].vars.slow = false;
+    // Simulate an interrupted run restored with attachments from a previous attempt.
+    Object.assign(round.runs[0], { dataBlocks: { kv: [{ label: 'Previous', value: 1 }] }, dataBlocksIssue: 'Previous display error' });
+  });
   assert.equal((await f.http('POST',{op:'runCycle',objective:o.id})).status,200);
   d=(await until(f.read,(s)=>s.experiments[o.id].rounds[0].state==='evaluating')).experiments[o.id];
   assert.equal(d.rounds.length,1);assert.equal(d.rounds[0].runs[0].state,'done');
+  assert.equal(d.rounds[0].runs[0].dataBlocks, undefined);
+  assert.equal(d.rounds[0].runs[0].dataBlocksIssue, undefined);
+  const status = await f.tool('status', { cycle: 1 }, 'codex', o.thread);
+  assert.deepEqual(status.round.dataNodes.collect, []);
 });
 
 test('a retried run starts in an empty run directory and keeps the earlier attempt beside it', async (t) => {
@@ -4628,6 +4637,9 @@ test('initial hypothesis intake and a claimed pool refresh preserve entries and 
   assert.equal(submitted.ok, true, JSON.stringify(submitted));
   const original = (await f.read()).experiments[o.id].hypotheses[0];
   assert.equal(original.source.via, 'initialization');
+  assert.equal(original.source.by, 'cat-b5ddoo9l');
+  const detail = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, expSec: 'hypotheses', hypothesis: original.id });
+  assert.equal(detail.hypothesis.source.by, '小狸');
   assert.equal((await f.http('POST', { op: 'hypothesis', objective: o.id, hypothesisId: original.id, title: 'Edited lookup', archived: true })).status, 200);
 
   const requestRefresh = () => f.http('POST', { op: 'refreshHypotheses', objective: o.id });
@@ -4668,6 +4680,18 @@ test('initial hypothesis intake and a claimed pool refresh preserve entries and 
   const retryTurn = ['codex', o.thread, 'pool-retry'];
   await f.tool('task', {}, ...retryTurn);
   assert.deepEqual(await submit(retryTurn, [], retry.refreshId), { ok: true, added: 0, updated: 0 });
+
+  const waiting = await requestRefresh();
+  const staleTurn = ['codex', o.thread, 'pool-stale'];
+  await f.tool('task', {}, ...staleTurn);
+  await retain(f.storage, ownerKey('owner'), state => {
+    state.experiments[o.id].hypothesisRefresh.requestedAt = Date.now() - 11 * 60_000;
+  });
+  const staleView = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, expSec: 'hypotheses' });
+  assert.equal(staleView.hypothesisRefresh.state, 'stale');
+  const replacement = await requestRefresh();
+  assert.notEqual(replacement.refreshId, waiting.refreshId);
+  assert.equal((await submit(staleTurn, [next], waiting.refreshId)).status, 409);
 });
 
 test('plan, collection, conclusion, discussion, and governance share project-defined cycle data blocks', async (t) => {

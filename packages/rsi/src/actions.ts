@@ -1,6 +1,6 @@
 import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
-import { decideHypotheses, editHypothesis } from './hypotheses.js';
+import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
 import { analystsOf, askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, runCycle } from './cycles.js';
@@ -83,7 +83,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
     case 'refreshHypotheses': {
       if (!d?.objective.projectPath || !d.objective.thread) return { error: 'Requires a bound experiment', status: 409 };
       const prior = d.hypothesisRefresh;
-      if (prior?.state === 'pending') return { ok: true, refreshId: prior.id, pending: true };
+      if (hypothesisRefreshState(prior, now) === 'pending') return { ok: true, refreshId: prior.id, pending: true };
       const member = analystsOf(d).find(m => m.catId) || stepMemberOf(d, 'design') || d.members.find(m => m.role === 'prepare' && m.catId);
       if (!member?.catId) return { error: 'Assign an analysis or preparation member first', status: 409 };
       const id = randomUUID();

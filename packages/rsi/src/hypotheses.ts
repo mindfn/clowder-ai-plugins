@@ -141,6 +141,11 @@ export function planAssociations(d: Experiment, plan: Data): string | null {
   return null;
 }
 
+export function hypothesisRefreshState(refresh: Data | undefined, now: number): string {
+  if (refresh?.state === 'pending' && now - refresh.requestedAt >= 10 * 60_000) return 'stale';
+  return refresh?.state || 'idle';
+}
+
 export function hypothesisBatchIssue(d: Experiment, value: unknown): string | null {
   if (!Array.isArray(value) || value.length > 24 || Buffer.byteLength(JSON.stringify(value)) > 24 * 1024)
     return 'hypotheses must contain up to 24 entries and fit within 24 KiB';
