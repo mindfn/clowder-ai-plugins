@@ -1,4 +1,5 @@
-import { hypothesisViews, planAssociations } from './hypotheses.js';
+import { championVsBaseline } from './baseline.js';
+import { hypothesisFields, hypothesisViews, planAssociations } from './hypotheses.js';
 import { tierOf, tiersOf, validateTiers } from './tiers.js';
 import { progressView } from './progress.js';
 import { RSI_CP_INIT, createFixtures } from './fixtures.js';
@@ -74,6 +75,7 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
     ex.invocationId = ctx.invocationId;
     const prototype = RSI_CP_INIT.find((s) => s.section === p.k)!;
     return { step: d.plan.indexOf(p) + 1, section: p.k, executionId: ex.id, ask: prototype.ask,
+      ...(p.k === 'goal' && d.objective.brief ? { brief: d.objective.brief, briefInstruction: '为相关立项信息新增带 id、title、value 的可确认条目，列清需要主人核对的条件。确认条目为立项口径。' } : {}),
       items: d.prep.filter((item) => item.section === p.k).map((item) => ({ id: item.id, title: item.title, meaning: item.title,
         value: item.value, userOwned: !!item.mine, format: 'value: string; facts?: string[]（如 ["依据：README"]，兼容 [{k,v}]）; can?: string; rec?: explore|fixed|excluded; tag?: string；已有条目也可用顶层 2 层 values: { "<id>": "<值>" } 简写',
         example: template.prep.find((p) => p.id === item.id)?.value || '填写项目中的观察、依据和建议。' })),
@@ -82,7 +84,8 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       deps: p.deps.map((k) => ({ step: d.plan.findIndex((p) => p.k === k) + 1, section: k, version: d.steps![k]!.rev, items: d.prep.filter((item) => item.section === k) })),
       ...(p.k === 'run' ? { window: '支持「不限制」「周一至周五 09:00–18:00；周六至周日 全天」「2026-11-21~2026-11-30 09:00–18:00」或「20:00–08:00」', executor: '先用原生 MCP 工具 rsi_executor 登记 preflight/submit/collect 命令（可用占位符 {config}/{run}/{seed}/{job}/{harness}/{version}/{commit}；{harness} 仅用于定位本周期目标版本或最新提交版本的测量脚本，被测代码必须从当前工作目录 cwd 或按 {version}/{commit} 取，严禁脚本按自身路径如 $(dirname "$0")/.. 去部署被测包，避免对照组静默跑成新版本代码；同步前台 submit 省略 get，异步长任务请配 get 与 cancel，analyze 仅用于失败诊断）；异步 get 对已结束或未知/已清理作业应输出终态 JSON（如 {"state":"done","exitCode":0} 或 {"state":"cancelled"}），cancel 对已停止作业应幂等退出 0；preflight 通过且本步 items 已通过 rsi_submit 提交后才完成。' } : {}),
       ...(p.k === 'rules' ? { metrics: { version: 'E1', items: [{ id: 'score', name: '得分', how: 'metrics.json 的 score', dir: 'up', unit: '分', locked: true, guard: false }], slices: '可选分档量尺数组：[{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]；collect 对应输出 slices: { "<id>": [{ at, values: { "<stat>": number }, pass? }] }' } } : {}),
-      ...(p.k === 'design' ? { specification: d.policy.tiers ? { tiers: d.policy.tiers, scenarios: d.policy.scenarios || [] } : null, hypothesisIds: (d.hypotheses || []).filter((h: Data) => !h.archived).map((h: Data) => ({ id: h.id, title: h.title })) } : {}),
+      ...(p.k === 'design' ? { specification: d.policy.tiers ? { tiers: d.policy.tiers, scenarios: d.policy.scenarios || [] } : null, hypothesisIds: (d.hypotheses || []).filter((h: Data) => !h.archived).map((h: Data) => ({ id: h.id, title: h.title })),
+        baselineInstruction: '长期基线组可标 role: baseline；它独立于本轮 control。为总览对齐，填 upcoming.comparison: {dataset, spec}；同轮不同规格可在组内覆盖 comparison。' } : {}),
       ...(p.k === 'design' || p.k === 'baseline' ? { upcoming: { groups: [{ id: 'control', label: '对照', vars: {}, control: true }, { id: 'change', label: '一个改动', vars: { '<配置里的键>': '<新取值>' } }], seeds: [11, 23] } } : {}) };
   });
   const evaluate = d.members.find((m) => m.role === 'evaluate')?.catId === ctx.catId && d.rounds.find((r: Data) => r.state === 'evaluating');
@@ -223,6 +226,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       }
       baseVersion = input.baseVersion.trim();
     }
+    if (input.role !== undefined && input.role !== 'baseline') return { error: 'Version role must be baseline' };
     const previous = d.objective.currentVersion, id = `v${d.versions.length + 1}`;
     const derivedParent = resolveRsiParent(d, last, baseVersion, !!d.versionRequest.direct);
     const changes = record(input.changes) ? {
@@ -232,6 +236,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     } : null;
     const versionRecord: Data = { id, parent: derivedParent, change: input.change, commit: input.commit || null, config: configVal, at: now, current: false, status: 'proposed',
       ...(hypothesisId ? { hypothesisId } : {}),
+      ...(input.role ? { role: input.role } : {}),
       ...(standalone ? { registration: standalone } : {}),
       ...(aspects ? { aspects } : {}),
       ...(changes ? { changes } : {}),
@@ -304,7 +309,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
   }
   if (method !== 'rsi.submit') return { error: 'Unknown RSI tool' };
   const section = currentStep(d, input);
-  const own = !!d.objective.projectPath && section !== 'goal';
+  const own = !!d.objective.projectPath && (section !== 'goal' || !!d.objective.brief);
   if (!section || !claimed(d, section, ctx)) return { error: 'Call rsi.task for the current step; dependencies or execution changed', status: 409 };
   const rawItems = Array.isArray(input.items)
     ? input.items
@@ -419,6 +424,7 @@ function summarizeRound(round: Data) {
       ...(round.report.disposition ? { disposition: round.report.disposition } : {}),
       ...(round.report.tag ? { tag: round.report.tag } : {}),
       headline: round.report.headline,
+      ...(round.report.rejectionReason ? { rejectionReason: round.report.rejectionReason } : {}),
       agree: round.report.agree,
       confirmation: round.report.confirmation || null,
       directions: (round.report.directions || []).map((x: Data) => ({
@@ -426,6 +432,7 @@ function summarizeRound(round: Data) {
         title: x.title,
         kind: x.kind || null,
         target: x.target || null,
+        ...hypothesisFields(x),
         by: x.by || null,
       })),
     } : null,
@@ -516,6 +523,7 @@ function projectStatus(d: Experiment, input: Data): Data {
     const tag = v.tag || lr?.report?.tag || null;
     return {
       id: v.id,
+      ...(v.role ? { role: v.role } : {}),
       hypothesisId: v.hypothesisId ?? null,
       parent: v.parent ?? null,
       commit: v.commit || null,
@@ -578,12 +586,14 @@ function projectStatus(d: Experiment, input: Data): Data {
       round: d.objective.round,
       currentVersion: d.objective.currentVersion,
       projectPath: d.objective.projectPath,
+      ...(d.objective.brief ? { brief: d.objective.brief } : {}),
       thread: d.objective.thread || null,
       stop: d.objective.stop || null,
       stopReason: d.objective.stopReason || null,
       budget: d.objective.budget || null,
     },
     hypotheses: hypothesisViews(d), specification: { tiers: tiersOf(d), scenarios: d.policy.scenarios || [] },
+    championVsBaseline: championVsBaseline(d),
     ...(closeoutReport ? { closeoutReport } : {}),
     policy: {
       manager: d.policy?.manager || null,
@@ -626,7 +636,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup',
+  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -726,6 +736,8 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
     const annotatedBy = text(input.annotatedBy) ? input.annotatedBy.trim() : `${manager.name || ctx.catId}（回填）`;
     return act(state, { op: 'lineageFix', objective: d.objective.id, patches: input.patches, annotatedBy }, query, now, actor);
   }
+  if (op === 'brief') return act(state, { op, objective: d.objective.id, brief: input.brief }, query, now, actor);
+  if (op === 'baselineRole') return act(state, { op, objective: d.objective.id, version: input.version, role: input.role }, query, now, actor);
   if (op === 'hypothesis') return act(state, { ...input, op, objective: d.objective.id }, query, now, actor);
   if (op === 'confirmCleanup') return act(state, { op, objective: d.objective.id, n: input.n, runId: input.runId, jobId: input.jobId, note: input.note }, query, now, actor);
   if (op === 'abortCycle') return act(state, { op, objective: d.objective.id, reason: input.reason, note: input.note }, query, now, actor);

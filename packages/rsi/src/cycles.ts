@@ -1,4 +1,5 @@
-import { collectHypotheses, decideHypotheses } from './hypotheses.js';
+import { championVsBaseline, validComparisonScope } from './baseline.js';
+import { collectHypotheses, decideHypotheses, hypothesisFields, hypothesisFieldsIssue, hypothesisViews } from './hypotheses.js';
 import { tierOf, screeningRound, tierEvidence } from './tiers.js';
 import { progress } from './progress.js';
 import { AUTO, clipTitle, enqueue, mention, message, REPAIR_DEFAULT, STOP_TARGET, syncObjective } from './init.js';
@@ -28,8 +29,10 @@ export function validPlan(plan: unknown): plan is Data {
   return record(plan) && Array.isArray(plan.groups) && plan.groups.length > 0 && Array.isArray(plan.seeds) && plan.seeds.length > 0
     && plan.seeds.every((s: unknown) => Number.isSafeInteger(s) && Number(s) >= 0) && new Set(plan.seeds).size === plan.seeds.length
     && (plan.order === undefined || validOrder(plan.order))
+    && validComparisonScope(plan.comparison)
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
-    && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides))
+    && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides)
+      && (g.role === undefined || g.role === 'baseline') && validComparisonScope(g.comparison))
     && new Set(plan.groups.map((g: Data) => g.id)).size === plan.groups.length;
 }
 
@@ -136,7 +139,7 @@ export function notifyAwaitingCycleVars(state: RsiState, d: Experiment, now: num
 // otherwise the control's version (a cycle that only tries variables on it).
 export function testedVersion(plan: Data): string {
   const control = plan.groups.find((g: Data) => g.control);
-  return (plan.groups.find((g: Data) => !g.control && g.version && g.version !== control?.version) || control || plan.groups[0]).version;
+  return (plan.groups.find((g: Data) => !g.control && g.role !== 'baseline' && g.version && g.version !== control?.version) || control || plan.groups[0]).version;
 }
 
 export function runCycle(state: RsiState, d: Experiment, now: number): Data {
@@ -324,7 +327,7 @@ export function comparison(d: Experiment, round: Data) {
       : main.dir === 'up' ? delta! > 0 && delta! >= (main.minDelta || 0) : delta! < 0 && -delta! >= (main.minDelta || 0);
     return { group: g.id, version: g.version, control: !!g.control, mean: result?.mean ?? null, delta, eligible, guardrails,
       // A margin asks whether the change is not meaningfully worse; otherwise a win must improve by minDelta.
-      beatsControl: !g.control && eligible && passes };
+      beatsControl: !g.control && g.role !== 'baseline' && eligible && passes };
   });
   return { cycle: round.n, against: control?.id || null, metric: main?.id, dir: main?.dir, comparable, groups, matrix: cells };
 }
@@ -399,68 +402,22 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
     return `${v.id}${commit}${tag}`;
   };
 
-  const metricCellOf = (round: Data, groupId: string, metricId: string): { mean: number; spread: number | null } | null => {
-    const cell = Array.isArray(round.report?.matrix)
-      ? round.report.matrix.find((c: Data) => c.group === groupId && c.metric === metricId && typeof c.mean === 'number' && Number.isFinite(c.mean))
-      : null;
-    if (cell) return { mean: cell.mean, spread: typeof cell.spread === 'number' && Number.isFinite(cell.spread) ? cell.spread : null };
-    const vals = (round.runs || [])
-      .filter((u: Data) => u.group === groupId && u.state === 'done' && u.error?.kind !== 'env' && typeof u.metrics?.[metricId] === 'number' && Number.isFinite(u.metrics[metricId]))
-      .map((u: Data) => u.metrics[metricId] as number);
-    if (!vals.length) return null;
-    const mean = vals.reduce((a: number, b: number) => a + b, 0) / vals.length;
-    if (vals.length === 1) return { mean, spread: null };
-    const sd = Math.sqrt(vals.reduce((s: number, x: number) => s + (x - mean) ** 2, 0) / (vals.length - 1));
-    return { mean, spread: sd };
-  };
-  const curMetricVersion = typeof d.metrics?.version === 'string' && d.metrics.version.trim() ? d.metrics.version.trim() : null;
-  const fmtCell = (hit: { mean: number; spread: number | null; cycle: number; version: string; metricVersion: string | null } | null, unit: string) => {
-    if (!hit) return '—';
-    const u = unit ? ` ${unit}` : '';
-    const val = hit.spread != null ? `${short(hit.mean)} ± ${short(hit.spread)}${u}` : `${short(hit.mean)}${u}`;
-    const mv = hit.metricVersion && curMetricVersion && hit.metricVersion !== curMetricVersion ? `·${hit.metricVersion}` : '';
-    return `${val}（${hit.version}·C${hit.cycle}${mv}）`;
-  };
-  const findBaselineMetric = (metricId: string) => {
-    for (const r of rounds) {
-      const groups: Data[] = r.plan?.groups || [];
-      const ctrl = groups.find((g: Data) => g.control) || (r.plan?.baseline ? groups[0] : null);
-      if (!ctrl) continue;
-      const cell = metricCellOf(r, ctrl.id, metricId);
-      if (cell) return { ...cell, cycle: r.n, version: ctrl.version || r.version, metricVersion: roundMetricVersion(d, r) };
-    }
-    return null;
-  };
-  const findLatestVersionMetric = (versionId: string | undefined, metricId: string) => {
-    if (!versionId) return null;
-    for (let i = rounds.length - 1; i >= 0; i--) {
-      const r = rounds[i];
-      const groups: Data[] = r.plan?.groups || [];
-      const targetGroup = groups.find((g) => !g.control && g.version === versionId) || groups.find((g) => g.version === versionId);
-      if (!targetGroup) continue;
-      const cell = metricCellOf(r, targetGroup.id, metricId);
-      if (cell) return { ...cell, cycle: r.n, version: versionId, metricVersion: roundMetricVersion(d, r) };
-    }
-    return null;
-  };
-
+  const comparison = championVsBaseline(d);
   const hasDistinctAdvance = !!latestAdvance && latestAdvance.id !== curVer?.id;
-  const metricsItems: Data[] = Array.isArray(d.metrics?.items) ? d.metrics.items : [];
-  const mainMetricId = metricsItems.find((m) => !m.guard)?.id || null;
-  const metricRows = metricsItems.map((m, idx) => {
-    const baseHit = findBaselineMetric(m.id);
-    const curHit = findLatestVersionMetric(curVer?.id, m.id);
-    const advHit = hasDistinctAdvance ? findLatestVersionMetric(latestAdvance!.id, m.id) : null;
-    const isMain = m.id === mainMetricId;
-    const prio = isMain ? 0
-      : advHit ? 1
-      : curHit ? (m.guard ? 2 : 3)
-      : m.guard ? 4 : 5;
-    return { m, idx, prio, isMain, baseHit, curHit, advHit };
-  });
-  const orderedMetrics = [...metricRows]
-    .sort((a, b) => a.prio - b.prio || a.idx - b.idx)
-    .slice(0, 16);
+  const byDirection = new Map(hypothesisViews(d).filter(h => h.source.kind === 'direction')
+    .map(h => [JSON.stringify([h.source.cycle, h.source.directionId, h.source.member]), h]));
+  const directions = reportedRounds.flatMap(round => (round.report.directions || []).map((direction: Data) => {
+    const hypothesis = byDirection.get(JSON.stringify([round.n, direction.id, direction.by]));
+    const evidence = hypothesis?.referenceViews.filter((ref: Data) => ref.conclusion?.verdict)
+      .reduce((latest: Data | null, ref: Data) => !latest || ref.cycle > latest.cycle ? ref : latest, null)?.conclusion;
+    return {
+      cycle: round.n, id: direction.id, title: direction.title, category: hypothesis?.category || direction.category || null,
+      method: hypothesis?.method || direction.method || null, source: hypothesis?.methodSource || direction.source || null,
+      status: hypothesis?.status || (round.decision ? round.decision.directionId === direction.id ? 'selected' : 'declined' : 'untested'),
+      resultCycle: evidence?.cycle ?? null, verdict: evidence?.verdict ?? null, headline: evidence?.headline ?? null,
+      rejectionReason: evidence?.rejectionReason || hypothesis?.rejectionReason || direction.rejectionReason || null,
+    };
+  }));
 
   const lines: string[] = [];
   lines.push('### 1. 结项概览');
@@ -473,33 +430,25 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
     lines.push(`- **最新推进里程碑**：\`${verBrief(latestAdvance)}\`（未自动替换当前正式版）`);
   }
 
-  if (orderedMetrics.length) {
-    lines.push('');
-    lines.push('### 2. 核心指标对照');
-    lines.push('_各列取自不同周期的实测（括号内为版本·周期；量尺版本不同时另标量尺号），条件可能不同，不是同周期对照，不能直接相减；同周期对照请看各周期结论。_');
-    if (hasDistinctAdvance) {
-      lines.push(`| 指标 | 角色 | 基线实测 | 当前正式版（${curVer?.id || '—'}） | 最新推进版（${latestAdvance!.id}） |`);
-      lines.push('|---|---|---|---|---|');
-    } else {
-      lines.push(`| 指标 | 角色 | 基线实测 | 当前正式版（${curVer?.id || '—'}） |`);
-      lines.push('|---|---|---|---|');
+  lines.push('', '### 2. 核心指标对照');
+  if (comparison.notice) lines.push(comparison.notice);
+  const fmtCell = (value: { mean: number; spread: number | null } | null, unit: string) =>
+    value ? `${short(value.mean)}${value.spread === null ? '' : ` ± ${short(value.spread)}`}${unit ? ` ${unit}` : ''}` : '—';
+  for (const row of comparison.rows) {
+    const scope = [row.scope.scenario, row.scope.dataset, row.scope.spec].filter(Boolean).join(' / ');
+    const anchor = (point: typeof row.baseline) => point ? `${point.version}·C${point.cycle}·${point.group}` : '待补测';
+    lines.push('', `**${[scope, comparison.metricVersion].filter(Boolean).join(' · ')}**`,
+      `| 指标 | 基线（${mdCell(anchor(row.baseline))}） | 当前稳定版（${mdCell(anchor(row.champion))}） | 差值 |`, '|---|---|---|---|');
+    for (const metric of row.metrics.filter(m => !m.guard)) {
+      const delta = metric.delta === null ? '—' : signed(metric.delta);
+      lines.push(`| ${mdCell(metric.name)} | ${mdCell(fmtCell(metric.baseline, metric.unit))} | ${mdCell(fmtCell(metric.champion, metric.unit))} | ${delta} |`);
     }
-    for (const row of orderedMetrics) {
-      const { m, isMain, baseHit, curHit, advHit } = row;
-      const role = isMain ? '主指标' : m.guard ? `护栏${m.line ? `（${m.line}）` : ''}` : '辅助';
-      const unit = m.unit || '';
-      const base = fmtCell(baseHit, unit);
-      const cur = fmtCell(curHit, unit);
-      if (hasDistinctAdvance) {
-        const adv = fmtCell(advHit, unit);
-        lines.push(`| ${mdCell(m.name || m.id)} | ${mdCell(role)} | ${mdCell(base)} | ${mdCell(cur)} | ${mdCell(adv)} |`);
-      } else {
-        lines.push(`| ${mdCell(m.name || m.id)} | ${mdCell(role)} | ${mdCell(base)} | ${mdCell(cur)} |`);
-      }
-    }
-    if (metricsItems.length > orderedMetrics.length) {
-      lines.push(`_（其余 ${metricsItems.length - orderedMetrics.length} 项指标略，可在周期记录中查看完整矩阵。）_`);
-    }
+    const failed = row.metrics.filter(m => m.guard && (m.champion.guardPassed === false || m.baseline?.guardPassed === false));
+    if (failed.length) lines.push(`护栏越线：${failed.map(m => m.name).join('、')}`);
+  }
+  const previousScale = reportedRounds.filter(r => roundMetricVersion(d, r) !== comparison.metricVersion);
+  if (previousScale.length) {
+    lines.push(`历史量尺记录：${previousScale.slice(-5).map(r => `${r.version}·C${r.n}·${roundMetricVersion(d, r)}`).join('、')}。`);
   }
 
   const milestones = versions.filter((v) => v.current || v.status === 'confirmed' || dispOf(v) === 'advance');
@@ -517,6 +466,20 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
     }
     if (milestones.length > shown.length) {
       lines.push(`- _（中间 ${milestones.length - shown.length} 个过渡推进节点已折叠，完整谱系见总览图。）_`);
+    }
+  }
+
+  if (hasDistinctAdvance) {
+    const round = [...reportedRounds].reverse().find(r => r.state === 'done' && !r.aborted
+      && r.version === latestAdvance.id && r.report.disposition === 'advance');
+    const groups = (round?.plan?.groups || []).filter((g: Data) => g.version === latestAdvance.id && g.role !== 'baseline');
+    if (round && groups.length === 1) {
+      const cells = matrix(d, round).filter((cell: Data) => cell.group === groups[0].id && Number.isFinite(cell.mean));
+      const measure = roundMetrics(d, round);
+      if (cells.length) lines.push(`- 推进版本 ${latestAdvance.id}·C${round.n}·${measure.version} 实测：${cells.map((cell: Data) => {
+        const metric = measure.items.find((m: Data) => m.id === cell.metric);
+        return `${metric?.name || cell.metric} ${fmtCell({ mean: cell.mean, spread: cell.spread }, metric?.unit || '')}`;
+      }).join('、')}`);
     }
   }
 
@@ -542,6 +505,17 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
       lines.push(`- **C${r.n}**（${r.version} · \`${r.report.verdict}\`）：${clipTitle(r.report.headline || r.report.summary || '', 120, '')}`);
     }
   }
+  if (directions.length) {
+    const statusLabels: Record<string, string> = { positive: '通过判据', negative: '负结果', tested: '已验证', blocked: '运行受阻',
+      incomplete: '证据不足', archived: '已搁置', declined: '未采纳', selected: '已选待验证', untested: '待验证', working: '验证中' };
+    lines.push('', '### 6. 优化方向与实测结论', '| 来源周期 | 方向 / 方法 | 状态 | 实测结论 / 淘汰依据 |', '|---|---|---|---|');
+    for (const direction of directions) {
+      const label = [direction.category, direction.method || direction.title].filter(Boolean).join(' / ');
+      const source = direction.source ? ` [${direction.source}]` : '';
+      const evidence = [direction.resultCycle !== null ? `C${direction.resultCycle}` : null, direction.headline, direction.rejectionReason].filter(Boolean).join(' · ');
+      lines.push(`| C${direction.cycle} | ${mdCell(label + source)} | ${statusLabels[direction.status]} | ${mdCell(evidence || '—')} |`);
+    }
+  }
   const repairs: Data[] = Array.isArray(d.repairs) ? d.repairs : [];
   if (repairs.length) {
     lines.push('');
@@ -565,6 +539,8 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
       predictionsHit: hitPreds.length,
       predictionsResolved: resolvedPreds.length,
     },
+    championVsBaseline: comparison,
+    directions,
     markdown: lines.join('\n'),
   };
 }
@@ -573,6 +549,7 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
 function badOptions(state: RsiState, d: Experiment, options: unknown, cycle: number): boolean {
   const previous = cycleLibrary(state, d).filter((doc: Data) => doc.cycle < cycle);
   return !Array.isArray(options) || !options.length || options.some((o: unknown) => !record(o) || !text(o.k) || !text(o.title) || !text(o.why)
+      || hypothesisFieldsIssue(d, o, cycle)
       || o.target !== undefined && !text(o.target)
       || o.baseVersion !== undefined && (!text(o.baseVersion) || !d.versions.some((v: Data) => v.id === o.baseVersion.trim()))
       || o.expect !== undefined && !(record(o.expect) && Number.isFinite(+o.expect.lo) && Number.isFinite(+o.expect.hi) && +o.expect.lo <= +o.expect.hi
@@ -588,7 +565,7 @@ const directionsFrom = (d: Experiment, options: Data[], member: Data, taken: str
   const predict = metric ? { metric, lo: +o.expect.lo, hi: +o.expect.hi } : null;
   const baseVersion = text(o.baseVersion) ? o.baseVersion.trim() : undefined;
   return { id: taken.includes(o.k) ? `${o.k}-${member.catId}` : o.k, title: o.title, why: o.why, ...(text(o.kind) ? { kind: o.kind } : {}), ...(text(o.target) ? { target: o.target.trim() } : {}),
-    ...(baseVersion ? { baseVersion } : {}),
+    ...(baseVersion ? { baseVersion } : {}), ...hypothesisFields(o),
     by: member.catId, model: member.model, expect: predict ? `${metric} ${signed(predict.lo)} ~ ${signed(predict.hi)}` : '', ...(predict ? { predict } : {}), cites: o.cites || [] };
 });
 
@@ -687,6 +664,9 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   if (input.disposition !== undefined && !['advance', 'dead_end'].includes(input.disposition)) {
     return { error: 'disposition must be "advance" or "dead_end"' };
   }
+  const reasonIssue = hypothesisFieldsIssue(d, { rejectionReason: input.rejectionReason });
+  if (reasonIssue) return { error: reasonIssue };
+  const rejectionReason = input.rejectionReason?.trim();
   const disposition = input.disposition as ('advance' | 'dead_end' | undefined);
   let tag: string | undefined;
   if (input.tag !== undefined) {
@@ -715,6 +695,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       verdict: input.verdict,
       headline: findings.split('\n')[0],
       summary: findings,
+      ...(rejectionReason !== undefined ? { rejectionReason } : {}),
       matrix: cells,
       ...(slices.length ? { slices } : {}),
       ...(disposition ? { disposition } : {}),
@@ -733,6 +714,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     if (at >= 0) lib[at] = doc; else lib.push(doc);
     const reCompareMd = formatComparisonMarkdown(d, round);
     message(state, d, now, `第 ${round.n} 周期重新分析完成 · ${input.verdict}`, `${round.report.summary}${reCompareMd ? `\n\n${reCompareMd}` : ''}`, 'conclusion');
+    if (d.objective.state === 'done' && d.closeoutReport) d.closeoutReport = buildCloseoutReport(d, now, d.closeoutReport.by);
     syncObjective(state, d);
     return { ok: true, comparison: compared, confirmation: round.confirmation || null, reevaluated: true };
   }
@@ -760,6 +742,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       if (version.id === d.objective.currentVersion) {
         version = { ...version, id: `v${d.versions.length + 1}`, parent: version.id, current: false, change: candidate.label, at: now };
         delete version.worktree;
+        delete version.role;
         d.versions.push(version);
       }
       const interval = compared.matrix.find((m: Data) => m.group === group.id && m.metric === compared.metric);
@@ -789,6 +772,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   round.stageMembers.eval = { catId: member.catId, name: member.name };
   // The comparison's cells are stored once, as the report's matrix.
   round.report = { verdict: input.verdict, headline: findings.split('\n')[0], summary: findings, matrix: cells,
+    ...(rejectionReason ? { rejectionReason } : {}),
     ...(slices.length ? { slices } : {}),
     ...(disposition ? { disposition } : {}),
     ...(tag ? { tag } : {}),

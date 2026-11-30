@@ -24,6 +24,29 @@ export interface RsiMcpToolDef {
 
 const RSI_MCP_VERSION = '0.1.0-alpha.85';
 
+const REJECTION_REASON = { type: 'string', maxLength: 600, description: '淘汰原因，写明具体指标及越线值。' };
+const HYPOTHESIS_FIELDS = {
+  category: { type: 'string', maxLength: 120, description: '优化方向分类。' },
+  method: { type: 'string', maxLength: 300, description: '方法或策略。' },
+  source: { type: 'string', maxLength: 600, description: '论文、资料或思路文字。' },
+  summary: { type: 'string', maxLength: 240, description: '格子的一句话说明。' },
+  rejectionReason: REJECTION_REASON,
+  refs: { type: 'array', maxItems: 20, items: {
+    type: 'object', additionalProperties: false, required: ['kind'], properties: {
+      kind: { type: 'string', enum: ['external', 'experiment'] },
+      url: { type: 'string', maxLength: 2048 }, label: { type: 'string', maxLength: 240 },
+      cycle: { type: 'integer', minimum: 1 }, group: { type: 'string', minLength: 1 },
+    },
+    description: 'external 需要 url，experiment 需要 cycle，可加具体 group。',
+  } },
+};
+
+const BRIEF_SCHEMA = {
+  type: 'object', additionalProperties: false,
+  properties: Object.fromEntries(['background', 'references', 'primaryOutput', 'baselineNote', 'priorOptimizations']
+    .map(key => [key, { type: 'string', maxLength: 4000 }])),
+};
+
 const OPTION_SCHEMA = {
   type: 'object',
   additionalProperties: false,
@@ -32,6 +55,7 @@ const OPTION_SCHEMA = {
     k: { type: 'string', minLength: 1, description: '方向唯一标识（同一周期内互异）。' },
     title: { type: 'string', minLength: 1, description: '一句话方向标题。' },
     why: { type: 'string', minLength: 1, description: '依据与预期收益说明。' },
+    ...HYPOTHESIS_FIELDS,
     kind: { type: 'string', enum: ['code', 'variable', 'metric', 'goal', 'discriminate', 'execution'] },
     target: { type: 'string', minLength: 1, description: '要改的对象名（如 lr、serve_bge.py）。' },
     baseVersion: { type: 'string', minLength: 1, description: '可选实验谱系起点版本 ID（如 "v22"）；指明该方向在实验逻辑上从哪一版演化/分叉。' },
@@ -109,7 +133,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         executor: { type: 'object', additionalProperties: true, description: '第 3 步可选内联执行器命令对象。' },
         metrics: { type: 'object', additionalProperties: true, description: '第 4 步量尺定义 { version, items, slices? }；可选 slices 声明分档量尺 [{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]。' },
         specification: { type: 'object', additionalProperties: false, properties: { tiers: { type: 'array', items: { type: 'object', additionalProperties: true } }, scenarios: { type: 'array', items: { type: 'string' } } }, description: '第 5 步实验规约。tiers 为有序层级：id/label/requireControl/seedPolicy(fresh|fixed)/requireCycleVars；高一级必须 promoteFrom 指向前级，promotion 可设 verdicts、minCycles、sameScenario；resourceVars 显式列出可随层级变化的资源/拓扑参数（如 lease/cards，关联层级须声明同一份分类），其他有效参数必须一致。末级必须对照+新种子。' },
-        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, explicitSeeds?, order?, tier?, scenario?, hypothesisIds? }；explicitSeeds=true 保留提交的未用种子。order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
+        upcoming: { type: 'object', additionalProperties: true, description: '第 5/7 步下一周期计划 { groups, seeds, explicitSeeds?, order?, tier?, scenario?, hypothesisIds?, comparison?: { dataset?, spec? } }；组可声明 role: baseline，或单独覆盖 comparison。explicitSeeds=true 保留提交的未用种子。order 可选 grouped（默认，按组连续）/ interleaved（逐 seed 同序 AB/AB）/ balanced（逐 seed 平衡交错 AB/BA/AB/BA）。' },
         docs: { type: 'array', items: { type: 'object', additionalProperties: true }, description: '可选附带项目/参考文档。' },
       },
     },
@@ -165,6 +189,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         cannot: { type: 'string', minLength: 1, description: '修复失败时转交评估成员；非修复版本请求若方向无法满足或契约冲突时退回重新选方向。' },
         changes: { type: 'object', additionalProperties: true, description: '可选结构化变更摘要 { pr?, files?, items? }。' },
         aspects: { type: 'array', items: { type: 'string', enum: ['object', 'observability', 'rubric'] }, minItems: 1, maxItems: 3, description: '可选变更维度声明：object（治理对象）、observability（执行采集/探针/运行链）、rubric（好坏规约/指标门禁）。' },
+        role: { type: 'string', enum: ['baseline'], description: '独立基线版本角色，与当前周期对照组无关。' },
         hypothesisId: { type: 'string', description: '可选关联假设 ID；省略时继承当前方向请求的假设。' },
         scenario: { type: 'string', description: '本周期场景 ID（须属于实验规约的场景轴，如有声明）。' },
         tier: { type: 'string', description: '实验规约的层级 ID；未配置规约时沿用 explore/confirm。低级不自动采用，末级对照+新种子确认。' },
@@ -195,6 +220,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
           items: { type: 'string', minLength: 1 },
           description: '逐条评估发现。',
         },
+        rejectionReason: REJECTION_REASON,
         options: { type: 'array', minItems: 1, items: OPTION_SCHEMA },
         comparisons: {
           type: 'array',
@@ -247,7 +273,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         op: {
           type: 'string',
-          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup'],
+          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole'],
           description: '要执行的受托管理操作。',
         },
         objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程代操作时传入）。' },
@@ -260,6 +286,9 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
         cycle: { type: 'integer', minimum: 1, description: 'promote 手动采用的实测周期；省略时取该版本最近一轮。' },
         group: { type: 'string', minLength: 1, description: 'promote 手动采用的实测组 ID；只有唯一候选组时可省略。采用后派生带该组变量的新默认版本。' },
+        brief: BRIEF_SCHEMA,
+        role: { enum: ['baseline', null], description: 'baselineRole：将已有版本设为基线或清除标记。' },
+        ...HYPOTHESIS_FIELDS,
         hypothesisId: { type: 'string', description: 'hypothesis 编辑/搁置已有假设时传入；新建时省略。' },
         title: { type: 'string', minLength: 1, maxLength: 240, description: 'hypothesis 的可验证问题或 requestVersion 的登记标题。' },
         baseVersion: { type: 'string', minLength: 1, description: 'requestVersion 必填：已存在的谱系父版本。' },

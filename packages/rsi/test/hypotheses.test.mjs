@@ -27,7 +27,7 @@ test('fixed screen seeds and optional control; legacy behavior unchanged, projec
 });
 test('direction hypotheses deduplicate by provenance; maintenance directions excluded; states derive without mutation',()=>{
  const d=fixture();d.hypotheses=[];const r={n:3,report:{directions:['code','variable','discriminate','execution','metric','goal'].map((kind,i)=>({id:String(i),kind,by:'analyst',title:kind,why:'because'}))}};
- collectHypotheses(d,r,5);collectHypotheses(d,r,6);assert.equal(d.hypotheses.length,3);assert.equal(d.hypotheses[0].createdAt,5);
+ collectHypotheses(d,r,5);collectHypotheses(d,r,6);assert.equal(d.hypotheses.length,2);assert.equal(d.hypotheses[0].createdAt,5);
  const h=d.hypotheses[0];d.rounds=[evidence({hypothesisIds:[h.id],runs:[{state:'failed',error:{kind:'env'}}],report:{verdict:'rollback'}})];assert.equal(hypothesisViews(d)[0].status,'blocked');
  d.rounds=[evidence({hypothesisIds:[h.id],report:{verdict:'rollback'}})];assert.equal(hypothesisViews(d)[0].status,'negative');assert.equal(h.status,undefined);
  const made=editHypothesis(d,{title:'手动假设',budget:{cards:2,minutes:5,cardHours:1/6}},'owner',7);assert.equal(made.ok,true);assert.equal(d.hypotheses.at(-1).source.by,'owner');

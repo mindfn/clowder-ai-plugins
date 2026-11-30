@@ -285,7 +285,7 @@ test('rsi.version inherits last cycle order when omitted, allows explicit overri
   assert.equal(exp.upcoming.order, 'balanced');
 });
 
-test('buildCloseoutReport P1 fixes: baseline excludes skipControl explore, roles distinguish aux, tail advance metrics prioritized, cross-rubric labeled', async () => {
+test('closeout keeps earlier scales and milestone readings out of the current-scale baseline comparison', async () => {
   const f = fixture();
   await f.seed();
   const id = await f.newObjective();
@@ -336,16 +336,12 @@ test('buildCloseoutReport P1 fixes: baseline excludes skipControl explore, roles
 
   const report = buildCloseoutReport(exp, state.now, 'lang');
   const md = report.markdown;
-  // P1-4: non-same-cycle disclaimer & cross-rubric tag (E1 vs current E2)
-  assert.match(md, /不是同周期对照，不能直接相减/);
-  assert.match(md, /\| 可持续QPS \| 主指标 \| 10 qps（v1·C1·E1） \| 10 qps（v1·C1·E1） \| — \|/);
-  // P1-2: second non-guard metric labeled 辅助, not 主指标
-  assert.match(md, /\| 峰值显存 \| 辅助 \| 8\.5 GiB（v1·C1·E1） \| 8\.5 GiB（v1·C1·E1） \| 17\.17 GiB（v3·C3） \|/);
-  // P1-1: skipControl explore round v2·C2 must NOT leak into baseline column
-  assert.doesNotMatch(md, /v2·C2/);
-  assert.match(md, /\| 长稳P99 \| 护栏（<= 80） \| — \| — \| 76\.01 ms（v3·C3） \|/);
-  assert.match(md, /\| 长稳错误 \| 护栏（= 0） \| — \| — \| 0 笔（v3·C3） \|/);
-  // P1-3: cap at 16 rows + neutral footnote ("其余 4 项指标略", not "辅助指标")
-  assert.match(md, /其余 4 项指标略/);
-  assert.doesNotMatch(md, /项辅助指标略/);
+  assert.equal(report.championVsBaseline.metricVersion, 'E2');
+  assert.deepEqual(report.championVsBaseline.rows, []);
+  assert.match(md, /当前稳定版尚无同量尺的完整实测/);
+  assert.match(md, /历史量尺记录：v1·C1·E1/);
+  assert.doesNotMatch(md, /10 qps|v2·C2/);
+  assert.match(md, /推进版本 v3·C3·E2 实测/);
+  assert.match(md, /长稳P99 76\.01 ms/);
+  assert.match(md, /长稳错误 0 笔/);
 });

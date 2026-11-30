@@ -1,3 +1,4 @@
+import { formatBrief, parseBrief } from './brief.js';
 import { randomUUID } from 'node:crypto';
 import { createFixtures, RSI_CP_INIT } from './fixtures.js';
 import { hasValidSchedule, parseScheduleText, scheduleOf, scheduleSummary, timeRange } from './schedule.js';
@@ -89,7 +90,7 @@ export function rsiExpKick(experiment: Experiment, now: number): { experiment: E
     d.exec[plan.k] = { id, state: 'started', by: member.catId, base, ...rewrite };
     if (s.exec) d.executor.state = 'generating';
     const m = { id, at: now, kind: 'ask', round: 0, title: `初始化第 ${d.plan.indexOf(plan) + 1} 步${old ? '（按新版本重做）' : ''}`,
-      body: (plan.deps.length ? '依据：' + plan.deps.map((k) => `第 ${d.plan.findIndex((p) => p.k === k) + 1} 步 v${base[k]}`).join('、') + '\n\n' : '') + `${mention(member)} ${rewrite?.note || s.ask}`, ask: '', ifIgnored: '' };
+      body: (plan.deps.length ? '依据：' + plan.deps.map((k) => `第 ${d.plan.findIndex((p) => p.k === k) + 1} 步 v${base[k]}`).join('、') + '\n\n' : '') + `${mention(member)} ${rewrite?.note || s.ask}` + (plan.k === 'goal' ? formatBrief(d.objective.brief) : ''), ask: '', ifIgnored: '' };
     d.messages.push(m);
     outbox.push({ id, kind: 'agent', objective: d.objective.id, thread: d.objective.thread || null, member: member.catId, section: plan.k, executionId: id, base, message: m });
     if (rewrite) delete d.rewrites[plan.k];
@@ -141,7 +142,7 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
   const items = submission.items.map((p) => {
     const prior = d.prep.find((x) => x.id === p.id);
     if (prior?.mine) return prior;
-    const human = config.human?.includes(p.id) || p.neededFrom === 'human' || (real && section !== 'goal' && !!config.human?.length);
+    const human = (section === 'goal' && !!d.objective.brief && (!prior || prior.neededFrom === 'human')) || config.human?.includes(p.id) || p.neededFrom === 'human' || (real && section !== 'goal' && !!config.human?.length);
     return { ...p, state: human ? 'submitted' as const : 'confirmed' as const, neededFrom: human ? 'human' as const : null, by: execution.by, at: now, decision: undefined };
   });
   const prevSectionItems = d.prep.filter((p) => p.section === section);
@@ -275,6 +276,8 @@ export function rsiExpNew(state: RsiState, project: string, body: Data, now: num
   const limits = stopOf(body).stop, stop = stopText(limits), name = clipTitle(body.statement, 48);
   const reuseThread = body.projectPath && typeof body.reuseThread === 'string' && body.reuseThread ? body.reuseThread : null;
   d.objective = { ...d.objective, id, name, projectId: project, ...(body.projectPath ? { projectPath: body.projectPath } : {}), state: 'preparing', thread: reuseThread, currentVersion: 'v1', round: 0, budget: { rounds: limits.maxCycles, used: 0 }, stop: limits, goal: { ...d.objective.goal, statement: body.statement, good: '', adoptWhen: '', stopWhen: stop } };
+  const { brief } = parseBrief(body.brief);
+  if (brief) d.objective.brief = brief;
   d.rounds = []; d.messages = []; d.steps = {}; d.exec = {}; d.seq = 0;
   delete d.night;
   d.versions = [{ ...d.versions[0], current: true }];

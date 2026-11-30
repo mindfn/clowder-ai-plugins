@@ -1,3 +1,4 @@
+import { groupUsesVersionDefaults } from './baseline.js';
 import { planAssociations } from './hypotheses.js';
 import { tierOf, tierBlocker, tiersOf } from './tiers.js';
 import { prepSettled, stepMemberOf } from './init.js';
@@ -84,10 +85,17 @@ export function progress(d: Experiment, now: number) {
         const vars = current.vars ?? ((!declared?.version || declared.version === current.id) ? declared?.vars ?? declared?.overrides ?? {} : {});
         initialVars = structuredClone(vars);
         const others = plan.groups.filter((g: Data) => !g.control && g.id !== 'control')
-          .map((g: Data) => ({ ...g, control: false, vars: g.vars ?? g.overrides, version: g.version || current.id }));
+          .map((g: Data) => {
+            const group: Data = { ...g, control: false, vars: g.vars ?? g.overrides, version: g.version || current.id };
+            const version = d.versions.find((v: Data) => v.id === group.version);
+            if (version?.role === 'baseline' && groupUsesVersionDefaults(group, version)) group.role = 'baseline';
+            return group;
+          });
         const confirming = !d.policy.tiers && plan.tier === 'confirm' || others.some((g: Data) => g.confirm);
         plan.groups = !confirming && tier?.requireControl === false && plan.skipControl === true && others.length ? others
-          : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false }, ...others];
+          : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false,
+              ...(declared?.comparison && (!declared.version || declared.version === current.id) ? { comparison: declared.comparison } : {}),
+              ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}) }, ...others];
         if (plan.groups.some((g: Data) => !d.versions.some((v: Data) => v.id === g.version))) add('groupVersion', 'Unknown group version', 'iterate', 'version');
         // First start initializes the control's variables from its declared group. Check
         // against that same projected baseline without writing into the stored version.

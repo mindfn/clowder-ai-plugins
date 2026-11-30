@@ -1,3 +1,4 @@
+import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
@@ -60,6 +61,23 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
   const id = selected(state, body, query), o = summaryOf(state, id), d = state.experiments[id];
   switch (body.op) {
     case 'hypothesis': return d ? editHypothesis(d, body, actor, now) : { error: 'Experiment not found', status: 404 };
+    case 'brief': {
+      if (!d) return { error: 'Experiment not found', status: 404 };
+      const update = parseBrief(briefInput(body), d.objective.brief);
+      if (update.error) return { error: update.error, status: 400 };
+      if (update.brief) d.objective.brief = update.brief;
+      else delete d.objective.brief;
+      return { ok: true, brief: update.brief ?? null };
+    }
+    case 'baselineRole': {
+      if (!d) return { error: 'Experiment not found', status: 404 };
+      const version = d.versions.find((v: Data) => v.id === body.version);
+      if (!version) return { error: 'Version not found', status: 404 };
+      if (body.role === 'baseline') version.role = 'baseline';
+      else if (body.role === null) delete version.role;
+      else return { error: 'role must be baseline or null', status: 400 };
+      return { ok: true, version: version.id, role: version.role ?? null };
+    }
     case 'refresh': return { ok: true };
     case 'groupRename': {
       const g = (state.groups[project] || []).find((x) => x.id === body.id), name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -411,7 +429,9 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         if ('error' in repair) return repair;
         const auto = autoKinds(body.auto);
         if ('error' in auto) return auto;
-        const objective = rsiExpNew(state, project, body, now);
+        const { error, brief } = parseBrief(briefInput(body));
+        if (error) return { error, status: 400 };
+        const objective = rsiExpNew(state, project, { ...body, brief }, now);
         return objective.thread ? { ok: true, act: 'thread', args: { id: objective.thread } } : { ok: true };
       }
       if (body.name == null) return { ok: true, act: 'dialog', args: { kind: 'rsiNew' } };
@@ -986,12 +1006,14 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const next = Math.max(0, ...d.versions.map((v: Data) => /^v\d+$/.test(v.id) ? Number(v.id.slice(1)) : 0)) + 1;
         version = { ...version, id: `v${next}`, parent: version.id, current: false, at: now, vars: manual.vars, promotedFrom: manual.source };
         delete version.worktree;
+        delete version.role;
         d.versions.push(version);
       }
       if (version.id === previous) {
         if (!isCandidatePromote) return { error: `Version ${version.id} is already the current version`, status: 409 };
         version = { ...version, id: `v${d.versions.length + 1}`, parent: version.id, current: false, change: candidate.label || version.change, at: now };
         delete version.worktree;
+        delete version.role;
         d.versions.push(version);
       }
       if (isCandidatePromote) {

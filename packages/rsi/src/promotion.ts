@@ -11,7 +11,7 @@ export interface ManualAdoption {
 export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?: number, groupId?: string): ManualAdoption | null {
   const version = d.versions.find((v: Data) => v.id === versionId);
   if (!version) return null;
-  const candidates = (r: Data): Data[] => (r.plan?.groups || []).filter((g: Data) => !g.control && g.id !== 'control');
+  const candidates = (r: Data): Data[] => (r.plan?.groups || []).filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
   const rounds = d.rounds.filter((r: Data) => candidates(r).some((g: Data) => g.version === versionId)).sort((a: Data,b: Data) => a.n-b.n);
   const round = cycle === undefined ? rounds.at(-1) : rounds.find((r: Data) => r.n === cycle);
   if (!round) return null;

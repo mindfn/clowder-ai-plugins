@@ -77,7 +77,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
   const ruleIdentity = (t: Data) => ({ id: t.id, requireControl: t.requireControl, seedPolicy: t.seedPolicy,
     requireCycleVars: t.requireCycleVars, resourceVars: [...(t.resourceVars || [])].sort(), promoteFrom: t.promoteFrom,
     promotion: t.promoteFrom ? t.promotion || { verdicts: positiveVerdicts, minCycles: 1 } : undefined });
-  const targets = plan.groups.filter((g: Data) => !g.control && g.id !== 'control');
+  const targets = plan.groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
   if (!targets.length) return [];
   return d.rounds.filter((r: Data) => {
     if (!currentRule || !r.plan.tierRule || !same(ruleIdentity(r.plan.tierRule), ruleIdentity({ ...currentRule, requireCycleVars: !!d.policy.requireCycleVars || currentRule.requireCycleVars }))) return false;
@@ -94,7 +94,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     }))) return false;
     if (!r.plan.groups.every((g: Data) => r.plan.seeds.every((seed: number) => r.runs.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true)))) return false;
     if (!sliceGuardsPass(metrics, r)) return false;
-    const candidates = r.plan.groups.filter((g: Data) => !g.control && g.id !== 'control');
+    const candidates = r.plan.groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
     const hasControl = r.plan.groups.some((g: Data) => g.control || g.id === 'control');
     // A whole-cycle verdict only identifies an arm in a single-arm screen. With
     // control, use the plugin's per-arm criterion; never borrow a control or peer's win.
