@@ -664,7 +664,10 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
     const last = d.rounds.at(-1);
     const activeCycle = d.rounds.some((r: Data) => ['planned', 'running', 'aborting', 'evaluating', 'interrupted'].includes(r.state)
       || r.report && !r.decision);
-    if (d.versionRequest || d.candidate || activeCycle || last?.state !== 'done' || !last.decision || last.decision.deferred
+    const lastSettled = last?.state === 'done'
+      ? !!last.decision && !last.decision.deferred
+      : last?.state === 'aborted' && !last.report;
+    if (!last || !lastSettled || d.versionRequest || d.candidate || activeCycle
       || !['running', 'paused', 'ready'].includes(d.objective.state) || !prepSettled(d)) {
       return { error: 'Independent registration requires a settled objective with no active cycle, candidate or version request', status: 409 };
     }

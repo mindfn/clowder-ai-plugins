@@ -4496,3 +4496,119 @@ test('alpha.140 manual adoption binds tested variables and whole-cycle evidence'
  await retain(f.storage,ownerKey('owner'),s=>{s.experiments[o.id].rounds[0].plan.groups[0].vars.gateway={port:8009,routing:'least_inflight'};});
  result=await adopt({group:'weighted'});assert.equal(result.ok,true,JSON.stringify(result));d=(await f.read()).experiments[o.id];assert.equal(d.versions.at(-1).promotedFrom.evidence,'parameters');
 });
+
+test('requestVersion allows standalone registration after settled aborted cycle and rejects unsettled aborts', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const hyp = await f.http('POST', { op: 'hypothesis', objective: o.id, title: '6-card density exploration' });
+  await f.initialize(o, {
+    groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+    seeds: [201],
+    explicitSeeds: true,
+    hypothesisIds: [hyp.hypothesisId],
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr', name: 'Manager', handle: '@gemini' };
+    d.policy.requireCycleVars = true;
+    d.objective.state = 'paused';
+    d.objective.resumeTo = 'ready';
+    d.objective.round = 1;
+    d.rounds = [{
+      n: 1,
+      version: 'v1',
+      state: 'aborted',
+      aborted: { reason: 'env', note: 'NPU 2 occupied by external workload', by: 'Manager（受托）', at: 1000 },
+      start: 900,
+      end: 1000,
+      plan: structuredClone(d.upcoming),
+      runs: [{ id: `${o.id}-1-control-s201`, group: 'control', seed: 201, state: 'cancelled', retryable: false, metrics: {} }],
+      report: null,
+      decision: null,
+      analysis: null,
+      events: [],
+    }];
+  });
+
+  const read = async () => (await f.read()).experiments[o.id];
+  const operate = (input) => f.tool('operate', { objectiveId: o.id, ...input }, 'mgr', 'infra');
+  const request = {
+    op: 'requestVersion',
+    title: 'Register 6-card environment-adapted candidate',
+    baseVersion: 'v1',
+    note: 'NPU 2/3 external occupancy confirmed; audited 6-card patch ready',
+  };
+
+  // Unsettled abort states must stay rejected with 409.
+  const baseAborted = structuredClone(await read());
+  for (const mutate of [
+    (d) => { d.rounds[0].state = 'aborting'; },
+    (d) => { d.rounds[0].state = 'evaluating'; },
+    (d) => { d.rounds[0].state = 'done'; d.rounds[0].report = { verdict: 'insufficient', directions: [] }; d.rounds[0].decision = null; },
+    (d) => { d.rounds[0].state = 'aborted'; d.rounds[0].report = { verdict: 'insufficient', directions: [] }; },
+  ]) {
+    await retain(f.storage, ownerKey('owner'), (st) => {
+      st.experiments[o.id] = structuredClone(baseAborted);
+      mutate(st.experiments[o.id]);
+    });
+    assert.equal((await operate(request)).status, 409);
+  }
+
+  // Restore settled env-aborted state (no report, no decision, objective paused).
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    st.experiments[o.id] = structuredClone(baseAborted);
+  });
+
+  const settled = await read();
+  const reqRes = await operate(request);
+  assert.equal(reqRes.ok, true, JSON.stringify(reqRes));
+  assert.equal(reqRes.cycle, 1);
+  assert.equal(reqRes.baseVersion, 'v1');
+  assert.equal((await read()).objective.state, 'paused');
+
+  // View projection and status must render cleanly while standalone request is in flight.
+  const pendingView = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
+  assert.equal(pendingView.next.k, 'paused');
+  const pendingStatus = await f.tool('status', { objectiveId: o.id }, 'codex', o.thread);
+  assert.equal(pendingStatus.active.phase, 'version');
+  assert.equal(pendingStatus.active.versionRequest.cycle, 1);
+
+  // Claim + cannot rollback must leave the aborted round and paused state intact.
+  const firstTask = await f.tool('task', {}, 'codex', o.thread, 'abort-ver-cannot');
+  assert.equal(firstTask.version?.standalone?.by, 'Manager（受托）');
+  assert.equal(firstTask.version?.cycle, 1);
+  const cannotRes = await f.tool('version', { cannot: 'Need one more check' }, 'codex', o.thread, 'abort-ver-cannot');
+  assert.equal(cannotRes.ok, true);
+  assert.equal(cannotRes.returned, true);
+  assert.deepEqual((await read()).rounds, settled.rounds);
+  assert.equal((await read()).objective.state, 'paused');
+
+  // Re-request + register candidate cleanly.
+  assert.equal((await operate(request)).ok, true);
+  await f.tool('task', {}, 'codex', o.thread, 'abort-ver-ok');
+  const reg = await f.tool('version', {
+    change: 'Support 6-card layout bypassing NPU 2/3',
+    commit: 'b06220459636d5085ca254910815043e7685cca3',
+    config: { cards: [0, 1, 4, 5, 6, 7] },
+    hypothesisId: hyp.hypothesisId,
+  }, 'codex', o.thread, 'abort-ver-ok');
+  assert.equal(reg.ok, true, JSON.stringify(reg));
+  assert.equal(reg.version, 'v2');
+
+  const after = await read();
+  assert.equal(after.versions.at(-1).parent, 'v1');
+  assert.equal(after.versions.at(-1).status, 'proposed');
+  assert.equal(after.versions.at(-1).hypothesisId, hyp.hypothesisId);
+  assert.equal(after.versions.at(-1).registration.note, request.note);
+  assert.equal(after.objective.currentVersion, 'v1');
+  assert.equal(after.objective.state, 'paused');
+  assert.deepEqual(after.rounds, settled.rounds);
+  assert.equal(after.upcoming.requiresExplicitPlan, 'registeredVersion');
+  assert.equal(after.versionRequest, undefined);
+
+  const afterView = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
+  assert.equal(afterView.next.k, 'paused');
+  const afterStatus = await f.tool('status', { objectiveId: o.id }, 'codex', o.thread);
+  assert.equal(afterStatus.active.canRunCycle, false);
+  assert.equal(afterStatus.active.versionRequest, null);
+  assert.ok(afterStatus.active.blockers.some(({ code }) => code === 'explicitPlan'));
+});
