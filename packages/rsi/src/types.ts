@@ -55,7 +55,7 @@ export interface Experiment extends Data {
 
 export interface OutboxEntry extends Data {
   id: string;
-  kind: 'createThread' | 'message' | 'agent' | 'schedule' | 'run' | 'executor' | 'reevaluate';
+  kind: 'createThread' | 'subscribeThread' | 'message' | 'agent' | 'schedule' | 'run' | 'executor' | 'reevaluate';
   objective: string;
 }
 
@@ -103,6 +103,7 @@ export interface HostThread {
   id: string;
   projectRef?: string;
   lastActiveAt: number;
+  title?: string | null;
 }
 
 export interface RsiHost {
@@ -115,6 +116,7 @@ export interface RsiHost {
   };
   messaging: {
     subscribe(input: { threadId: string; method: string }): Promise<void>;
+    unsubscribe?(input: { threadId: string }): Promise<void>;
     send(input: { threadId: string; idempotencyKey: string; wake?: { catId: string; exact: true }; payload: {
       provenance: { epistemicStatus: 'observation' | 'user_intent' };
       elements: ({ elementId: string; kind: 'text'; payload: { text: string } } |

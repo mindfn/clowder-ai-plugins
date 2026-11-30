@@ -83,7 +83,8 @@ export function createRuntime(host: RsiHost) {
       const stored = await readState(host.storage, key, { readonly: true });
       if (!stored || !isState(stored.value)) return;
       const state = stored.value;
-      const entry = state.outbox.find((e) => !e.sent && state.experiments[e.objective]?.objective.projectPath);
+      const pending = state.outbox.filter(e => !e.sent && state.experiments[e.objective]?.objective.projectPath);
+      const entry = pending.find(e => e.kind === 'subscribeThread') || pending[0];
       if (!entry) return;
       const d = state.experiments[entry.objective];
       if (entry.kind === 'createThread') {
@@ -92,6 +93,12 @@ export function createRuntime(host: RsiHost) {
         if (stopped) return;
         await retain(host.storage, key, (next) => { if (mark(next, entry.id)) bindObjectiveThread(next, entry.objective, thread); });
         await subscribe(thread);
+      } else if (entry.kind === 'subscribeThread') {
+        if (entry.thread === d.objective.thread) await subscribe(entry.thread);
+        if (entry.previousThread && !Object.values(state.experiments).some(x => x.objective.thread === entry.previousThread)) {
+          await host.messaging.unsubscribe?.({ threadId: entry.previousThread });
+        }
+        await retain(host.storage, key, (next) => { mark(next, entry.id); });
       } else if (entry.kind === 'message' || entry.kind === 'agent') {
         if (!d.objective.thread) return;
         if (entry.action === 'refreshHypotheses' && (d.hypothesisRefresh?.id !== entry.refreshId || d.hypothesisRefresh.state !== 'pending')) {
@@ -166,7 +173,7 @@ export function createRuntime(host: RsiHost) {
       if (!d) continue;
       await retain(host.storage, key, (state) => {
         const current = state.experiments[d.objective.id];
-        if (!current) return;
+        if (!current || current.objective.thread !== input.threadId) return;
         current.lifecycle ||= {};
         if (input.state === 'started' && typeof input.replyTo === 'string') current.lifecycle[input.executionId] ||= { replyTo: input.replyTo };
         if (input.state === 'settled' && current.lifecycle[input.executionId]) current.lifecycle[input.executionId].outcome = input.outcome;

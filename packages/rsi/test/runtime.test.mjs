@@ -48,7 +48,7 @@ async function fixture(t) {
   const project = await mkdtemp(join(tmpdir(), 'rsi phase2-'));
   await writeFile(join(project, 'simulate.mjs'), script);
   for (const file of ['experiment.py', 'async-executor.sh']) await copyFile(new URL(`fixtures/${file}`, import.meta.url), join(project, file));
-  const entries = new Map(), threads = [{ id: 'source', projectRef: project, lastActiveAt: 100 }], sends = [], subscriptions = [];
+  const entries = new Map(), threads = [{ id: 'source', projectRef: project, lastActiveAt: 100 }], sends = [], subscriptions = [], unsubscriptions = [];
   let revision = 0, activation, sendHook;
   const storage = {
     async list() { return clone(Object.fromEntries(entries)); },
@@ -73,6 +73,7 @@ async function fixture(t) {
     },
     messaging: {
       async subscribe(input) { subscriptions.push(input); },
+      async unsubscribe(input) { unsubscriptions.push(input); },
       async send(input) {
         let sent = sends.find((s) => s.idempotencyKey === input.idempotencyKey);
         if (!sent) { sent = { ...input, messageId: `message-${sends.length}` }; sends.push(sent); if (sendHook) await sendHook(sent); }
@@ -132,7 +133,7 @@ async function fixture(t) {
     assert.equal((await read()).experiments[objective.id].objective.state, 'ready');
   }
   t.after(async () => { await activation.stop(); await rm(project, { recursive: true, force: true }); });
-  return { project, host, storage, sends, subscriptions, threads, http, read, create, tool, prepare, initialize, commands, start,
+  return { project, host, storage, sends, subscriptions, unsubscriptions, threads, http, read, create, tool, prepare, initialize, commands, start,
     activation: () => activation, onSend(fn) { sendHook = fn; } };
 }
 
@@ -1609,7 +1610,7 @@ test('new objective reuses the current thread by default, blocks duplicate bindi
   assert.ok(f.sends.some((s) => s.threadId === 'source' && s.wake?.catId === 'codex'));
   // Trying to bind a second objective to the same 'source' thread fails cleanly and instructs choosing new thread.
   const dup = await f.http('POST', { op: 'new', project: '', thread: 'source', threadMode: 'current', statement: 'Second objective', prepare: 'codex', evaluate: 'cat-b5ddoo9l', auto: 'none' });
-  assert.equal(dup.status, 400);
+  assert.equal(dup.status, 409);
   assert.match(dup.error, /已绑定其他评估项/);
   // Choosing threadMode: 'new' on the same 'source' thread creates a dedicated new thread cleanly.
   const dedicated = await f.create({ threadMode: 'new', statement: 'Dedicated thread objective' });
@@ -1620,6 +1621,96 @@ test('new objective reuses the current thread by default, blocks duplicate bindi
   assert.notEqual(fromBlank.thread, 'default');
   assert.notEqual(fromBlank.thread, 'source');
   assert.equal(f.threads.length, 3);
+});
+
+test('objective thread picker keeps project and binding scope, lists recent titles, and validates the chosen thread on write', async (t) => {
+  const f = await fixture(t), foreign = f.project + '-foreign';
+  f.threads.push(
+    { id: 'foreign', projectRef: foreign, lastActiveAt: 400, title: 'Other project' },
+    { id: 'older', projectRef: f.project, lastActiveAt: 200, title: 'Earlier discussion' },
+    { id: 'recent', projectRef: f.project, lastActiveAt: 300, title: 'Project conversation '.repeat(15).trim() },
+  );
+  const query = { view: 'home', project: f.project, thread: 'foreign' };
+  const initial = await f.http('GET', undefined, query);
+  assert.deepEqual(initial.threadPicker.options.map(option => option.value), ['thread:recent', 'thread:older', 'thread:source']);
+  assert.equal(initial.threadPicker.defaultValue, 'new');
+  assert.match(initial.threadPicker.options[0].label, /^Project conversation.*…$/);
+  assert.equal((await f.http('GET', undefined, { ...query, thread: 'older' })).threadPicker.defaultValue, 'thread:older');
+
+  const args = { op: 'new', project: f.project, thread: 'foreign', statement: 'Measured objective', prepare: 'codex', evaluate: 'cat-b5ddoo9l' };
+  assert.equal((await f.http('POST', { ...args, threadMode: 'thread:foreign', targetThread: { id: 'foreign', projectRef: f.project } })).status, 400);
+  assert.equal((await f.http('POST', { ...args, threadMode: 'current' })).status, 400);
+  const get = f.host.threads.get;
+  f.host.threads.get = id => id === 'hidden' ? { id, projectRef: f.project } : get(id);
+  assert.equal((await f.http('POST', { ...args, threadMode: 'thread:hidden' })).status, 400);
+  assert.equal((await f.http('POST', { ...args, threadMode: 'thread:removed' })).status, 400);
+  const reused = await f.create({ ...args, threadMode: 'thread:recent' });
+  assert.equal(reused.thread, 'recent');
+  assert.equal(f.threads.length, 4);
+  assert.equal((await f.http('POST', { ...args, threadMode: 'thread:recent' })).status, 409);
+  const used = await f.http('GET', undefined, { ...query, thread: 'recent' });
+  assert.equal(used.threadPicker.defaultValue, 'new');
+  assert.equal(used.threadPicker.options.some(option => option.value === 'thread:recent'), false);
+  const fallback = await f.create({ ...args, threadMode: undefined });
+  assert.notEqual(fallback.thread, 'foreign');
+  assert.equal(f.threads.find(thread => thread.id === fallback.thread).projectRef, f.project);
+});
+
+test('an idle pre-cycle move keeps preparation, updates the subscription, and isolates old-thread deliveries', async (t) => {
+  const f = await fixture(t);
+  f.threads.push({ id: 'target', projectRef: f.project, lastActiveAt: 200, title: 'Target' },
+    { id: 'used', projectRef: f.project, lastActiveAt: 210, title: 'Already bound' },
+    { id: 'foreign', projectRef: f.project + '-foreign', lastActiveAt: 300, title: 'Foreign' });
+  await f.create({ threadMode: 'thread:used' });
+  const o = await f.create({ threadMode: 'current', background: 'Preserve this context' });
+  const move = id => f.http('POST', { op: 'rebindThread', objective: o.id, threadMode: `thread:${id}` });
+  const panel = () => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, thread: o.thread });
+  assert.equal((await panel()).threadPicker, undefined);
+  assert.equal((await move('target')).status, 409);
+  assert.equal((await move('foreign')).status, 400);
+  assert.equal((await move('used')).status, 409);
+
+  // Settle the actual initialization wake-ups rather than editing their execution states.
+  const wakes = f.sends.filter(sent => sent.threadId === o.thread && sent.wake);
+  assert.equal(wakes.length, 2);
+  for (const [i, wake] of wakes.entries()) {
+    const event = { kind: 'execution_status', threadId: o.thread, executionId: `init-${i}` };
+    await f.activation().deliver({ ...event, deliveryId: `start-${i}`, state: 'started', replyTo: wake.messageId });
+    await f.activation().deliver({ ...event, deliveryId: `end-${i}`, state: 'settled', outcome: 'cancelled' });
+  }
+  assert.deepEqual((await panel()).threadPicker.options.map(option => option.value), ['thread:target']);
+  const before = (await f.read()).experiments[o.id];
+  const moved = await move('target');
+  assert.equal(moved.status, 200, JSON.stringify(moved));
+  assert.equal(moved.acts[0].args.id, 'target');
+  const stored = await f.read(), after = stored.experiments[o.id];
+  assert.equal(after.objective.thread, 'target');
+  assert.equal(stored.objectives[f.project].find(objective => objective.id === o.id).thread, 'target');
+  assert.deepEqual(after.prep, before.prep);
+  assert.deepEqual(after.exec, before.exec);
+  assert.deepEqual(after.objective.brief, before.objective.brief);
+  assert.ok(f.subscriptions.some(sub => sub.threadId === 'target' && sub.method === 'rsi.delivery'));
+  assert.deepEqual(f.unsubscriptions, [{ threadId: o.thread }]);
+  assert.ok(f.sends.some(sent => sent.threadId === 'target' && sent.payload.elements[0].payload.text.includes('已切换对话')));
+  await f.activation().deliver({ kind: 'execution_status', deliveryId: 'late', threadId: o.thread, executionId: 'late',
+    state: 'started', replyTo: wakes[0].messageId });
+  assert.equal((await f.read()).experiments[o.id].lifecycle.late, undefined);
+  assert.equal((await f.tool('task', {}, 'codex', o.thread)).status, 404);
+  assert.equal((await f.http('POST', { op: 'initRetry', objective: o.id, k: 'scope' })).status, 200);
+  assert.ok((await f.tool('task', {}, 'codex', 'target')).steps.some(step => step.section === 'scope'));
+});
+
+test('a completed first cycle locks the thread binding and hides the rebind entry', async (t) => {
+  const f = await fixture(t);
+  f.threads.push({ id: 'target', projectRef: f.project, lastActiveAt: 200, title: 'Target' });
+  const o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [10] });
+  await execute(f, o);
+  await report(f, o, 'baseline');
+  const response = await f.http('POST', { op: 'rebindThread', objective: o.id, threadMode: 'thread:target' });
+  assert.equal(response.status, 409);
+  assert.equal((await f.read()).experiments[o.id].objective.thread, o.thread);
+  assert.equal((await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}` })).threadPicker, undefined);
 });
 
 test('runs.ts authoritatively injects tier and reservedSeeds into config.json on explore runs and strips stale values on confirm runs', async (t) => {
@@ -5145,4 +5236,39 @@ test('quick check cancels after four retryable polling failures without orphan c
   assert.equal(r.skipped.control.stage, 'quick');
   assert.equal(r.quick.change.state, 'done');
   assert.deepEqual(r.runs.map(run => [run.group, run.state]), [['control', 'skipped'], ['change', 'done']]);
+});
+
+test('thread rebinding blocks in-flight hypothesis refreshes and undelivered agent requests', async t => {
+  const f = await fixture(t), o = await f.create();
+  f.threads.push({ id: 'target', projectRef: f.project, lastActiveAt: 200, title: 'Target' });
+  await f.initialize(o);
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args });
+  const move = () => post('rebindThread', { threadMode: 'thread:target' });
+  const panel = () => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, thread: o.thread });
+  assert.ok((await panel()).threadPicker.options.length);
+  const refresh = await post('refreshHypotheses');
+  assert.equal(refresh.status, 200);
+  assert.ok(f.sends.some(send => send.threadId === o.thread && send.wake && textOf(send).includes('刷新假设池')));
+  // An already delivered wake without a host lifecycle acknowledgement is still pending.
+  assert.equal((await panel()).threadPicker, undefined);
+  assert.equal((await move()).status, 409);
+  assert.equal((await f.read()).experiments[o.id].objective.thread, o.thread);
+
+  const member = (await f.read()).experiments[o.id].hypothesisRefresh.member;
+  const turn = 'refresh-before-thread-move';
+  assert.equal((await f.tool('task', {}, member, o.thread, turn)).hypothesisRefresh.id, refresh.refreshId);
+  assert.equal((await f.tool('submit', { step: 'hypotheses', refreshId: refresh.refreshId, hypotheses: [] }, member, o.thread, turn)).ok, true);
+
+  await retain(f.storage, ownerKey('owner'), state => {
+    state.outbox.push({ id: 'undelivered-agent', kind: 'agent', objective: o.id, thread: o.thread, member, action: 'direction' });
+  });
+  assert.equal((await panel()).threadPicker, undefined);
+  assert.equal((await move()).status, 409);
+  assert.deepEqual(f.unsubscriptions, []);
+  await retain(f.storage, ownerKey('owner'), state => {
+    state.outbox = state.outbox.filter(entry => entry.id !== 'undelivered-agent');
+  });
+  assert.ok((await panel()).threadPicker.options.length);
+  assert.equal((await move()).status, 200);
+  assert.equal((await f.read()).experiments[o.id].objective.thread, 'target');
 });

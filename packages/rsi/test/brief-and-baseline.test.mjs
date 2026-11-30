@@ -14,7 +14,7 @@ const ctx = { catId: 'evaluator', threadId: 'thread', invocationId: 'turn' };
 
 test('creation and editing keep the brief available to Step 1 and leave confirmed items intact', () => {
   const { state } = createFixtures(now);
-  const args = { op: 'newExp', statement: 'Embedding peak QPS', projectPath: '/isolated/embedding', reuseThread: 'thread',
+  const args = { op: 'newExp', statement: 'Embedding peak QPS', projectPath: '/isolated/embedding', targetThread: { id: 'thread', projectRef: '/isolated/embedding' },
     prepare: 'preparer', evaluate: 'evaluator', background: 'Compare existing implementations',
     brief: { baselineNote: 'HF VA', priorOptimizations: 'Pinned workers', primaryOutput: 'QPS ≤30 ms' } };
   assert.equal(act(state, { ...args, brief: { background: 4 } }, {}, now).status, 400);
