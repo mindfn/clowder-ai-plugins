@@ -1,3 +1,5 @@
+import { executionRuns, queuedRuns } from './quick.js';
+import { activeGroups, activeRuns, markGroupSkipped } from './groups.js';
 import { parseDataBlocks, RUN_BLOCKS_BUDGET } from './structured-data.js';
 import { executionParameters, fingerprint } from './parameters.js';
 import { tierEvidence } from './tiers.js';
@@ -8,11 +10,11 @@ import { arch, cpus, platform, release } from 'node:os';
 import { join, resolve } from 'node:path';
 import { finishCycle, settleAbort } from './cycles.js';
 import { normalizeSlicesInput, roundMetrics } from './compare.js';
-import { message, recordInitExecution, submitInitStep } from './init.js';
+import { message, recordInitExecution, submitInitStep, syncObjective } from './init.js';
 import { insideWindow } from './schedule.js';
 import { clip, listOwners, LOG_KEEP, record, retain, readState, isState } from './store.js';
 import { projectCommit, projectRevision, removeVersionWorktrees, versionDirectory } from './versions.js';
-import type { Data, RsiHost } from './types.js';
+import type { Data, RsiHost, RsiState } from './types.js';
 
 // A registered command runs in the host system's shell, like any spawned command: sh, or cmd on Windows. What it does is the members' business.
 class EvidenceBlocked extends Error {}
@@ -26,6 +28,7 @@ function killTree(pid: number) {
 const render = (command: string, values: Data) => command.replace(/\{(config|run|seed|job|start|end|harness|version|commit)\}/g, (_, k) => quote(values[k] ?? ''));
 const canCancel = (tpl: string | undefined, values: Data | undefined) => !!tpl && !!values && (!!values.job || !tpl.includes('{job}'));
 const field = (value: Data, path: string) => path.split('.').reduce((v: any, k) => v?.[k], value);
+const findRun = (round: Data | undefined, id: string) => round && executionRuns(round).find(run => run.id === id);
 const exists = (path: string) => stat(path).then(() => true, () => false);
 const parseResult = (raw: string) => JSON.parse(raw.replace(/"(?:\\.|[^"\\])*"|\bNaN\b|-?Infinity\b/g, (token) => token.startsWith('"') ? token : JSON.stringify(token)));
 // Match the registered get protocol, not the complement of active states.
@@ -81,7 +84,7 @@ async function jobInputIssue(execution: Data | undefined, template: string | und
 
 export function createRuns(host: RsiHost, changed: (key: string) => Promise<void>) {
   let stopped = false, again = false, held = false, aborting = false, child: ChildProcess | undefined, job: Promise<void> | undefined, remote: Data | undefined;
-  let awaitingJobId = false, asyncSubmitBounded = false, abortSubmitTimer: ReturnType<typeof setTimeout> | undefined;
+  let awaitingJobId = false, awaitingQuickJobId = false, asyncSubmitBounded = false, abortSubmitTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined, releasePoll: (() => void) | undefined;
   // busy: the objective whose probe or run is executing, runId: that run; a deleted (dropped) objective starts no further command.
   let busy: string | undefined, runId: string | undefined;
@@ -140,7 +143,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (cancellation) {
         const { key, d, round } = cancellation;
         busy = d.objective.id;
-        for (const run of round.runs.filter((r: Data) => r.cancelResult?.status === 'pending')) {
+        for (const run of executionRuns(round).filter(run => run.cancelResult?.status === 'pending')) {
           if (stopped) return;
           const execution = run.execution;
           const values = { ...execution?.values, job: run.jobId || execution?.values?.job, end: Math.floor(Date.now() / 1000) };
@@ -152,7 +155,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             result = { status: cancelled.code === 0 ? 'cancelled' : cancelled.unconfirmed ? 'unconfirmed' : 'failed', code: cancelled.code, log: cancelled.log.slice(-LOG_KEEP), at: Date.now() };
           } else result = { status: run.jobId || d.executor.commands.get ? 'unconfirmed' : 'localStopped', at: Date.now() };
           await retain(host.storage, key, (state) => {
-            const current = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
+            const current = findRun(state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n), run.id);
             if (!current) return;
             current.cancelResult = result;
             if (result.status === 'cancelled') delete current.jobId;
@@ -210,22 +213,26 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       const queued = owners.flatMap(([key, entry]) => Object.values((entry.value as import('./types.js').RsiState).experiments)
         .filter((d) => d.objective.projectPath && d.objective.state === 'running')
         // A cycle the schedule started runs only inside its window.
-        .flatMap((d) => d.rounds.filter((r: Data) => r.state === 'running' && (!r.scheduled || insideWindow(d.policy.schedule, Date.now()))).flatMap((round: Data) => round.runs.filter((run: Data) => run.state === 'queued').map((run: Data) => ({ key, d, round, run })))))
+        .flatMap((d) => d.rounds.filter((r: Data) => r.state === 'running' && (!r.scheduled || insideWindow(d.policy.schedule, Date.now()))).flatMap((round: Data) => queuedRuns(round).map(run => ({ key, d, round, run })))))
         // The cycle that started first runs first, whichever objective it belongs to.
         .sort((x, y) => x.round.start - y.round.start)[0];
       if (!queued) return;
       const { key, d, round, run } = queued;
+      const quick = run.stage === 'quick' ? round.plan.quick : undefined;
+      const entryOf = (state: RsiState) => findRun(state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n), run.id);
       let executor = structuredClone(d.executor), execution = run.execution;
       const group = round.plan.groups.find((g: Data) => g.id === run.group), version = d.versions.find((v: Data) => v.id === group.version);
-      const directory = join(d.objective.projectPath, 'runs', d.objective.id, String(round.n), `${group.id}-s${run.seed}`);
+      const cycleDir = join(d.objective.projectPath, 'runs', d.objective.id, String(round.n));
+      const directory = quick ? join(cycleDir, 'quick', group.id) : join(cycleDir, `${group.id}-s${run.seed}`);
       // A persisted async job keeps the start of the attempt that submitted it: its {start} and timeout count from there.
       const configFile = join(directory, 'config.json'), start = run.jobId ? run.start : Date.now();
       busy = d.objective.id; runId = run.id;
       let acquired = false;
       await retain(host.storage, key, (state) => {
         acquired = false;
-        const objective = state.experiments[d.objective.id], current = objective?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
-        if (objective?.objective.state !== 'running' || objective.rounds.find((r: Data) => r.n === round.n)?.state !== 'running' || current?.state !== 'queued') return;
+        const objective = state.experiments[d.objective.id], cycle = objective?.rounds.find((r: Data) => r.n === round.n);
+        const current = (cycle?.state === 'running' && objective?.objective.state === 'running') ? queuedRuns(cycle).find(r => r.id === run.id) : undefined;
+        if (!current) return;
         acquired = true;
         Object.assign(current, { state: 'running', start, end: null, directory });
       });
@@ -237,14 +244,30 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       let log = '', error: string | undefined, kind = 'env', step = 'prepare', jobId = run.jobId, timedOut = false, pollLost = false, pollLostRetryable = false, collectRetryable = false, remoteEnded = false, submitted = !!jobId;
       // The foreground submit's limit: the registered timeout, else three times this objective's longest successful attempt (at least 10 minutes); none before one has succeeded.
       const succeeded = d.rounds.flatMap((r: Data) => r.runs.flatMap((x: Data) => (x.attempts || []).filter((a: Data) => !a.error).map((a: Data) => a.end - a.start)));
-      let limit = executor.timeout ? executor.timeout * 1000 : succeeded.length ? Math.max(600_000, 3 * Math.max(...succeeded)) : 0;
+      let limit = quick ? quick.timeoutSec * 1000 : executor.timeout ? executor.timeout * 1000 : succeeded.length ? Math.max(600_000, 3 * Math.max(...succeeded)) : 0;
+      const remaining = () => start + quick.timeoutSec * 1000 - Date.now();
+      const launchStep: typeof launch = (template, cwd, values, commandLimit = 0) => {
+        if (!quick) return launch(template, cwd, values, commandLimit);
+        const ms = remaining();
+        return ms <= 0
+          ? Promise.resolve({ code: -1, log: 'Quick check timed out', stdout: '', timedOut: true })
+          : launch(template, cwd, values, commandLimit ? Math.min(ms, commandLimit) : ms);
+      };
+      const waitForPoll = async () => {
+        const interval = (executor.poll || 1) * 1000;
+        await new Promise<void>(done => {
+          releasePoll = done;
+          pollTimer = setTimeout(done, quick ? Math.min(interval, Math.max(0, remaining())) : interval);
+        });
+        releasePoll = undefined; pollTimer = undefined;
+      };
       let where: { cwd: string; values: Data } | undefined = run.jobId && run.execution ? { cwd: run.execution.cwd, values: { ...run.execution.values, job: run.jobId } } : undefined;
       try {
         let cwd: string, values: Data, context: Data;
         const verifyContext = async () => {
           const bytes = await readFile(context.values.config, 'utf8').catch(() => '');
           if (fingerprint(bytes) !== context.configHash) throw new EvidenceBlocked('Original submitted config is missing or changed; rescreen before adopting evidence');
-          if (run.jobId && context.tracked && !run.parameters) throw new EvidenceBlocked('Original execution fingerprint is unavailable; evidence cannot be recovered');
+          if (!quick && run.jobId && context.tracked && !run.parameters) throw new EvidenceBlocked('Original execution fingerprint is unavailable; evidence cannot be recovered');
           if (context.tracked && (await projectRevision(context.cwd) !== context.revision
             || context.usesHarness && await projectRevision(context.values.harness) !== context.harnessRevision)) {
             throw new EvidenceBlocked('Original execution checkout or measurement harness changed; evidence cannot be recovered');
@@ -275,7 +298,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             if (!current) return;
             if (version.commit) current.versions.find((v: Data) => v.id === version.id).worktree = cwd;
             if (harnessVersion?.commit && harnessVersion.id !== version.id) current.versions.find((v: Data) => v.id === harnessVersion.id).worktree = harnessDir;
-            Object.assign(current.rounds.find((r: Data) => r.n === round.n).runs.find((r: Data) => r.id === run.id), { cwd, env });
+            const entry = entryOf(state);
+            if (entry) Object.assign(entry, { cwd, env });
           });
           // An attempt starts in an empty run directory; an earlier attempt's files are kept beside it. A persisted async job keeps writing into its own.
           if (!jobId && await exists(directory)) {
@@ -288,13 +312,13 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           const base = typeof version.config === 'string' ? JSON.parse(await readFile(resolve(cwd, version.config), 'utf8')) : version.config;
           if (!record(base)) throw new Error('Version config must be a JSON object');
           const cycleVars = record(round.plan.cycleVars) ? round.plan.cycleVars : {};
-          const merged: Data = { ...base, ...version.vars, ...group.vars, ...cycleVars, seed: run.seed };
+          const merged: Data = { ...base, ...version.vars, ...group.vars, ...quick?.vars, ...cycleVars, seed: run.seed };
           if (round.plan.tier) merged.tier = round.plan.tier;
           else delete merged.tier;
-          if ((round.plan.tierRule?.adoption === false || round.plan.tier === 'explore') && Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length) merged.reservedSeeds = round.plan.reservedSeeds;
+          if (!quick && (round.plan.tierRule?.adoption === false || round.plan.tier === 'explore') && Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length) merged.reservedSeeds = round.plan.reservedSeeds;
           else delete merged.reservedSeeds;
-          if (round.plan.groups.length > 1 && (round.plan.order === 'balanced' || round.plan.order === 'interleaved')) {
-            merged.pairedPlan = round.runs.map((r: Data) => ({ group: r.group, seed: r.seed }));
+          if (!quick && activeGroups(round).length > 1 && (round.plan.order === 'balanced' || round.plan.order === 'interleaved')) {
+            merged.pairedPlan = activeRuns(round).map((r: Data) => ({ group: r.group, seed: r.seed }));
           } else {
             delete merged.pairedPlan;
           }
@@ -304,7 +328,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           values = { config: configFile, run: directory, seed: run.seed, job: jobId || '', start: Math.floor(start / 1000), harness: harnessDir, version: version.id, commit: commit || '' };
           where = { cwd, values };
           await retain(host.storage, key, (state) => {
-            const entry = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
+            const entry = entryOf(state);
             if (entry) {
               entry.execution = { cwd, values, cancel: executor.commands.cancel, submitted };
             }
@@ -313,7 +337,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         const since = jobId ? start : Date.now();
         if (!jobId) {
           // Before submitting a new job, ensure no earlier failed run still holds an unconfirmed remote jobId.
-          const orphans = d.rounds.flatMap((r: Data) => (r.runs || []).filter((u: Data) => u.id !== run.id && ['failed', 'cancelled'].includes(u.state) && !u.retryable && u.jobId).map((u: Data) => ({ cycle: r.n, run: u })));
+          const orphans = d.rounds.flatMap((r: Data) => executionRuns(r).filter(u => u.id !== run.id && ['failed', 'cancelled'].includes(u.state) && !u.retryable && u.jobId).map((u: Data) => ({ cycle: r.n, run: u })));
           for (const orphan of orphans) {
             step = 'orphan-check';
             const oldJob = String(orphan.run.jobId);
@@ -323,7 +347,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             const oldGet = oldExecution.get, oldCancel = oldExecution.cancel;
             let cleared = false;
             if (oldGet) {
-              const probe = await jobCommand(oldExecution, oldGet, oldValues);
+              const probe = await jobCommand(oldExecution, oldGet, oldValues, launchStep);
               log = (log + probe.log).slice(-16000);
               if (stopped) return;
               if (probe.code === 0) {
@@ -341,7 +365,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             }
             if (cleared) {
               await retain(host.storage, key, (state) => {
-                const target = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === orphan.cycle)?.runs.find((u: Data) => u.id === orphan.run.id);
+                const target = findRun(state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === orphan.cycle), orphan.run.id);
                 if (target) delete target.jobId;
               });
             } else {
@@ -349,7 +373,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             }
           }
           step = 'preflight';
-          const preflight = await launch(executor.commands.preflight, cwd, values);
+          const preflight = await launchStep(executor.commands.preflight, cwd, values);
           log += preflight.log;
           if (preflight.code !== 0) throw new Error(`preflight exited ${preflight.code}: ${preflight.log}`);
           if (preflight.stdout.trim().startsWith('{')) {
@@ -370,7 +394,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             revision: await projectRevision(cwd),
             harnessRevision: Object.values(executor.commands).some((command) => typeof command === 'string' && command.includes('{harness}'))
               ? await projectRevision(values.harness) : null };
-          const parameters = round.plan.tierRule && d.policy.tiers
+          const parameters = !quick && round.plan.tierRule && d.policy.tiers
             ? executionParameters(version, group, round.plan, JSON.parse(submittedConfig), context.revision, fingerprint({ harness: context.harnessRevision, commands: executor.commands, resultMap: executor.resultMap, failureField: executor.failureField })) : undefined;
           if (parameters && !group.control && group.id !== 'control') {
             const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] }, actual = [{ group: group.id, parameters }];
@@ -387,25 +411,26 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             inputs: { cwdRevision: context.revision, configHash: context.configHash, harnessRevision: context.harnessRevision },
             context: { path: contextPath, hash: fingerprint(contextBytes) } };
           await retain(host.storage, key, (state) => {
-            const entry = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
+            const entry = entryOf(state);
             if (entry) { entry.execution = execution; if (parameters) entry.parameters = parameters; }
           });
           step = 'submit';
           if (aborting) throw new Error('Cycle aborted');
           submitted = true;
           await retain(host.storage, key, (state) => {
-            const entry = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
+            const entry = entryOf(state);
             if (entry?.execution) entry.execution.submitted = true;
           });
           if (canCancel(executor.commands.cancel, values)) remote = { key, objective: d.objective.id, cycle: round.n, run: run.id, cancel: executor.commands.cancel, cwd, values, execution };
           awaitingJobId = !!executor.commands.get;
+          awaitingQuickJobId = !!quick && awaitingJobId;
           asyncSubmitBounded = limit > 0;
           let result;
-          try { result = await launch(executor.commands.submit, cwd, values, limit); }
-          finally { awaitingJobId = false; clearTimeout(abortSubmitTimer); abortSubmitTimer = undefined; }
+          try { result = await launchStep(executor.commands.submit, cwd, values, limit); }
+          finally { awaitingJobId = awaitingQuickJobId = false; clearTimeout(abortSubmitTimer); abortSubmitTimer = undefined; }
           log += result.log;
           if (result.timedOut) timedOut = true;
-          if (stopped) return;
+          if (stopped && (!quick || !executor.commands.get || result.code !== 0)) return;
           if (!executor.commands.get) remote = undefined;
           if (result.code !== 0) {
             if (isNonRetryableOutput(result.stdout) || isNonRetryableOutput(result.log)) kind = 'real';
@@ -416,7 +441,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
             jobId = output.startsWith('{') ? parseResult(output).jobId : output;
             if (typeof jobId !== 'string' || !jobId.trim()) throw new Error('Async submit must return a jobId');
             values.job = jobId;
-            await retain(host.storage, key, (state) => { const entry = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n).runs.find((r: Data) => r.id === run.id); if (entry) { entry.jobId = jobId; entry.env = env; } });
+            await retain(host.storage, key, (state) => { const entry = entryOf(state); if (entry) { entry.jobId = jobId; entry.env = env; } });
           }
         }
         if (executor.commands.get) {
@@ -424,13 +449,14 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           step = 'get';
           let pollFails = 0, pollFailSince = 0;
           const MAX_POLL_FAILS = 3;
-          const pollGraceMs = pollGraceWindowMs(executor.timeout);
+          const pollGraceMs = quick ? 0 : pollGraceWindowMs(executor.timeout);
           for (;;) {
             if (stopped) return;
             if (aborting) throw new Error('Cycle aborted');
             if (held) throw new Error('Run window closed');
             if (remote?.dropped) throw new Error('Objective deleted');
-            const polled = await jobCommand(execution, executor.commands.get, values);
+            if (quick && remaining() <= 0) throw new Error('Quick check timed out');
+            const polled = await jobCommand(execution, executor.commands.get, values, launchStep);
             log = (log + polled.log).slice(-16000);
             if (stopped) return;
             if (aborting) throw new Error('Cycle aborted');
@@ -453,9 +479,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
               if (!pollFailSince) pollFailSince = Date.now();
               const pollRetryable = isRetryableOutput(polled.stdout) || isRetryableOutput(polled.log);
               if (pollFails > MAX_POLL_FAILS && (!pollGraceMs || Date.now() - pollFailSince >= pollGraceMs)) { pollLost = true; pollLostRetryable = pollRetryable; throw new Error(`${pollErr} (${pollFails} consecutive poll failures): ${polled.log}`); }
-              if (executor.timeout && Date.now() - since > executor.timeout * 1000) { timedOut = true; throw new Error(`异步任务超过 ${executor.timeout} 秒没结束`); }
-              await new Promise<void>((done) => { releasePoll = done; pollTimer = setTimeout(done, (executor.poll || 1) * 1000); });
-              releasePoll = undefined; pollTimer = undefined;
+              if (!quick && executor.timeout && Date.now() - since > executor.timeout * 1000) { timedOut = true; throw new Error(`异步任务超过 ${executor.timeout} 秒没结束`); }
+              await waitForPoll();
               continue;
             }
             pollFails = 0; pollFailSince = 0;
@@ -465,9 +490,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
               if (status!.retryable === false || status!.errorKind === 'real' || status!.failureKind === 'real') kind = 'real';
               throw new Error(`Remote job ${status!.state}, exit ${status!.exitCode ?? 'unknown'}: ${status!.reason || ''}`);
             }
-            if (executor.timeout && Date.now() - since > executor.timeout * 1000) { timedOut = true; throw new Error(`异步任务超过 ${executor.timeout} 秒没结束`); }
-            await new Promise<void>((done) => { releasePoll = done; pollTimer = setTimeout(done, (executor.poll || 1) * 1000); });
-            releasePoll = undefined; pollTimer = undefined;
+            if (!quick && executor.timeout && Date.now() - since > executor.timeout * 1000) { timedOut = true; throw new Error(`异步任务超过 ${executor.timeout} 秒没结束`); }
+            await waitForPoll();
           }
           remote = undefined;
         }
@@ -481,7 +505,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           const path = collect.replace(/\{(config|run|seed|job|start|end|harness|version|commit)\}/g, (_, k) => String(values[k] ?? ''));
           raw = await readFile(resolve(cwd, path), 'utf8');
         } else {
-          const collected = await launch(collect, cwd, values);
+          const collected = await launchStep(collect, cwd, values);
           log = (log + collected.log).slice(-16000);
           if (collected.code !== 0) {
             collectRetryable = isRetryableOutput(collected.stdout) || isRetryableOutput(collected.log);
@@ -489,13 +513,14 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           }
           raw = collected.stdout;
         }
+        if (quick && remaining() <= 0) throw new Error('Quick check timed out');
         kind = 'real';
         const output = parseResult(raw);
         if (!record(output)) throw new Error('Collected metrics must be a JSON object');
-        collectedBlocks = parseDataBlocks(output.dataBlocks);
+        if (!quick) collectedBlocks = parseDataBlocks(output.dataBlocks);
         if (output.dataVersion !== undefined) env.data = output.dataVersion;
         const roundScale = roundMetrics(d, round);
-        slices = normalizeSlicesInput(output.slices, roundScale.slices);
+        if (!quick) slices = normalizeSlicesInput(output.slices, roundScale.slices);
         const source = record(output.metrics) ? output.metrics : output, invalid: string[] = [];
         for (const metric of roundScale.items) {
           const mapping = executor.resultMap.find((m: Data) => m.metric === metric.id);
@@ -508,19 +533,21 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         else if (invalid.length) error = `Non-finite or missing metrics: ${invalid.join(', ')}`;
       } catch (failure) {
         if (failure instanceof EvidenceBlocked) kind = 'evidence';
+        if (quick && remaining() <= 0) timedOut = true;
         error = failure instanceof Error ? failure.message : String(failure);
       }
+      if (stopped && quick) return;
       remote = undefined;
       if (stopped) return;
       if (aborting) continue;
       const collectOnlyRetry = step === 'collect' && remoteEnded && collectRetryable;
-      const maxRetries = collectOnlyRetry ? 3 : 1;
+      const maxRetries = quick ? 0 : collectOnlyRetry ? 3 : 1;
       const final = error && kind === 'env' && run.retries >= maxRetries, cancel = run.jobId ? run.execution?.cancel : executor.commands.cancel;
       // Held at its window's end, the run waits in the queue for the next night as if it had not started; a job that is not cancelled is polled again.
       if (held && error && kind === 'env') {
         const cancelled = canCancel(cancel, where?.values) && (await cancelExecution(execution, where!.values, command)).code === 0;
         await retain(host.storage, key, (state) => {
-          const entry = state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n)?.runs.find((r: Data) => r.id === run.id);
+          const entry = entryOf(state);
           if (entry?.state !== 'running') return;
           Object.assign(entry, { state: 'queued', end: Date.now() });
           if (cancelled) delete entry.jobId;
@@ -529,7 +556,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       }
       // A run that fails for good (after its retry) is analysed for its error signature by the executor's analyze command, when registered.
       let analysis: string | undefined;
-      if (final && executor.commands.analyze && where) {
+      if (!quick && final && executor.commands.analyze && where) {
         where.values.end ??= Math.floor(Date.now() / 1000);
         const analysed = await launch(executor.commands.analyze, where.cwd, where.values);
         analysis = clip((analysed.stdout.trim() || analysed.log).trim());
@@ -546,7 +573,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         if (cancelLog) log = `${log}\n[cancel]\n${cancelLog}`.slice(-16000);
       }
       // Retain jobId whenever an async remote job was neither confirmed terminated nor confirmed cancelled, or when collect hit a retryable transport error before final failure.
-      const keepJob = !!(jobId && ((!remoteEnded && !cancelOk) || (step === 'collect' && !final && collectRetryable)));
+      const keepJob = !!(jobId && ((!remoteEnded && !cancelOk) || (!quick && step === 'collect' && !final && collectRetryable)));
       // A deleted objective's run is neither logged nor recorded: its folder is being removed.
       if (stopped || dropped.has(d.objective.id)) return;
       // The full log stays with the run; the state keeps its tail. The run's result is recorded whether or not the file can be written.
@@ -558,10 +585,33 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       await retain(host.storage, key, (state) => {
         const current = state.experiments[d.objective.id];
         if (!current) return;
-        const cycle = current.rounds.find((r: Data) => r.n === round.n), entry = cycle.runs.find((r: Data) => r.id === run.id);
-        if (entry.state !== 'running') return;
+        const cycle = current.rounds.find((r: Data) => r.n === round.n), entry = findRun(cycle, run.id);
+        if (entry?.state !== 'running') return;
         const unconfirmed = keepJob && !remoteEnded ? `远端作业 ${jobId} 未确认结束或取消，可能仍在运行` : '';
         const end = Date.now(), failure = error ? { kind, step, raw: clip(unconfirmed ? `${unconfirmed}；${error}` : error), ...(analysis ? { analysis } : {}) } : null;
+        if (quick) {
+          Object.assign(entry, { end, error: failure, state: error ? 'failed' : 'done', retryable: false });
+          if (cleanup) entry.cancelResult = cleanup;
+          if (!keepJob) delete entry.jobId;
+          if (error && kind === 'evidence' && step === 'orphan-check') {
+            entry.retryable = true;
+            cycle.state = 'interrupted';
+            cycle.end = end;
+            current.objective.state = 'paused';
+            current.objective.resumeTo = 'running';
+            message(state, current, end, '待确认前序远端作业清理，已暂停', failure!.raw, 'failed');
+            syncObjective(state, current);
+            return;
+          }
+          if (error) {
+            const reason = timedOut ? `Quick check exceeded ${quick.timeoutSec} seconds` : failure!.raw;
+            markGroupSkipped(cycle, run.group, { stage: 'quick', reason: reason.slice(0, 240), by: 'system', at: end });
+          } else {
+            for (const formal of cycle.runs.filter((r: Data) => r.group === run.group && r.state === 'waitingQuick')) formal.state = 'queued';
+          }
+          finishCycle(state, current, cycle, end);
+          return;
+        }
         Object.assign(entry, { end, metrics, ...(slices ? { slices } : {}), env, log: keptLog, error: failure, evidence: !error || kind === 'real' });
         delete entry.dataBlocks;
         delete entry.dataBlocksIssue;
@@ -614,7 +664,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (!busy || !runId || aborting) return;
       const stored = await readState(host.storage, key, { readonly: true });
       if (!isState(stored?.value)) return;
-      if (!stored.value.experiments[busy]?.rounds.some((r: Data) => r.state === 'aborting' && r.runs.some((u: Data) => u.id === runId))) return;
+      if (!stored.value.experiments[busy]?.rounds.some((r: Data) => r.state === 'aborting' && findRun(r, runId!))) return;
       aborting = true;
       clearTimeout(pollTimer); releasePoll?.();
       if (!awaitingJobId) killChild(child);
@@ -655,14 +705,15 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
     async stop() {
       stopped = true;
       clearTimeout(pollTimer); releasePoll?.();
-      killChild(child);
+      // Quick submit has a bounded deadline. Give it time to return the remote ID before cleanup.
+      if (!awaitingQuickJobId) killChild(child);
       await job;
       if (remote?.cancel) {
         const active = remote;
         const cancelled = await cancelExecution(active.execution, active.values, command);
         if (cancelled.code !== 0) {
           await retain(host.storage, active.key, (state) => {
-            const run = state.experiments[active.objective]?.rounds.find((r: Data) => r.n === active.cycle)?.runs.find((r: Data) => r.id === active.run);
+            const run = findRun(state.experiments[active.objective]?.rounds.find((r: Data) => r.n === active.cycle), active.run);
             if (run) run.cancelResult = { status: cancelled.unconfirmed ? 'unconfirmed' : 'failed', code: cancelled.code, log: cancelled.log.slice(-LOG_KEEP), at: Date.now() };
           });
           host.log('error', 'RSI remote cancellation failed; job retained', { jobId: active.values.job, error: cancelled.log }); return;
@@ -670,7 +721,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         await retain(host.storage, active.key, (state) => {
           const cycle = state.experiments[active.objective]?.rounds.find((r: Data) => r.n === active.cycle);
           if (!cycle) return;
-          const run = cycle.runs.find((r: Data) => r.id === active.run);
+          const run = findRun(cycle, active.run);
+          if (!run) return;
           delete run.jobId;
           if (cycle.aborted) { run.cancelResult = { status: 'cancelled', code: 0, log: cancelled.log.slice(-LOG_KEEP), at: Date.now() }; return; }
           cycle.state = 'interrupted';

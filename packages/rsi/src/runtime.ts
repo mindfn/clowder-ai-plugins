@@ -1,3 +1,4 @@
+import { executionRuns } from './quick.js';
 import { progress } from './progress.js';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -136,12 +137,12 @@ export function createRuntime(host: RsiHost) {
           // Objectives created before governance execution had its own member: the preparer keeps doing it.
           if (!d.members.some((m) => m.role === 'iterate')) d.members.push({ ...d.members.find((m) => m.role === 'prepare')!, role: 'iterate' });
           for (const round of d.rounds.filter((r: Data) => r.state === 'running')) {
-            if (round.runs.some((r: Data) => ['running', 'queued'].includes(r.state) && r.jobId)) {
-              for (const run of round.runs.filter((r: Data) => r.state === 'running')) run.state = 'queued';
+            if (executionRuns(round).some(run => ['running', 'queued'].includes(run.state) && run.jobId)) {
+              for (const run of executionRuns(round).filter(run => run.state === 'running')) run.state = 'queued';
               continue;
             }
             round.state = 'interrupted'; round.end = Date.now();
-            for (const run of round.runs.filter((r: Data) => ['running', 'queued'].includes(r.state))) Object.assign(run, {
+            for (const run of executionRuns(round).filter(run => ['running', 'queued'].includes(run.state))) Object.assign(run, {
               state: 'failed', retryable: true, end: Date.now(), error: { kind: 'env', step: 'restart', raw: '插件重启，运行已中断。' } });
           }
           if (d.executor.state === 'probing' && d.exec?.run) {
@@ -205,7 +206,7 @@ export function createRuntime(host: RsiHost) {
     owners = await listOwners(host.storage);
     // A cycle the schedule started stops its running run once its window has closed; waking the runs on every tick continues it when the window opens.
     runs.hold(owners.flatMap(([, entry]) => Object.values((entry.value as import('./types.js').RsiState).experiments)
-      .flatMap((d) => d.rounds.filter((r: Data) => r.scheduled && r.state === 'running' && !insideWindow(d.policy.schedule, now)).flatMap((r: Data) => r.runs.map((x: Data) => x.id)))));
+      .flatMap((d) => d.rounds.filter((r: Data) => r.scheduled && r.state === 'running' && !insideWindow(d.policy.schedule, now)).flatMap((r: Data) => executionRuns(r).map(run => run.id)))));
     runs.wake();
     if (owners.some(([, entry]) => Object.values((entry.value as import('./types.js').RsiState).experiments).some((d) => d.objective.projectPath && (d.executor.state === 'probing' || d.rounds.some((r: Data) => r.state === 'running'))))) return;
     // Objectives take turns: of those that may start a cycle, the one whose last cycle started longest ago goes first,

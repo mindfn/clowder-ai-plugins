@@ -4979,3 +4979,150 @@ test('group skip preserves a later negative veto from absolute measurements of t
     assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change'), null, JSON.stringify(report));
   }
 });
+
+test('quick checks validate the plan timeout and reject Host-managed overrides', async () => {
+  const { validPlan } = await import('../dist/cycles.js');
+  const base = plan();
+  for (const timeoutSec of [30, 900]) assert.equal(validPlan({ ...base, quick: { vars: {}, timeoutSec } }), true);
+  for (const quick of [null, { timeoutSec: 60 }, { vars: [], timeoutSec: 60 }, ...[29, 901, 30.1, '30'].map(timeoutSec => ({ vars: {}, timeoutSec }))]) {
+    assert.equal(validPlan({ ...base, quick }), false);
+  }
+  for (const key of ['seed', 'tier', 'reservedSeeds', 'pairedPlan']) {
+    assert.equal(validPlan({ ...base, quick: { vars: { [key]: 1 }, timeoutSec: 60 } }), false);
+  }
+  assert.equal(validPlan(base), true);
+});
+
+test('quick checks run all groups before formal work and never enter the comparison or attachments', async t => {
+  const f = await fixture(t), o = await f.create();
+  const groups = [
+    { id: 'control', label: 'Control', control: true, vars: {} },
+    { id: 'change', label: 'Change', vars: { delta: 10 } },
+    { id: 'bad', label: 'Broken quick check', vars: { failQuick: true } },
+  ];
+  await writeFile(join(f.project, 'quick-scenario.mjs'), `
+import {readFile,writeFile,appendFile} from 'node:fs/promises';
+const [configPath,run]=process.argv.slice(2), config=JSON.parse(await readFile(configPath,'utf8'));
+await appendFile('trace.jsonl',JSON.stringify({run,config})+'\\n');
+if(config.quickOnly && config.failQuick) await writeFile(run+'/metrics.json','{"metrics":{}}');
+else await writeFile(run+'/metrics.json',JSON.stringify({metrics:{score:config.delta||1},...(config.quickOnly ? {dataBlocks:{kv:[{label:'Smoke only',value:500}]}} : {})}));
+`);
+  f.commands.submit = 'node quick-scenario.mjs {config} {run}';
+  const declaration = { vars: { quickOnly: true, delta: 500, lease: 'quick' }, timeoutSec: 30 };
+  await f.initialize(o, { groups, order: 'balanced', seeds: [11, 23], quick: declaration });
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { lease: 'bound' } })).ok, true);
+  const r = await execute(f, o);
+  const trace = (await readFile(join(f.project, 'trace.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(trace.map(({ run }) => basename(run)), ['control', 'change', 'bad', 'control-s11', 'change-s11', 'change-s23', 'control-s23']);
+  assert.ok(trace.every(({ config }) => config.lease === 'bound'));
+  assert.ok(trace.slice(0, 3).every(({ run, config }) => run.includes('/quick/') && config.delta === 500 && config.seed === 11 && !config.pairedPlan));
+  assert.ok(trace.slice(3).every(({ config }) => !config.quickOnly && config.pairedPlan?.every(run => run.group !== 'bad')));
+  assert.deepEqual(Object.values(r.quick).map(run => run.state), ['done', 'done', 'failed']);
+  assert.match(r.skipped.bad.reason, /missing metrics/);
+  assert.equal(r.skipped.bad.stage, 'quick');
+  assert.ok(Object.values(r.quick).every(run => !run.metrics && !run.parameters && !run.dataBlocks && !run.evidence));
+  assert.ok(r.runs.filter(run => run.group === 'bad').every(run => run.state === 'skipped' && run.attempts.length === 0));
+  assert.deepEqual(r.plan.quick, declaration);
+  const result = await report(f, o, 'keep');
+  assert.deepEqual(result.comparison.groups.map(g => [g.group, g.mean]), [['control', 1], ['change', 10], ['bad', null]]);
+  const status = await f.tool('status', { cycle: 1 }, 'codex', o.thread);
+  assert.equal(status.round.quick.bad.state, 'failed');
+  assert.equal(status.round.skipped.bad.stage, 'quick');
+  assert.deepEqual(status.round.dataNodes.collect, []);
+});
+
+test('quick checks that all fail end the cycle without formal attempts, repair, evaluation or budget', async t => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { ...plan(), quick: { vars: { fail: 'always' }, timeoutSec: 30 } });
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  const d = (await until(f.read, s => s.experiments[o.id].rounds[0]?.state === 'aborted')).experiments[o.id];
+  const r = d.rounds[0];
+  assert.equal(r.aborted.allSkipped, true);
+  assert.equal(d.objective.budget.used, 0);
+  assert.equal(d.versionRequest, undefined);
+  assert.equal(r.evalAskedAt, undefined);
+  assert.ok(r.runs.every(run => run.state === 'skipped' && run.attempts.length === 0));
+  assert.ok(Object.values(r.quick).every(run => run.state === 'failed'));
+  assert.equal((await readFile(join(f.project, 'starts'), 'utf8')).trim().split('\n').length, 2);
+});
+
+test('quick check abort cancels its remote job and leaves all formal runs unstarted', async t => {
+  const f = await fixture(t), o = await f.create();
+  Object.assign(f.commands, asyncExecutor, { get: 'printf \'{"state":"running"}\\n\'' });
+  await f.initialize(o, { ...plan(), quick: { vars: {}, timeoutSec: 30 } });
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args });
+  assert.equal((await post('runCycle')).status, 200);
+  const active = (await until(f.read, s => s.experiments[o.id].rounds[0]?.quick.control.jobId)).experiments[o.id].rounds[0];
+  assert.ok(active.runs.every(run => run.state === 'waitingQuick'));
+  assert.equal((await post('abortCycle', { reason: 'manual' })).ok, true);
+  const r = (await until(f.read, s => s.experiments[o.id].rounds[0]?.state === 'aborted')).experiments[o.id].rounds[0];
+  assert.equal(r.quick.control.cancelResult.status, 'cancelled');
+  assert.equal(r.quick.control.jobId, undefined);
+  assert.equal((await readFile(join(r.quick.control.directory, 'cancelled'), 'utf8')).trim(), active.quick.control.jobId);
+  assert.equal(r.quick.change.state, 'cancelled');
+  assert.ok(r.runs.every(run => run.state === 'cancelled' && run.start === null && !run.evidence));
+  assert.equal(r.evalAskedAt, undefined);
+});
+
+test('quick check restart preserves a job acknowledged during stop and resumes without resubmitting', async t => {
+  const f = await fixture(t), o = await f.create();
+  Object.assign(f.commands, asyncExecutor, { submit: 'touch {run}/submitting; sleep 0.4; ' + asyncExecutor.submit });
+  delete f.commands.cancel;
+  await f.initialize(o, {
+    groups: [{ id: 'control', label: 'Control', control: true, vars: {} }], seeds: [1], quick: { vars: {}, timeoutSec: 30 },
+  });
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  const directory = join(f.project, 'runs', o.id, '1', 'quick', 'control');
+  await until(() => access(join(directory, 'submitting')).then(() => true, () => false), Boolean, 'quick submit awaiting acknowledgement');
+  assert.equal((await f.read()).experiments[o.id].rounds[0].quick.control.jobId, undefined);
+  await f.activation().stop();
+  const stopped = (await f.read()).experiments[o.id].rounds[0];
+  assert.equal(stopped.quick.control.jobId, 'job with spaces;literal');
+  assert.equal(stopped.runs[0].state, 'waitingQuick');
+  f.start();
+  const r = (await until(f.read, s => s.experiments[o.id].rounds[0]?.state === 'evaluating')).experiments[o.id].rounds[0];
+  assert.equal(r.quick.control.state, 'done');
+  assert.equal(r.quick.control.jobId, undefined);
+  assert.equal((await readFile(join(directory, 'submits'), 'utf8')).trim(), '1');
+  assert.equal(r.runs[0].state, 'done');
+  assert.equal((await readFile(join(r.runs[0].directory, 'submits'), 'utf8')).trim(), '1');
+});
+
+test('quick check timeout cancels or retains the exact remote job before another submission', async t => {
+  for (const unconfirmed of [false, true]) await t.test(unconfirmed ? 'retain, pause and confirm' : 'cancel and continue', async t => {
+    const f = await fixture(t), o = await f.create();
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    t.mock.method(Date, 'now', () => realNow() + offset);
+    // Only the control quick check stays active. Formal and other quick jobs use the normal collector.
+    Object.assign(f.commands, asyncExecutor, {
+      get: `case {run} in */quick/control) printf '{"state":"running"}\\n' ;; *) ${asyncExecutor.get} ;; esac`,
+      ...(unconfirmed ? { cancel: 'exit 1' } : {}),
+    });
+    await f.initialize(o, { ...plan(), quick: { vars: {}, timeoutSec: 30 } });
+    const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args });
+    assert.equal((await post('runCycle')).status, 200);
+    const started = (await until(f.read, s => s.experiments[o.id].rounds[0]?.quick.control.jobId)).experiments[o.id].rounds[0];
+    offset = 31_000;
+    let d = (await until(f.read, s => s.experiments[o.id].rounds[0]?.state === (unconfirmed ? 'interrupted' : 'evaluating'))).experiments[o.id];
+    const control = d.rounds[0].quick.control;
+    assert.equal(d.rounds[0].skipped.control.stage, 'quick');
+    assert.match(d.rounds[0].skipped.control.reason, /30 seconds/);
+    assert.equal(control.cancelResult.status, unconfirmed ? 'failed' : 'cancelled');
+    if (unconfirmed) {
+      assert.equal(d.objective.state, 'paused');
+      assert.equal(control.jobId, started.quick.control.jobId);
+      await assert.rejects(access(join(f.project, 'runs', o.id, '1', 'quick', 'change', 'submits')), { code: 'ENOENT' });
+      assert.ok(d.rounds[0].runs.every(run => run.start === null));
+      assert.equal((await post('confirmCleanup', { n: 1, runId: control.id, jobId: control.jobId, note: 'Scheduler confirmed the job stopped' })).ok, true);
+      assert.equal((await post('life', { action: 'resume' })).ok, true);
+      assert.equal((await post('runCycle')).ok, true);
+      d = (await until(f.read, s => s.experiments[o.id].rounds[0]?.state === 'evaluating')).experiments[o.id];
+    }
+    assert.equal(d.rounds[0].quick.control.jobId, undefined);
+    assert.equal(d.rounds[0].quick.change.state, 'done');
+    assert.ok(d.rounds[0].runs.some(run => run.group === 'change' && run.state === 'done'));
+    assert.ok(d.rounds[0].runs.filter(run => run.group === 'control').every(run => run.state === 'skipped'));
+    assert.equal((await report(f, o, 'keep')).comparison.absoluteOnly, true);
+  });
+});

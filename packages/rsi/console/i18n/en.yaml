@@ -587,6 +587,15 @@ library:
   sources: Evidence
   refs: References read for this evaluation
 exp:
+  quick:
+    title: "Quick checks"
+    queued: "Queued"
+    running: "Checking"
+    done: "Passed"
+    failed: "Check failed"
+    cancelled: "Cancelled"
+    waiting: "Waiting for quick check"
+    skipped: "{0} skipped (quick check failed: {1})"
   groupSkip:
     action: "Skip group"
     reason: "Reason"

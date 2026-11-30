@@ -1,3 +1,4 @@
+import { quickSummary } from './quick.js';
 import { controlSkipped, groupSkip } from './groups.js';
 import { championVsBaseline } from './baseline.js';
 import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisRefreshState, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
@@ -89,6 +90,7 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       ...(p.k === 'rules' ? { metrics: { version: 'E1', items: [{ id: 'score', name: '得分', how: 'metrics.json 的 score', dir: 'up', unit: '分', locked: true, guard: false }], slices: '可选分档量尺数组：[{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]；collect 对应输出 slices: { "<id>": [{ at, values: { "<stat>": number }, pass? }] }' } } : {}),
       ...(p.k === 'design' ? { specification: d.policy.tiers ? { tiers: d.policy.tiers, scenarios: d.policy.scenarios || [] } : null, hypothesisIds: (d.hypotheses || []).filter((h: Data) => !h.archived).map((h: Data) => ({ id: h.id, title: h.title })),
         baselineInstruction: '长期基线组可标 role: baseline；它独立于本轮 control。为总览对齐，填 upcoming.comparison: {dataset, spec}；同轮不同规格可在组内覆盖 comparison。' } : {}),
+      ...(p.k === 'design' ? { quickInstruction: '可选 upcoming.quick = {vars,timeoutSec}。每组用首个种子快测一次，timeoutSec 为 30–900 秒。快测结果不参与证据，失败组不会进入正式运行。' } : {}),
       ...(p.k === 'design' || p.k === 'baseline' ? { upcoming: { groups: [{ id: 'control', label: '对照', vars: {}, control: true }, { id: 'change', label: '一个改动', vars: { '<配置里的键>': '<新取值>' } }], seeds: [11, 23] } } : {}) };
   });
   const evaluate = d.members.find((m) => m.role === 'evaluate')?.catId === ctx.catId && d.rounds.find((r: Data) => r.state === 'evaluating');
@@ -438,6 +440,8 @@ function summarizeRound(round: Data) {
     start: round.start ?? null,
     end: round.end ?? null,
     plan: round.plan,
+    ...(round.quick ? { quick: quickSummary(round) } : {}),
+    ...(round.skipped ? { skipped: round.skipped } : {}),
     runs: (round.runs || []).map((r: Data) => ({
       id: r.id,
       group: r.group,

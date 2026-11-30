@@ -19,10 +19,19 @@ export function controlSkipped(round: Data): boolean {
 
 export function canSkipGroup(round: Data, id: string): boolean {
   if (!['running', 'interrupted'].includes(round.state) || groupSkip(round, id)) return false;
+  const quick = Object.hasOwn(round.quick || {}, id) ? round.quick[id] : undefined;
+  if (quick?.state === 'running' || quick?.jobId) return false;
   const runs = round.runs.filter((run: Data) => run.group === id);
   return runs.length > 0 && runs.every((run: Data) => run.start == null && !run.attempts?.length && !run.jobId
-    && (run.state === 'queued' && !run.retryable
+    && (['queued', 'waitingQuick'].includes(run.state) && !run.retryable
       || round.state === 'interrupted' && run.state === 'failed' && run.retryable && run.error?.step === 'restart'));
+}
+
+export function markGroupSkipped(round: Data, id: string, skip: Data) {
+  round.skipped = { ...round.skipped, [id]: skip };
+  for (const run of round.runs.filter((run: Data) => run.group === id)) {
+    Object.assign(run, { state: 'skipped', end: skip.at, retryable: false, evidence: false, error: null });
+  }
 }
 
 export function skippedRerunGroups(round: Data): Data[] {

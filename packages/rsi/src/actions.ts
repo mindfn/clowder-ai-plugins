@@ -1,3 +1,4 @@
+import { executionRuns } from './quick.js';
 import { activeGroups } from './groups.js';
 import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
@@ -921,7 +922,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (!d || !d.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
       if (!Number.isInteger(body.n) || typeof body.runId !== 'string' || typeof body.jobId !== 'string'
         || typeof body.note !== 'string' || !body.note.trim() || body.note.trim().length > 240) return { error: 'Provide cycle n, runId, exact jobId and an external cleanup receipt note (1–240 characters)', status: 400 };
-      const round = d.rounds.find((r: Data) => r.n === body.n), run = round?.runs.find((r: Data) => r.id === body.runId);
+      const round = d.rounds.find((r: Data) => r.n === body.n), run = round && executionRuns(round).find(run => run.id === body.runId);
       if (d.objective.state !== 'paused' || d.rounds.some((r: Data) => ['running', 'aborting'].includes(r.state))
         || !run || !['failed', 'cancelled'].includes(run.state) || !run.jobId || run.jobId !== body.jobId) return { error: 'Pause execution and confirm an exact unresolved job on a stopped run', status: 409 };
       run.cancelResult = { status: 'externallyConfirmed', jobId: run.jobId, by: actor, at: now, note: body.note.trim() };
@@ -941,9 +942,9 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (!round) return { error: 'No running cycle to abort', status: 409 };
       round.aborted = { reason: body.reason, ...(note ? { note } : {}), by: actor, at: now };
       round.state = 'aborting';
-      for (const run of round.runs) {
+      for (const run of executionRuns(round)) {
         if (run.state === 'running' || run.jobId) run.cancelResult = { status: 'pending' };
-        if (['running', 'queued'].includes(run.state)) Object.assign(run, { state: 'cancelled', retryable: false, end: now });
+        if (['running', 'queued', 'waitingQuick'].includes(run.state)) Object.assign(run, { state: 'cancelled', retryable: false, end: now });
       }
       // Persist intent before touching processes. Restart only completes cleanup, never resumes these runs.
       d.objective.state = 'paused';

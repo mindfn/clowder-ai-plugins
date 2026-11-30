@@ -1,3 +1,4 @@
+import { quickRuns } from './quick.js';
 import { canSkipGroup, controlSkipped, groupSkip } from './groups.js';
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
@@ -1440,7 +1441,7 @@ function exp(): any {
   };
   const selectedVersionData = currentStep === 'node' && ver ? dataBlockViews(d.versions.find((v: Data) => v.id === ver.id)?.dataBlocks, roundEvalPick) : null;
   const cycleView = r ? (() => {
-    const { runs: _dropRawRuns, report: _dropRawReport, metrics: _dropRawMetrics, ...rRest } = r;
+    const { runs: _dropRawRuns, quick: _dropRawQuick, report: _dropRawReport, metrics: _dropRawMetrics, ...rRest } = r;
     const stage = stageOfCycle(r, currentStep);
     const dataNodes: Data = cycleDataNodes(d.versions, r);
     const stageData = (dataNodes[currentStep] || []).map((entry: Data) => ({
@@ -1459,6 +1460,10 @@ function exp(): any {
       discussState: discussStateOf(r),
       evalMetrics: evalMetricsOf(r),
       groups: cycleGroups,
+      quickRows: quickRuns(r).map(run => ({
+        label: r.plan.groups.find((g: Data) => g.id === run.group)?.label || run.group,
+        state: run.state, error: run.error?.raw ? clipLine(run.error.raw, 180) : '',
+      })),
       absoluteOnly: controlSkipped(r),
       canRerunSkipped: !!o.projectPath && canStageSkippedRerun(d, r),
       main: mainOf(r),

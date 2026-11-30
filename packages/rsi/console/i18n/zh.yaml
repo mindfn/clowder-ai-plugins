@@ -587,6 +587,15 @@ library:
   sources: 依据
   refs: 这次评估读的资料
 exp:
+  quick:
+    title: "快测"
+    queued: "待快测"
+    running: "快测中"
+    done: "快测通过"
+    failed: "快测失败"
+    cancelled: "已取消"
+    waiting: "等快测通过"
+    skipped: "{0} 已跳过（快测失败：{1}）"
   groupSkip:
     action: "跳过此组"
     reason: "跳过原因"

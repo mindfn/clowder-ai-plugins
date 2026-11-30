@@ -1,4 +1,5 @@
-import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, skippedRerunGroups } from './groups.js';
+import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
+import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
 import { collectHypotheses, decideHypotheses, hypothesisFields, hypothesisFieldsIssue, hypothesisViews } from './hypotheses.js';
@@ -31,6 +32,7 @@ export function validPlan(plan: unknown): plan is Data {
   return record(plan) && Array.isArray(plan.groups) && plan.groups.length > 0 && Array.isArray(plan.seeds) && plan.seeds.length > 0
     && plan.seeds.every((s: unknown) => Number.isSafeInteger(s) && Number(s) >= 0) && new Set(plan.seeds).size === plan.seeds.length
     && (plan.order === undefined || validOrder(plan.order))
+    && validQuick(plan.quick)
     && !parseDataBlocks(plan.dataBlocks).error
     && validComparisonScope(plan.comparison)
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
@@ -157,10 +159,9 @@ export function skipGroup(state: RsiState, d: Experiment, body: Data, actor: str
   if (!canSkipGroup(round, group.id)) return { error: 'Only a group with no formal attempts started can be skipped', status: 409 };
 
   const skipped = { stage: 'manual', reason, by: actor, at: now };
-  round.skipped = { ...round.skipped, [group.id]: skipped };
-  for (const run of round.runs.filter((r: Data) => r.group === group.id)) {
-    Object.assign(run, { state: 'skipped', end: now, retryable: false, evidence: false, error: null });
-  }
+  markGroupSkipped(round, group.id, skipped);
+  const quick = quickRuns(round).find(run => run.group === group.id);
+  if (quick && pendingRun(quick)) Object.assign(quick, { state: 'skipped', end: now, retryable: false, error: null });
   finishCycle(state, d, round, now);
   return { ok: true, cycle: round.n, group: group.id, skipped, state: round.state };
 }
@@ -184,9 +185,9 @@ export function rerunSkipped(state: RsiState, d: Experiment, round: Data, actor:
     return { error: 'Finish the active cycle, decision and preparation before staging a rerun', status: 409 };
   }
   if (!groups.some(group => group.control || group.id === 'control')) groups.unshift(controlGroup(d));
-  const { tier, order, comparison, scenario, hypothesisIds, seeds } = round.plan;
+  const { tier, order, comparison, scenario, hypothesisIds, seeds, quick } = round.plan;
   const linked = (hypothesisIds || []).filter((id: string) => d.hypotheses?.some((h: Data) => h.id === id && !h.archived));
-  const plan = { baseline: false, tier, order, comparison, scenario, ...(linked.length ? { hypothesisIds: linked } : {}),
+  const plan = { baseline: false, tier, order, comparison, scenario, ...(quick ? { quick: structuredClone(quick) } : {}), ...(linked.length ? { hypothesisIds: linked } : {}),
     groups: structuredClone(groups), seeds: freshSeeds(d, seeds.length), explicitSeeds: true, rerunOf: round.n };
   if (!validPlan(plan)) return { error: 'Unable to generate a valid rerun plan with fresh seeds', status: 409 };
   d.upcoming = plan;
@@ -211,7 +212,7 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
   const interrupted = d.rounds.find((r: Data) => r.state === 'interrupted');
   let round = interrupted;
   if (round) {
-    for (const run of activeRuns(round)) if (run.retryable) Object.assign(run, { state: 'queued', retryable: false, error: null });
+    for (const run of [...quickRuns(round), ...activeRuns(round)]) if (run.retryable) Object.assign(run, { state: 'queued', retryable: false, error: null });
     round.state = 'running'; round.end = null;
   } else {
     const planned = d.rounds.find((r: Data) => r.state === 'planned');
@@ -221,9 +222,15 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
     if (!d.policy.confirmSeeds && plan.tierRule?.adoption !== false && plan.seeds.length > 0) d.policy.confirmSeeds = plan.seeds.length;
     const n = planned?.n || Math.max(0, ...d.rounds.map((r: Data) => r.n)) + 1;
     round = planned || { n };
+    if (plan.quick) {
+      round.quick = Object.fromEntries(plan.groups.map((g: Data) => [g.id, {
+        id: `${d.objective.id}-${n}-quick:${g.id}`, group: g.id, seed: plan.seeds[0], stage: 'quick',
+        state: 'queued', start: null, end: null, error: null,
+      }]));
+    }
     Object.assign(round, { tier: plan.tier || 'confirm', ...(plan.scenario ? { scenario: plan.scenario } : {}), ...(plan.hypothesisIds ? { hypothesisIds: [...plan.hypothesisIds] } : {}), version: testedVersion(plan), start: now, end: null, state: 'running', plan, metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
       runs: orderedPairs(plan.groups, plan.seeds, plan.order).map(({ group: g, seed }) => ({ id: `${d.objective.id}-${n}-${g.id}-s${seed}`, group: g.id, seed,
-        state: 'queued', start: null, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null })) });
+        state: plan.quick ? 'waitingQuick' : 'queued', start: null, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null })) });
     if (plan.explicitSeeds && d.upcoming) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
     if (!planned) {
       d.rounds.push(round);
@@ -256,7 +263,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
     syncObjective(state, d);
     return;
   }
-  if (runs.some((r: Data) => r.retryable || r.state === 'queued' || r.state === 'running')) return;
+  if (quickRuns(round).some(pendingRun) || runs.some(pendingRun)) return;
   round.end = now;
   const blocked = runs.find((r: Data) => r.error?.kind === 'evidence');
   if (blocked) {
@@ -276,14 +283,14 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
 }
 
 export function settleAbort(state: RsiState, d: Experiment, round: Data, now: number) {
-  if (round.state !== 'aborting' || round.runs.some((r: Data) => r.cancelResult?.status === 'pending')) return;
+  if (round.state !== 'aborting' || executionRuns(round).some(run => run.cancelResult?.status === 'pending')) return;
   round.end = now;
   const evidence = activeRuns(round).filter((r: Data) => r.evidence === true);
   const evaluate = round.aborted.reason !== 'env' && evidence.length > 0;
   round.state = evaluate ? 'evaluating' : 'aborted';
   d.objective.budget.used++;
   const reasons: Data = { budget: '预算用完', env: '环境问题', eliminated: '实测淘汰', manual: '人工停止' };
-  const cleanup = round.runs.filter((r: Data) => r.cancelResult).map((r: Data) => `${r.id}: ${r.cancelResult.status}${r.jobId ? `（作业 ${r.jobId} 尚未确认清理）` : ''}`).join('；');
+  const cleanup = executionRuns(round).filter((r: Data) => r.cancelResult).map((r: Data) => `${r.id}: ${r.cancelResult.status}${r.jobId ? `（作业 ${r.jobId} 尚未确认清理）` : ''}`).join('；');
   message(state, d, now, `第 ${round.n} 周期已中止：${reasons[round.aborted.reason]}`,
     `${round.aborted.note || ''}\n保留 ${evidence.length} 次已完成运行；其余队列不会重试。${cleanup ? `\n清理：${cleanup}` : ''}\n评估项已暂停，恢复需明确操作。${evaluate ? '已交评估成员审阅部分证据，不自动晋升。' : '未派发科学评估。'}`, 'conclusion');
   if (evaluate) askEvaluation(state, d, round, false, now);

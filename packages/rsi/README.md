@@ -129,6 +129,22 @@ cycle. When only the control was skipped, it is remeasured alongside its
 treatments. If the original control version or variables have changed,
 submit a new comparison in Step 5.
 
+### Quick checks before formal runs
+
+Step 5 may declare `upcoming.quick = { vars, timeoutSec }`. A cycle checks
+each group once with the first planned seed before starting any formal runs.
+The quick-only variables override that group's normal configuration during
+the check. Operator-bound `cycleVars` take precedence in both stages. The quick run omits `pairedPlan` and `reservedSeeds`, and the
+30–900 second timeout covers preflight, submit, polling and collect.
+
+A check passes when the executor finishes and collect returns all configured
+scalar metrics as finite values without a declared failure. Checks record
+status in `round.quick` and retain command artifacts under the cycle's
+`quick/<group>` directory. Their metrics, attachments and guardrail outcomes
+are excluded from comparison and adoption. Failed checks skip their groups
+without running the formal repair workflow. If a known remote job cannot be
+confirmed stopped, its cleanup record stays available for recovery.
+
 ### Hypothesis intake and cycle data
 
 During Step 1 or 5 an assigned member may include `hypotheses` in
