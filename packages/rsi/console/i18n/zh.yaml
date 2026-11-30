@@ -1377,6 +1377,7 @@ baseline:
     explicit: 显式基线
     v1: 默认基线（v1）
   championRef: "稳定版：{0}"
+  championPromotedRef: "采用自 {0}"
   baselineRef: "基线：{0}"
   missing: 缺同口径基线
   vsBaseline: "基线 {0}"

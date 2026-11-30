@@ -1962,9 +1962,16 @@ views:
                               - type: button
                                 when: "@championPick"
                                 label:
-                                  t: rsi.baseline.championRef
-                                  args:
-                                    - "@championLabel"
+                                  of: "@championPromoted"
+                                  map:
+                                    "true":
+                                      t: rsi.baseline.championPromotedRef
+                                      args:
+                                        - "@championLabel"
+                                    _:
+                                      t: rsi.baseline.championRef
+                                      args:
+                                        - "@championLabel"
                                 act: plugSet
                                 args:
                                   k: selO
@@ -2458,7 +2465,9 @@ views:
                     node: true
                 left:
                   - type: button
-                    when: "!$.exp.ver.isBaseline"
+                    when:
+                      - "!$.exp.ver.isBaseline"
+                      - "!$.exp.ver.current"
                     label: t:rsi.baseline.markBaseline
                     act: plugin
                     args:

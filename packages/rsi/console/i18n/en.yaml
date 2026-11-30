@@ -1377,6 +1377,7 @@ baseline:
     explicit: Explicit baseline
     v1: Default baseline (v1)
   championRef: "Champion: {0}"
+  championPromotedRef: "Adopted from {0}"
   baselineRef: "Baseline: {0}"
   missing: Baseline anchor needed
   vsBaseline: "Baseline {0}"

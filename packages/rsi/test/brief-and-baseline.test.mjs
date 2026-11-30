@@ -7,6 +7,7 @@ import { createFixtures } from '../dist/fixtures.js';
 import { collectHypotheses, editHypothesis, hypothesisViews } from '../dist/hypotheses.js';
 import { progress } from '../dist/progress.js';
 import { operateAction, statusAction, toolAction } from '../dist/tools.js';
+import { viewModel } from '../dist/views.js';
 
 const now = 1800000000000;
 const ctx = { catId: 'evaluator', threadId: 'thread', invocationId: 'turn' };
@@ -142,4 +143,98 @@ test('hypothesis references resolve live conclusions and automatic intake leaves
   assert.equal(hypothesisViews(d)[1].referenceViews[0].conclusion.headline, 'Failed SLO');
   assert.match(buildCloseoutReport(d, now).markdown, /P99 31 ms exceeds 30 ms/);
   assert.equal(h.refs[0].conclusion, undefined);
+});
+
+test('champion version can never be marked as or compared against itself as baseline across cycles', () => {
+  const { state } = createFixtures(now);
+  const d = history();
+  d.objective.id = 'exp-self-guard';
+  d.objective.projectId = 'cartpole';
+  d.objective.currentVersion = 'v2';
+  d.versions = [
+    { id: 'v1', parent: null, vars: {} },
+    { id: 'v2', parent: 'v1', current: true, vars: {} },
+    { id: 'v3', parent: null, role: 'baseline', vars: {} },
+  ];
+  const scope = { dataset: 'locomo', spec: '1c4i' };
+  const vaGroup = { id: 'va', label: 'VA', version: 'v3', role: 'baseline', vars: {}, result: 600 };
+  const c1Champ = { id: 'control', label: 'v2', version: 'v2', control: true, vars: {}, result: 620 };
+  const c2Champ = { id: 'control', label: 'v2', version: 'v2', control: true, vars: {}, result: 641 };
+  d.rounds = [
+    cycle(1, 'E2', [c1Champ, vaGroup], { comparison: scope }),
+    cycle(2, 'E2', [c2Champ], { comparison: scope }),
+  ];
+  state.experiments[d.objective.id] = d;
+  state.objectives.cartpole.push({ id: d.objective.id, name: 'Self baseline guard', mode: 'exp', state: 'running', parent: null });
+
+  const normal = championVsBaseline(d);
+  assert.equal(normal.rows.length, 1);
+  assert.equal(normal.rows[0].champion.cycle, 2);
+  assert.equal(normal.rows[0].baseline.cycle, 1);
+  assert.equal(normal.rows[0].baseline.version, 'v3');
+  assert.equal(normal.rows[0].metrics[0].delta, 41);
+
+  // Action rejects marking the current default version as baseline.
+  assert.equal(act(state, { op: 'baselineRole', objective: d.objective.id, version: 'v2', role: 'baseline' }, {}, now).status, 409);
+
+  // Even if legacy/manual state tags v2 as baseline (or marks its group), champion never compares against itself.
+  d.versions[1].role = 'baseline';
+  d.rounds[1].plan.groups[0].role = 'baseline';
+  const guarded = championVsBaseline(d);
+  assert.equal(guarded.rows.length, 1);
+  assert.equal(guarded.rows[0].champion.cycle, 2);
+  assert.equal(guarded.rows[0].champion.version, 'v2');
+  assert.equal(guarded.rows[0].baseline.cycle, 1);
+  assert.equal(guarded.rows[0].baseline.version, 'v3');
+  assert.equal(guarded.rows[0].metrics[0].delta, 41);
+
+  // Clearing a legacy baseline role on currentVersion remains allowed.
+  assert.equal(act(state, { op: 'baselineRole', objective: d.objective.id, version: 'v2', role: null }, {}, now).ok, true);
+  assert.equal(d.versions[1].role, undefined);
+});
+
+test('derived champion falls back to its promotedFrom measured arm until it has its own same-scale cycle', () => {
+  const { state, templates } = createFixtures(now);
+  const d = structuredClone(templates['cp-converge']);
+  const h = history();
+  d.objective = { ...d.objective, id: 'exp-promoted-from', name: 'Derived champion', projectId: 'cartpole', state: 'running', currentVersion: 'v24' };
+  d.metrics = h.metrics;
+  d.metricHistory = h.metricHistory;
+  d.versions = [
+    { id: 'v1', parent: null, vars: {}, at: now - 3000 },
+    { id: 'v22', parent: 'v1', vars: {}, at: now - 2000 },
+    { id: 'v24', parent: 'v22', current: true, vars: { workers: 2 }, at: now - 1000,
+      promotedFrom: { version: 'v22', cycle: 27, group: 'gateway-weighted-8c2i', evidence: 'parameters' } },
+  ];
+  const scope = { dataset: 'short', spec: '8c' };
+  const baseArm = { id: 'control', label: '8c1i', version: 'v1', control: true, vars: {}, result: 81 };
+  const adoptedArm = { id: 'gateway-weighted-8c2i', label: '8c2i', version: 'v22', vars: { workers: 2 }, result: 100 };
+  d.rounds = [cycle(27, 'E2', [baseArm, adoptedArm], { comparison: scope })];
+  d.rounds[0].report = { ...d.rounds[0].report, matrix: [], compare: { comparable: true, groups: [] }, directions: [], predictions: [], attribution: { assessedLayers: [] } };
+  state.experiments[d.objective.id] = d;
+  state.objectives.cartpole.push({ id: d.objective.id, name: 'Derived champion', mode: 'exp', state: 'running', parent: null });
+
+  const cvb = championVsBaseline(d);
+  assert.equal(cvb.notice, null);
+  assert.equal(cvb.rows.length, 1);
+  assert.deepEqual(cvb.rows[0].champion.promotedFrom, { version: 'v22', cycle: 27, group: 'gateway-weighted-8c2i' });
+  assert.equal(cvb.rows[0].champion.version, 'v22');
+  assert.equal(cvb.rows[0].champion.cycle, 27);
+  assert.equal(cvb.rows[0].baseline.version, 'v1');
+  assert.equal(cvb.rows[0].metrics[0].delta, 19);
+
+  const vm = viewModel(state, 'exp', { project: 'cartpole', pick: `obj:${d.objective.id}`, expSec: 'execute' });
+  assert.equal(vm.championSummary.rows.length, 1);
+  assert.equal(vm.championSummary.rows[0].championPromoted, true);
+  assert.match(vm.championSummary.rows[0].championLabel, /v22 · C27/);
+  assert.match(buildCloseoutReport(d, now).markdown, /采用自 v22·C27·gateway-weighted-8c2i/);
+
+  // Once v24 runs its own complete same-scale cycle, its own measurement supersedes promotedFrom.
+  const ownArm = { id: 'control', label: 'v24-own', version: 'v24', control: true, vars: { workers: 2 }, result: 105 };
+  d.rounds.push(cycle(28, 'E2', [ownArm], { comparison: scope }));
+  const afterOwn = championVsBaseline(d);
+  assert.equal(afterOwn.rows[0].champion.promotedFrom, undefined);
+  assert.equal(afterOwn.rows[0].champion.version, 'v24');
+  assert.equal(afterOwn.rows[0].champion.cycle, 28);
+  assert.equal(afterOwn.rows[0].metrics[0].delta, 24);
 });

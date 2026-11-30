@@ -436,7 +436,7 @@ export function buildCloseoutReport(d: Experiment, now: number, by?: string): Da
     value ? `${short(value.mean)}${value.spread === null ? '' : ` ± ${short(value.spread)}`}${unit ? ` ${unit}` : ''}` : '—';
   for (const row of comparison.rows) {
     const scope = [row.scope.scenario, row.scope.dataset, row.scope.spec].filter(Boolean).join(' / ');
-    const anchor = (point: typeof row.baseline) => point ? `${point.version}·C${point.cycle}·${point.group}` : '待补测';
+    const anchor = (point: typeof row.baseline) => point ? `${point.promotedFrom ? '采用自 ' : ''}${point.version}·C${point.cycle}·${point.group}` : '待补测';
     lines.push('', `**${[scope, comparison.metricVersion].filter(Boolean).join(' · ')}**`,
       `| 指标 | 基线（${mdCell(anchor(row.baseline))}） | 当前稳定版（${mdCell(anchor(row.champion))}） | 差值 |`, '|---|---|---|---|');
     for (const metric of row.metrics.filter(m => !m.guard)) {

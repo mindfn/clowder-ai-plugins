@@ -6,7 +6,7 @@ import type { Data, Experiment } from './types.js';
 export type ComparisonScope = { dataset?: string; spec?: string };
 type Scope = ComparisonScope & { scenario?: string };
 type Reading = { mean: number; spread: number | null; guardPassed: boolean | null };
-type Observation = { cycle: number; group: string; label: string; version: string; readings: Record<string, Reading> };
+type Observation = { cycle: number; group: string; label: string; version: string; readings: Record<string, Reading>; promotedFrom?: { version: string; cycle: number; group: string } };
 type ComparisonRow = {
   scope: Scope;
   champion: Observation;
@@ -74,27 +74,47 @@ export function championVsBaseline(d: Experiment): ChampionVsBaseline {
   const currentScale = scaleIdentity(d.metrics || {});
   const rounds: Data[] = d.rounds || [];
   const versions = new Map<string, Data>(d.versions.map((v: Data) => [v.id, v]));
-  const tagged = d.versions.some((v: Data) => v.role === 'baseline') || rounds.some(r => r.plan?.groups?.some((g: Data) => g.role === 'baseline'));
+  const champVer = versions.get(championVersion);
+  const pf = champVer?.promotedFrom;
+  const groupVersionOf = (round: Data, group: Data) => group.version || (group.control || round.plan?.baseline ? round.version : undefined);
+  const tagged = d.versions.some((v: Data) => v.id !== championVersion && v.role === 'baseline')
+    || rounds.some(r => r.plan?.groups?.some((g: Data) => g.role === 'baseline' && groupVersionOf(r, g) !== championVersion));
   const result: ChampionVsBaseline = { championVersion, metricVersion, baselineMode: tagged ? 'explicit' : 'v1', rows: [], notice: null };
   const candidates = new Map<string, { scope: Scope; champion: Observation }>();
   const baselines = new Map<string, Observation>();
-  if (metrics.some(m => !m.guard)) for (const round of rounds) {
-    if (round.state !== 'done' || round.aborted || roundMetricVersion(d, round) !== metricVersion
-        || scaleIdentity(roundMetrics(d, round)) !== currentScale) continue;
-    for (const group of round.plan?.groups || []) {
-      const version = group.version || (group.control || round.plan?.baseline ? round.version : undefined);
-      if (!version) continue;
-      const versionRecord = versions.get(version);
-      const defaultVars = groupUsesVersionDefaults(group, versionRecord);
-      const isBaseline = group.role === 'baseline' || defaultVars && (tagged ? versionRecord?.role === 'baseline' : version === 'v1');
-      const isChampion = version === championVersion && defaultVars;
-      if (!isBaseline && !isChampion) continue;
-      const point = observe(round, group, version, metrics);
-      if (!point) continue;
-      const { scope, key } = scopeOf(round, group);
-      if (isBaseline && (baselines.get(key)?.cycle ?? -1) <= point.cycle) baselines.set(key, point);
-      const prior = candidates.get(key)?.champion;
-      if (isChampion && (!prior || prior.cycle < point.cycle || prior.cycle === point.cycle && group.control)) candidates.set(key, { scope, champion: point });
+  const validRound = (round: Data) => round.state === 'done' && !round.aborted && roundMetricVersion(d, round) === metricVersion
+    && scaleIdentity(roundMetrics(d, round)) === currentScale;
+  if (metrics.some(m => !m.guard)) {
+    for (const round of rounds) {
+      if (!validRound(round)) continue;
+      for (const group of round.plan?.groups || []) {
+        const version = groupVersionOf(round, group);
+        if (!version) continue;
+        const versionRecord = versions.get(version);
+        const defaultVars = groupUsesVersionDefaults(group, versionRecord);
+        const isPromotedSource = !!pf && round.n === pf.cycle && group.id === pf.group && version === pf.version;
+        const isBaseline = version !== championVersion && !isPromotedSource
+          && (group.role === 'baseline' || defaultVars && (tagged ? versionRecord?.role === 'baseline' : version === 'v1'));
+        const isChampion = version === championVersion && defaultVars;
+        if (!isBaseline && !isChampion) continue;
+        const point = observe(round, group, version, metrics);
+        if (!point) continue;
+        const { scope, key } = scopeOf(round, group);
+        if (isBaseline && (baselines.get(key)?.cycle ?? -1) <= point.cycle) baselines.set(key, point);
+        const prior = candidates.get(key)?.champion;
+        if (isChampion && (!prior || prior.cycle < point.cycle || prior.cycle === point.cycle && group.control)) candidates.set(key, { scope, champion: point });
+      }
+    }
+    if (!candidates.size && pf && typeof pf.cycle === 'number' && typeof pf.group === 'string' && typeof pf.version === 'string') {
+      const round = rounds.find(r => r.n === pf.cycle);
+      const group = round && validRound(round) ? (round.plan?.groups || []).find((g: Data) => g.id === pf.group) : null;
+      if (round && group && group.role !== 'baseline' && groupVersionOf(round, group) === pf.version) {
+        const point = observe(round, group, pf.version, metrics);
+        if (point) {
+          const { scope, key } = scopeOf(round, group);
+          candidates.set(key, { scope, champion: { ...point, promotedFrom: { version: pf.version, cycle: pf.cycle, group: pf.group } } });
+        }
+      }
     }
   }
   result.rows = [...candidates.entries()].map(([key, { scope, champion }]) => {

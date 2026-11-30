@@ -1737,6 +1737,7 @@ function exp(): any {
         foldKey: `rsi-champ-guard-${row.champion.cycle}-${row.champion.group}`,
         scopeLabel: scopeParts.join(' · '),
         hasScope: scopeParts.length > 0,
+        championPromoted: !!row.champion.promotedFrom,
         championLabel: `${row.champion.version} · C${row.champion.cycle} · ${row.champion.label}`,
         championPick: roundEvalPick(row.champion.cycle),
         hasBaseline: !!row.baseline,

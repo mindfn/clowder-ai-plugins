@@ -73,8 +73,10 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (!d) return { error: 'Experiment not found', status: 404 };
       const version = d.versions.find((v: Data) => v.id === body.version);
       if (!version) return { error: 'Version not found', status: 404 };
-      if (body.role === 'baseline') version.role = 'baseline';
-      else if (body.role === null) delete version.role;
+      if (body.role === 'baseline') {
+        if (version.id === d.objective.currentVersion) return { error: 'Current default version cannot be marked as baseline', status: 409 };
+        version.role = 'baseline';
+      } else if (body.role === null) delete version.role;
       else return { error: 'role must be baseline or null', status: 400 };
       return { ok: true, version: version.id, role: version.role ?? null };
     }
