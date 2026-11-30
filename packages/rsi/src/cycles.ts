@@ -208,11 +208,11 @@ export function rerunControlChanged(d: Experiment, plan: Data): boolean {
 export function runCycle(state: RsiState, d: Experiment, now: number): Data {
   const readiness = progress(d, now);
   if (!readiness.canRunCycle) return { error: readiness.blockers.find((b) => b.scope === 'all')!.message, blockers: readiness.blockers };
-  let round = d.rounds.find((r: Data) => r.state === 'interrupted');
+  const interrupted = d.rounds.find((r: Data) => r.state === 'interrupted');
+  let round = interrupted;
   if (round) {
-    for (const run of round.runs) if (run.retryable) Object.assign(run, { state: 'queued', retryable: false, error: null });
-    // Resumed with 跑一轮 it no longer keeps to the window; the schedule marks what it resumes again.
-    round.state = 'running'; round.end = null; delete round.scheduled;
+    for (const run of activeRuns(round)) if (run.retryable) Object.assign(run, { state: 'queued', retryable: false, error: null });
+    round.state = 'running'; round.end = null;
   } else {
     const planned = d.rounds.find((r: Data) => r.state === 'planned');
     const plan = readiness.plan!;
@@ -233,8 +233,13 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
   }
   d.objective.round = round.n;
   d.objective.state = 'running';
-  enqueue(state, d, 'run', { cycle: round.n });
-  syncObjective(state, d);
+  finishCycle(state, d, round, now);
+  if (round.state === 'running') {
+    // A manual resume with work to execute moves outside the old run window.
+    if (interrupted) delete round.scheduled;
+    enqueue(state, d, 'run', { cycle: round.n });
+    syncObjective(state, d);
+  }
   return { ok: true, cycle: round.n };
 }
 
@@ -251,7 +256,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
     syncObjective(state, d);
     return;
   }
-  if (round.state !== 'running' || runs.some((r: Data) => r.state === 'queued' || r.state === 'running')) return;
+  if (runs.some((r: Data) => r.retryable || r.state === 'queued' || r.state === 'running')) return;
   round.end = now;
   const blocked = runs.find((r: Data) => r.error?.kind === 'evidence');
   if (blocked) {

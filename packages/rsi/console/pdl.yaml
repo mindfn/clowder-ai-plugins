@@ -2744,6 +2744,11 @@ views:
                       - k: t:rsi.exp.collectProgress
                         v: $.exp.cycle.collectSummary.progressText
                         when: $.exp.cycle.collectSummary.progressText
+                      - k: t:rsi.exp.groupSkip.count
+                        v:
+                          of: $.exp.cycle.collectSummary.skipped
+                          fmt: num
+                        when: $.exp.cycle.collectSummary.skipped
                   - type: list
                     id: rsi-exp-events
                     label: t:rsi.exp.events

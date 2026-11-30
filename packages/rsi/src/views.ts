@@ -1396,7 +1396,8 @@ function exp(): any {
     const doneOk = cycleRuns.filter((u: Data) => u.state === 'done').length;
     const failedN = cycleRuns.filter((u: Data) => u.state === 'failed').length;
     const runningN = cycleRuns.filter((u: Data) => u.state === 'running').length;
-    const totalN = cycleRuns.length;
+    const skipped = cycleRuns.filter((u: Data) => u.state === 'skipped').length;
+    const totalN = cycleRuns.length - skipped;
     const seeds = Array.isArray(r.plan?.seeds) ? r.plan.seeds : [];
     const reserved = Array.isArray(r.plan?.reservedSeeds) ? r.plan.reservedSeeds : [];
     const seedsText = [seeds.join(', '), reserved.length ? `预留 ${reserved.join(', ')}` : ''].filter(Boolean).join(' · ');
@@ -1409,6 +1410,7 @@ function exp(): any {
       seedsText,
       progressText: progParts.join(' · '),
       failed: failedN,
+      skipped,
       concludedHeadline: failedN > 0 && r.report && r.report.verdict !== 'insufficient' && r.report.headline ? clipLine(r.report.headline, 180) : '',
     };
   })() : null;

@@ -19,7 +19,7 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
   const arms = candidates(round);
   const group = groupId === undefined ? (arms.length === 1 ? arms[0] : undefined) : arms.find((g: Data) => g.id === groupId);
   if (!group || group.version !== versionId) return null;
-  const veto = rounds.filter((r: Data) => !controlSkipped(r) && (r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict))).at(-1)?.n ?? -1;
+  const veto = rounds.filter((r: Data) => r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict)).at(-1)?.n ?? -1;
   if (round.n <= veto || round.state !== 'done' || round.aborted || round.report?.verdict !== 'keep' || !round.plan.seeds?.length) return null;
   if (arms.length !== 1 && !round.report.compare?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
   const measured = activeRuns(round);

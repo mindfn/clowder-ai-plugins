@@ -591,6 +591,7 @@ exp:
     action: "Skip group"
     reason: "Reason"
     state: "Skipped"
+    count: "Skipped runs"
     rerun: "Rerun skipped groups"
     absoluteOnly: "Control was skipped. Only absolute measurements are shown."
     detail: "{0} skipped: {1}"

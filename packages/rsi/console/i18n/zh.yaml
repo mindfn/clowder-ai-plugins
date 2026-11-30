@@ -591,6 +591,7 @@ exp:
     action: "跳过此组"
     reason: "跳过原因"
     state: "已跳过"
+    count: "跳过的运行"
     rerun: "补跑跳过组"
     absoluteOnly: "对照组已跳过，仅展示各组绝对读数。"
     detail: "{0} 已跳过：{1}"

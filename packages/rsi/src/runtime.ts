@@ -225,8 +225,11 @@ export function createRuntime(host: RsiHost) {
         started = !!result.ok;
         if (result.error) message(state, d, Date.now(), '周期未启动', result.error, 'failed');
         // A cycle the schedule starts keeps to its window; one started with 跑一轮 does not.
-        if (started) d.rounds.find((r: Data) => r.n === result.cycle).scheduled = true;
-        if (started && halted) { halted.autoResumed = true; halted.events.push({ at: Date.now(), kind: 'retry', text: '周期被插件重启打断，调度自动续跑一次' }); }
+        const round = started ? d.rounds.find((r: Data) => r.n === result.cycle) : undefined;
+        if (round?.state === 'running') {
+          round.scheduled = true;
+          if (halted) { halted.autoResumed = true; halted.events.push({ at: Date.now(), kind: 'retry', text: '周期被插件重启打断，调度自动续跑一次' }); }
+        }
       });
       await flush(key);
       if (started) return;

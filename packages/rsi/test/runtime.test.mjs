@@ -4910,3 +4910,72 @@ test('group skip tier evidence requires a measured control and all remaining run
   round.runs[0].state = 'failed';
   assert.deepEqual(tierEvidence(d, target, 'screen'), []);
 });
+
+test('group skip settles interrupted cycles with no remaining work, including snapshots already skipped', async (t) => {
+  const { f, hold } = await queueBehindSlowRun(t);
+  const pending = await f.create({ repair: '0' });
+  const previouslySkipped = await f.create({ repair: '0' });
+  const post = (o, op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  for (const o of [pending, previouslySkipped]) {
+    await f.initialize(o, { groups: [{ id: 'extra', label: 'Extra', vars: {} }], seeds: [1] });
+  }
+  await hold();
+  for (const o of [pending, previouslySkipped]) assert.equal((await post(o, 'runCycle')).status, 200);
+  // Persist the boundary where the control result was saved before the executor claimed the next arm.
+  await retain(f.storage, ownerKey('owner'), state => {
+    const now = Date.now();
+    for (const o of [pending, previouslySkipped]) {
+      const round = state.experiments[o.id].rounds[0];
+      const [control, extra] = round.runs;
+      Object.assign(control, { state: 'done', start: now - 100, end: now, evidence: true, metrics: { score: 1 } });
+      if (o === previouslySkipped) {
+        round.skipped = { extra: { stage: 'manual', reason: 'No lease', by: 'Owner', at: now } };
+        Object.assign(extra, { state: 'skipped', end: now, retryable: false, evidence: false });
+      }
+    }
+  });
+  await f.activation().stop();
+  f.start();
+  await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${pending.id}` });
+  const read = async (o) => (await f.read()).experiments[o.id];
+  const before = (await read(pending)).rounds[0];
+  assert.equal(before.state, 'interrupted');
+  assert.deepEqual(before.runs.map(run => run.state), ['done', 'failed']);
+  assert.equal(before.runs[1].retryable, true);
+  assert.equal(before.runs[1].error.step, 'restart');
+  assert.equal((await read(previouslySkipped)).rounds[0].state, 'interrupted');
+
+  const skipped = await post(pending, 'skipGroup', { n: 1, group: 'extra', reason: 'No lease' });
+  assert.equal(skipped.status, 200);
+  assert.equal(skipped.state, 'evaluating');
+  assert.equal((await post(previouslySkipped, 'runCycle')).status, 200);
+  for (const o of [pending, previouslySkipped]) {
+    const d = await read(o);
+    assert.equal(d.rounds.length, 1);
+    assert.equal(d.rounds[0].state, 'evaluating');
+    assert.deepEqual(d.rounds[0].runs.map(run => run.state), ['done', 'skipped']);
+    assert.equal(d.objective.budget.used, 1);
+    assert.equal(f.sends.filter(send => send.threadId === o.thread && send.wake && textOf(send).includes('第 1 周期跑完')).length, 1);
+    const view = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'execute', selO: `${o.id}/v1>c1.collect` });
+    assert.equal(view.cycle.collectSummary.progressText, '1/1');
+    assert.equal(view.cycle.collectSummary.skipped, 1);
+  }
+});
+
+test('group skip preserves a later negative veto from absolute measurements of the same version', async () => {
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  const groups = [{ id: 'control', control: true, version: 'v1', vars: {} }, { id: 'change', version: 'v2', vars: {} }];
+  const first = { n: 1, state: 'done', plan: { groups, seeds: [1] }, report: { verdict: 'keep' },
+    runs: groups.map(group => ({ group: group.id, seed: 1, state: 'done', evidence: true })) };
+  const skipped = { stage: 'manual', reason: 'Control unavailable', by: 'Owner', at: 1 };
+  const later = { n: 2, state: 'done', plan: { groups, seeds: [2] }, skipped: { control: skipped },
+    runs: [{ group: 'control', seed: 2, state: 'skipped' }, { group: 'change', seed: 2, state: 'done', evidence: true }] };
+  const d = { versions: [{ id: 'v2', config: {}, vars: {} }], metrics: { version: 'E1', items: [] }, rounds: [first, later] };
+  later.report = { verdict: 'keep' };
+  assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change')?.source.cycle, 1);
+  assert.equal(manualPromotionEvidence(d, 'v2', 2, 'change'), null);
+  for (const report of [{ verdict: 'rollback' }, { verdict: 'sunset' }, { verdict: 'keep', disposition: 'dead_end' }]) {
+    later.report = report;
+    assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change'), null, JSON.stringify(report));
+  }
+});
