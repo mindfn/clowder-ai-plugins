@@ -542,7 +542,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (aborting) continue;
       const collectOnlyRetry = step === 'collect' && remoteEnded && collectRetryable;
       const maxRetries = quick ? 0 : collectOnlyRetry ? 3 : 1;
-      const final = error && kind === 'env' && run.retries >= maxRetries, cancel = run.jobId ? run.execution?.cancel : executor.commands.cancel;
+      const final = error && kind === 'env' && (run.retries ?? 0) >= maxRetries, cancel = run.jobId ? run.execution?.cancel : executor.commands.cancel;
       // Held at its window's end, the run waits in the queue for the next night as if it had not started; a job that is not cancelled is polled again.
       if (held && error && kind === 'env') {
         const cancelled = canCancel(cancel, where?.values) && (await cancelExecution(execution, where!.values, command)).code === 0;

@@ -5126,3 +5126,23 @@ test('quick check timeout cancels or retains the exact remote job before another
     assert.equal((await report(f, o, 'keep')).comparison.absoluteOnly, true);
   });
 });
+
+test('quick check cancels after four retryable polling failures without orphan cleanup on the next group', async t => {
+  const f = await fixture(t), o = await f.create();
+  Object.assign(f.commands, asyncExecutor, {
+    get: `case {run} in */quick/control) printf 'poll\\n' >> {run}/poll-errors; printf '{"retryable":true}\\n'; exit 255 ;; *) ${asyncExecutor.get} ;; esac`,
+  });
+  await f.initialize(o, { ...plan({ delta: 1 }), seeds: [11], quick: { vars: {}, timeoutSec: 30 } });
+  const r = await execute(f, o);
+  const control = r.quick.control;
+  assert.equal(control.state, 'failed');
+  assert.match(control.error.raw, /4 consecutive poll failures/);
+  assert.ok(control.end - control.start < 30_000);
+  assert.deepEqual((await readFile(join(control.directory, 'poll-errors'), 'utf8')).trim().split('\n'), Array(4).fill('poll'));
+  assert.equal(control.cancelResult?.status, 'cancelled');
+  assert.equal(control.jobId, undefined);
+  assert.equal((await readFile(join(control.directory, 'cancelled'), 'utf8')).trim(), 'job with spaces;literal');
+  assert.equal(r.skipped.control.stage, 'quick');
+  assert.equal(r.quick.change.state, 'done');
+  assert.deepEqual(r.runs.map(run => [run.group, run.state]), [['control', 'skipped'], ['change', 'done']]);
+});
