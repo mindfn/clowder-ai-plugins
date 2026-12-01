@@ -101,6 +101,22 @@ export function maxConcurrency(runs: Data[]): number {
   return max;
 }
 
+// Periods in which every listed device has a measurement window open. Ends are applied before starts at one instant.
+export function fullPoolPeriods(windows: { card: string; start: number; end: number }[], cards: string[]): [number, number][] {
+  const events = windows.flatMap(w => [[w.start, 1, w.card], [w.end, -1, w.card]] as [number, number, string][]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const open = new Map<string, number>(), periods: [number, number][] = [];
+  const all = () => cards.every(card => (open.get(card) || 0) > 0);
+  let since: number | undefined;
+  for (const [at, step, card] of events) {
+    const before = all();
+    open.set(card, (open.get(card) || 0) + step);
+    const after = all();
+    if (!before && after) since = at;
+    if (before && !after && since !== undefined) { if (at > since) periods.push([since, at]); since = undefined; }
+  }
+  return periods;
+}
+
 const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
 const sd = (values: number[]) => {
   if (values.length < 2) return 0;
@@ -152,11 +168,12 @@ export function recordAA(d: Experiment, input: Data, by: string, now: number): D
   const byCard = new Map<string, number[]>();
   for (const run of parallelRuns) byCard.set(cardKey(run.slot[0]), [...(byCard.get(cardKey(run.slot[0])) || []), value(run)]);
   if (!sameCards([...byCard.keys()].map(card => JSON.parse(card)), slots.pool)) return { error: 'Every device of the pool needs its own parallel A/A measurement', status: 409 };
+  // Pairwise overlaps can be stitched together without the whole pool ever measuring at once,
+  // so each measurement is held against the periods when every device of the pool was measuring.
   const windows = parallelRuns.map(run => ({ card: cardKey(run.slot[0]), start: run.window.start, end: run.window.end }));
-  const shared = (a: Data, b: Data) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
-  const apart = windows.find(own => slots.pool.some((card: Card) => cardKey(card) !== own.card
-    && windows.filter(other => other.card === cardKey(card)).reduce((sum, other) => sum + shared(own, other), 0) < 0.5 * (own.end - own.start)));
-  if (apart) return { error: 'Each parallel A/A measurement must spend at least half of its window alongside measurements on every other device', status: 409 };
+  const together = fullPoolPeriods(windows, slots.pool.map(cardKey));
+  const apart = windows.find(own => together.reduce((sum, [from, to]) => sum + Math.max(0, Math.min(own.end, to) - Math.max(own.start, from)), 0) < 0.5 * (own.end - own.start));
+  if (apart) return { error: 'Each parallel A/A measurement must spend at least half of its window while every device of the pool is measuring', status: 409 };
   const baseline = soloRuns.map(value), soloMean = mean(baseline), soloSd = sd(baseline);
   const threshold = Math.max(0.03 * Math.abs(soloMean), 2 * soloSd);
   const cards = [...byCard].map(([card, values]) => {

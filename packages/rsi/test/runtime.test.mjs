@@ -5984,3 +5984,27 @@ test('a passed A/A record stops applying when the injected resource key changes,
   assert.equal(next.plan.slotPolicy.formal, 'serial');
   assert.ok(next.runs.every((run) => run.state === 'done' && JSON.stringify(run.slot) === '[4]'));
 });
+
+test('with three or more devices, A/A requires measuring while the whole pool measures, not stitched pairwise overlaps', async () => {
+  const { recordAA, slotPolicy, fullPoolPeriods } = await import('../dist/slots.js');
+  const pool = [4, 5, 6], key = 'card', machine = 'same-host';
+  const parameters = { format: 3, definition: 'same', resources: 'same', effective: 'same', revision: 'same', measurement: 'same' };
+  const round = (n, calibration, windows) => {
+    const groups = windows.map((_, index) => ({ id: `g${index}`, version: 'v1', vars: {} }));
+    return { n, state: 'done', metrics: { version: 'E1', items: [{ id: 'score', dir: 'up' }] }, plan: { groups, seeds: [1], slotPolicy: { calibration, pool, key, machine } },
+      runs: windows.map(([card, start, end], index) => ({ group: groups[index].id, seed: 1, slot: [card], state: 'done', metrics: { score: 100 }, window: { start, end }, parameters })) };
+  };
+  const objective = (parallel) => ({ policy: { slots: { pool, key, machine, formal: 'parallel' } }, versions: [{ id: 'v1', vars: {} }],
+    rounds: [round(1, 'solo', [[4, 1000, 1100], [4, 1200, 1300]]), round(2, 'parallel', parallel)] });
+  // Card 6 at [2020,2040] meets card 5 first and card 4 later, but never both at once.
+  const staggered = objective([[4, 2000, 2020], [4, 2030, 2060], [5, 2000, 2030], [5, 2040, 2060], [6, 2000, 2010], [6, 2020, 2040], [6, 2050, 2060]]);
+  assert.deepEqual(fullPoolPeriods(staggered.rounds[1].runs.map((run) => ({ card: JSON.stringify(run.slot[0]), ...run.window })), pool.map((card) => JSON.stringify(card))), [[2000, 2010], [2050, 2060]]);
+  const refused = recordAA(staggered, { soloCycle: 1, parallelCycle: 2 }, 'manager', Date.now());
+  assert.equal(refused.status, 409);
+  assert.match(refused.error, /every device of the pool is measuring/);
+  assert.equal(slotPolicy(staggered, {}).formal, 'serial');
+  const together = objective([[4, 2000, 2100], [5, 2002, 2101], [6, 2001, 2099], [4, 2100, 2200], [5, 2101, 2203], [6, 2099, 2198]]);
+  const passed = recordAA(together, { soloCycle: 1, parallelCycle: 2 }, 'manager', Date.now());
+  assert.equal(passed.aa?.pass, true, JSON.stringify(passed));
+  assert.equal(slotPolicy(together, {}).formal, 'parallel');
+});
