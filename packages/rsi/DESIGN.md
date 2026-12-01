@@ -374,7 +374,7 @@
 
 ### 8.1 能力落地台账
 
-`0.1.0-alpha.148` 发布候选包含 alpha.147 的实验组技能说明和假设引用页热修。热修 HEAD `268ae8d9` 经金渐层独立复审通过（`0001796126113643-006277-fb87e8e8`），全量 344/344。缺测指标保留引用与导航，只显示有效读数。热装与验活待按 §8.2 执行。
+`0.1.0-alpha.148` 已于 2026-12-01 12:15 UTC 在原插件实例热装上线（实例 `pi_f0450702…`，`lifecycleRevision` 202→204），把 alpha.147 实验组技能说明与假设引用页热修一并发版。发版提交 `a7e6a840`（`feat/rsi-plugin` 由 `cf856e56` 快进，`cf856e56` 期间分支无偏离），热修 HEAD `268ae8d9` 经金渐层独立复审通过（`0001796126113643-006277-fb87e8e8`），全量 344/344。热装前门禁：全网 `runningCycle === null`、无活跃远端作业（失败跑 `jobId: null` 且已 cancelled）、Host 活动项目 `executionCount` 0；A2 `obj-a265b731` C19 处于 `repairing`（等修复版本，无执行）。热装用 `plugin_install(local-directory → packages/rsi@alpha.148)`，重建 dist 后安装：同实例 `pi_f0450702…`、`installedVersion=0.1.0-alpha.148`、`packageDigest=sha512-dtJiiiaW…`、`live=running`；新生效资源 `836c5b83…`（alpha.148）产物内含 `Number.isFinite(metric?.mean)` 热修与 alpha.147 技能，旧资源 `301169f1…`（alpha.146）保留可回滚。热装前建立的 MCP 会话按设计返回 `surface_unavailable`；新回合 MCP 与假设引用页验活待确认后于本条目补记。
 
 `0.1.0-alpha.147` 已合入 `feat/rsi-plugin`，待热装。功能 HEAD `b171a8c1`（技能说明新增「写实验组」一节：测量都走 RSI；版本只写代码改动；组条件写成键 = 值，实际输入与测试集标签一致；对照组恒为当前版本；管理参数不进组变量；按现有采集约定上报曲线；附可运行样例与守护测试）经独立复审通过（`0001796120089372-005940-2f9dc13c`）。当前运行版本为 `0.1.0-alpha.146`。
 
