@@ -6297,11 +6297,13 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.deepEqual(delivery.groups[0].stats.avg, { n: 1, mean: 12, sd: null });
   const page = stage => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.${stage}` });
   const evaluation = (await page('eval')).cycle.delivery;
+  assert.equal(evaluation.revision, 1);
   assert.equal(evaluation.target, 'P99 ≤ 30');
   assert.match(evaluation.table.args[1], /100 \| 12 \| 20 \| 1\/2 \| seed 23 · 32 · P99 missing/);
   assert.equal((await page('collect')).cycle.delivery, null);
   const recheck = (args = {}) => f.http('POST', { op: 'reevaluateDelivery', objective: o.id, n: round.n, limit: 0,
-    stat: 'avg', dir: 'down', threshold: '30', reason: 'Use average latency for delivery', expectedAssessment: delivery.version, ...args });
+    stat: 'avg', dir: 'down', threshold: '30', reason: 'Use average latency for delivery',
+    expectedAssessment: evaluation.version, expectedRevision: evaluation.revision, ...args });
   assert.equal((await recheck()).status, 409);
   const result = await report(f, o, 'keep');
   assert.deepEqual(result.comparison.delivery, delivery);
@@ -6310,6 +6312,7 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.equal((await recheck({ stat: 'undeclared' })).status, 400);
   const reassessed = await recheck();
   assert.equal(reassessed.changed, true);
+  assert.equal(reassessed.revision, 2);
   assert.notEqual(reassessed.version, delivery.version);
   const after = (await f.read()).experiments[o.id];
   assert.deepEqual(after.rounds[0].report, before.rounds[0].report);
@@ -6323,5 +6326,17 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.equal(newView.original.target, 'P99 ≤ 30');
   assert.match(newView.table.args[1], /200 \| 23 \| 38 \| 1\/2 \| seed 23 · 32 · P99 missing/);
   assert.equal((await recheck()).status, 409);
-  assert.equal((await recheck({ expectedAssessment: reassessed.version })).changed, false);
+  const openAfterReview = { expectedAssessment: newView.version, expectedRevision: newView.revision };
+  assert.equal((await recheck(openAfterReview)).changed, false);
+  const restored = await recheck({ ...openAfterReview, stat: 'p99', reason: 'Restore the original delivery criterion' });
+  assert.equal(restored.changed, true);
+  assert.equal(restored.version, evaluation.version);
+  assert.equal(restored.revision, 3);
+  assert.equal((await recheck({ threshold: '40' })).status, 409, 'a form opened before both reviews remains stale');
+  const restoredView = (await page('eval')).cycle.delivery;
+  assert.equal(restoredView.target, 'P99 ≤ 30');
+  assert.equal(restoredView.revision, 3);
+  assert.equal(restoredView.reviews.length, 2);
+  assert.deepEqual((await f.read()).experiments[o.id].rounds[0].runs, before.rounds[0].runs);
+  assert.deepEqual((await f.read()).experiments[o.id].rounds[0].report, before.rounds[0].report);
 });

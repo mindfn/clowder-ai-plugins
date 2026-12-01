@@ -636,7 +636,9 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (!round) return { error: '请在周期结论提交后修改交付判据。', status: 409 };
       const scale = roundMetrics(d, round), previous = currentDeliveryJudgment(scale, round);
       if (!previous || scale.fallback) return { error: '本周期没有可重评的交付判据与量尺快照。', status: 409 };
-      if (body.expectedAssessment !== previous.version) return { error: '判据已更新，请重新打开确认。', status: 409 };
+      if (body.expectedAssessment !== previous.version || String(body.expectedRevision) !== String(previous.revision)) {
+        return { error: '判据已更新，请重新打开确认。', status: 409 };
+      }
       const index = Number(body.limit), threshold = Number(body.threshold);
       const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
       if (!Number.isSafeInteger(index) || !previous.criterion.limits[index]
@@ -652,7 +654,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       const assessment = deliveryJudgment(revised, round)!;
       if (assessment.version === previous.version) return { ok: true, changed: false };
       (round.deliveryReviews ||= []).push({ version: assessment.version, criterion, reason, by: actor, at: now });
-      return { ok: true, changed: true, version: assessment.version };
+      return { ok: true, changed: true, version: assessment.version, revision: previous.revision + 1 };
     }
     case 'evalAgain': {
       if (!d) return { error: 'Experiment not found', status: 404 };

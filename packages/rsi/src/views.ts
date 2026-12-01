@@ -1524,6 +1524,7 @@ function exp(): any {
     const deliveryView = evaluationScale && delivery ? {
       ...deliveryTable(r, evaluationScale, delivery),
       version: delivery.version,
+      revision: delivery.revision,
       canReview: !!o.projectPath && r.state === 'done' && !!original && !evaluationScale.fallback,
       original: original && original.version !== delivery.version ? deliveryTable(r, evaluationScale, original) : null,
       reviews: (r.deliveryReviews || []).map((review: Data, index: number) => ({ revision: index + 2, reason: review.reason, at: review.at })),

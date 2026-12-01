@@ -3137,6 +3137,7 @@ views:
                               threshold: "@threshold"
                               stats: $.exp.cycle.delivery.stats
                               expectedAssessment: $.exp.cycle.delivery.version
+                              expectedRevision: $.exp.cycle.delivery.revision
                   - type: disclosure
                     when: $.exp.cycle.delivery.original
                     key: rsi-eval-original-delivery
@@ -7672,6 +7673,7 @@ views:
       n: $.n
       limit: $.limit
       expectedAssessment: $.expectedAssessment
+      expectedRevision: $.expectedRevision
   dlg.rsiSkipGroup:
     title: t:rsi.exp.groupSkip.action
     fields:
@@ -9171,6 +9173,7 @@ requests:
       threshold: "@threshold"
       reason: "@reason"
       expectedAssessment: "@expectedAssessment"
+      expectedRevision: "@expectedRevision"
   evalAgain:
     path: rsi/act
     method: POST

@@ -97,7 +97,10 @@ export function deliveryJudgment(scale: Data, round: Data) {
 }
 
 export function currentDeliveryJudgment(scale: Data, round: Data) {
-  const latest = round.deliveryReviews?.at(-1);
-  if (latest) return deliveryJudgment({ ...scale, delivery: latest.criterion }, round);
-  return round.report?.compare?.delivery ?? deliveryJudgment(scale, round);
+  const reviews = round.deliveryReviews ?? [];
+  const latest = reviews.at(-1);
+  const judgment = latest ? deliveryJudgment({ ...scale, delivery: latest.criterion }, round)
+    : round.report?.compare?.delivery ?? deliveryJudgment(scale, round);
+  // The journal is append-only. Restoring an earlier criterion reuses its content hash and advances the revision.
+  return judgment && { ...judgment, revision: reviews.length + 1 };
 }
