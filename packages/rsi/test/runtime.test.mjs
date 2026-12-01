@@ -6196,3 +6196,46 @@ test('a candidate whose groups got the same workload from their own overrides ke
   assert.deepEqual(second.plan.groups.map(g => workloadOf(second, g).dataset), ['LoCoMo', 'LoCoMo']);
   assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
 });
+
+// skippedRerunGroups already carries the original control; this guards that its own test set survives plan rebuilding.
+test('a rerun of skipped groups keeps the original control’s own test set', async (t) => {
+  const { f, hold, release } = await queueBehindSlowRun(t), o = await f.create({ repair: '0' });
+  const plan = structuredClone(skipTestPlan);
+  for (const g of plan.groups) g.comparison = { dataset: 'LoCoMo' };
+  await f.initialize(o, plan);
+  await registerSkipTestVersion(f, o);
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args }, { project: f.project });
+  const manager = { id: 'mgr', name: 'Manager' };
+  assert.equal((await post('manager', { v: manager.id, cats: [manager] })).status, 200);
+  await hold();
+  assert.equal((await post('runCycle')).status, 200);
+  const skipped = await f.tool('operate', { op: 'skipGroup', objectiveId: o.id, n: 1, group: 'extra', reason: 'Fixture unavailable' }, manager.id, o.thread);
+  assert.equal(skipped.ok, true, JSON.stringify(skipped));
+  await release();
+  await until(async () => (await f.read()).experiments[o.id], x => x.rounds[0]?.state === 'evaluating');
+  await report(f, o, 'keep');
+  await decide(f, o);
+  const rerun = await f.tool('operate', { op: 'rerunSkipped', objectiveId: o.id, n: 1 }, manager.id, o.thread);
+  assert.equal(rerun.ok, true, JSON.stringify(rerun));
+  assert.deepEqual(rerun.plan.groups.map(g => [g.id, g.comparison]), [['control', { dataset: 'LoCoMo' }], ['extra', { dataset: 'LoCoMo' }]]);
+});
+
+test('a control declared on an earlier version keeps its own test set when the current version changes before the run', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const plan = workloadPlan('LoCoMo');
+  delete plan.comparison;
+  plan.groups[0] = { ...plan.groups[0], version: 'v1', comparison: { dataset: 'LoCoMo' } };
+  await f.initialize(o, plan);
+  await registerSkipTestVersion(f, o);
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions.push({ ...d.versions[0], id: 'v3', parent: 'v1', status: 'confirmed', vars: {} });
+    for (const v of d.versions) v.current = v.id === 'v3';
+    d.objective.currentVersion = 'v3';
+  });
+  const round = await execute(f, o);
+  const control = round.plan.groups.find(g => g.control);
+  assert.deepEqual([control.version, control.comparison], ['v3', { dataset: 'LoCoMo' }]);
+  const change = (await report(f, o, 'keep')).comparison.groups.find(g => g.group === 'change');
+  assert.deepEqual([change.workload, change.delta], [undefined, 8]);
+});

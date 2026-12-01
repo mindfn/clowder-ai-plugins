@@ -100,7 +100,8 @@ export function progress(d: Experiment, now: number) {
         const confirming = !d.policy.tiers && plan.tier === 'confirm' || others.some((g: Data) => g.confirm);
         plan.groups = !confirming && tier?.requireControl === false && plan.skipControl === true && others.length ? others
           : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false,
-              ...(declared?.comparison && (!declared.version || declared.version === current.id) ? { comparison: declared.comparison } : {}),
+              // The control's test set and spec belong to the plan, not to a version: they survive a version change before the run.
+              ...(declared?.comparison ? { comparison: declared.comparison } : {}),
               ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}),
               ...(declared?.slots !== undefined && (!declared.version || declared.version === current.id) ? { slots: declared.slots } : {}) }, ...others];
         if (plan.groups.some((g: Data) => !d.versions.some((v: Data) => v.id === g.version))) add('groupVersion', 'Unknown group version', 'iterate', 'version');
