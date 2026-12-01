@@ -6239,3 +6239,26 @@ test('a control declared on an earlier version keeps its own test set when the c
   const change = (await report(f, o, 'keep')).comparison.groups.find(g => g.group === 'change');
   assert.deepEqual([change.workload, change.delta], [undefined, 8]);
 });
+
+// The skill teaches members how to write groups; its example must run as written (codex review of 0910c2e3).
+test('the skill’s experiment-group example runs as written: RSI adds the current-version control and every group receives its declared input', async (t) => {
+  const skill = await readFile(new URL('../skills/rsi/SKILL.md', import.meta.url), 'utf8');
+  const section = skill.slice(skill.indexOf('## Writing experiment groups'));
+  const plan = JSON.parse(section.slice(section.indexOf('```json') + 7, section.indexOf('```', section.indexOf('```json') + 7))).upcoming;
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, plan);
+  // The example requires the control's default test set to match the label.
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions.find(v => v.id === d.objective.currentVersion).vars = { dataset: 'task_mix' };
+  });
+  const round = await execute(f, o);
+  const current = (await f.read()).experiments[o.id].objective.currentVersion;
+  assert.deepEqual(round.plan.groups.map(g => [g.id, g.control === true, g.version]), [['control', true, current], ...plan.groups.map(g => [g.id, false, current])]);
+  assert.equal(round.plan.comparison.dataset, 'task_mix');
+  for (const group of round.plan.groups) for (const seed of round.plan.seeds) {
+    const config = JSON.parse(await readFile(join(f.project, 'runs', o.id, String(round.n), `${group.id}-s${seed}`, 'config.json'), 'utf8'));
+    const declared = plan.groups.find(g => g.id === group.id)?.vars || { dataset: 'task_mix' };
+    for (const [key, value] of Object.entries(declared)) assert.deepEqual(config[key], value, `${group.id} ${key}`);
+  }
+});
