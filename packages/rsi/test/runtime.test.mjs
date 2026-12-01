@@ -6122,7 +6122,8 @@ test('a re-test on another workload is insufficient evidence: the candidate stay
   let d = (await f.read()).experiments[o.id];
   assert.equal(d.candidate?.cycle, 1);
   assert.equal(d.versions.find(v => v.id === 'v2').status, 'candidate', 'an incomparable re-test rejects nothing');
-  assert.equal(d.upcoming.groups.find(g => g.confirm)?.comparison?.dataset, 'LoCoMo', 'the next re-test uses the candidate’s own workload');
+  assert.deepEqual(d.upcoming.comparison, { dataset: 'LoCoMo' }, 'the next re-test uses the candidate’s own workload');
+  assert.ok(d.upcoming.groups.every(g => g.comparison === undefined), 'both groups inherit it');
   await decide(f, o);
   await execute(f, o);
   assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
@@ -6146,4 +6147,52 @@ test('a lower tier’s win counts only for a target on the same workload', async
   assert.deepEqual(evidence({ dataset: 'LoCoMo' }), [1]);
   assert.deepEqual(evidence({ dataset: '64 token' }), []);
   assert.deepEqual(evidence({ dataset: 'LoCoMo', spec: '512 token' }), []);
+});
+
+// The re-test plan freezes the source cycle's effective workload (DESIGN §0.3 第 8 条): later cycle plans
+// and per-group overrides cannot move it, and a field the source left unwritten stays unwritten.
+async function strandedCandidate(t, sourceComparison) {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const { workloadOf } = await import('../dist/workload.js');
+  const plan = workloadPlan('LoCoMo');
+  plan.comparison = sourceComparison;
+  delete plan.groups[1].comparison;
+  await f.initialize(o, plan);
+  await registerSkipTestVersion(f, o);
+  await execute(f, o); await report(f, o, 'keep');
+  assert.equal((await f.read()).experiments[o.id].candidate?.cycle, 1);
+  await retain(f.host.storage, ownerKey('owner'), state => { state.experiments[o.id].upcoming.comparison = { dataset: '64 token', spec: '64 token' }; });
+  await decide(f, o); await execute(f, o);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'insufficient');
+  const d = (await f.read()).experiments[o.id];
+  assert.deepEqual(d.upcoming.comparison, sourceComparison);
+  assert.ok(d.upcoming.groups.every(g => g.comparison === undefined), JSON.stringify(d.upcoming.groups));
+  await decide(f, o);
+  const third = await execute(f, o);
+  const expected = { dataset: sourceComparison.dataset ?? null, spec: sourceComparison.spec ?? null };
+  assert.deepEqual(third.plan.groups.map(g => workloadOf(third, g)), [expected, expected]);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
+  assert.equal((await f.read()).experiments[o.id].objective.currentVersion, 'v2');
+}
+
+test('after the cycle plan moves to another workload, the candidate is re-tested and confirmed on the workload it was elected on', t =>
+  strandedCandidate(t, { dataset: 'LoCoMo', spec: '128 token' }));
+
+test('a workload field the source cycle left unwritten stays unwritten in the re-test', t => strandedCandidate(t, { dataset: 'LoCoMo' }));
+
+test('a candidate whose groups got the same workload from their own overrides keeps it at the first re-test', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const { workloadOf } = await import('../dist/workload.js');
+  const plan = workloadPlan('LoCoMo');
+  delete plan.comparison;
+  plan.groups[0].comparison = { dataset: 'LoCoMo' };
+  await f.initialize(o, plan);
+  await registerSkipTestVersion(f, o);
+  await execute(f, o);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'candidate');
+  assert.deepEqual((await f.read()).experiments[o.id].upcoming.comparison, { dataset: 'LoCoMo' });
+  await decide(f, o);
+  const second = await execute(f, o);
+  assert.deepEqual(second.plan.groups.map(g => workloadOf(second, g).dataset), ['LoCoMo', 'LoCoMo']);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
 });

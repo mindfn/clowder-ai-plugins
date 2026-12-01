@@ -1,5 +1,5 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
-import { candidateSourceIssue, gateCompare, workloadChange } from './workload.js';
+import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -86,6 +86,19 @@ export function freshSeeds(d: Experiment, count: number): number[] {
 export function controlGroup(d: Experiment): Data {
   const version = d.versions.find((v: Data) => v.id === d.objective.currentVersion);
   return { id: 'control', label: '当前版本对照', version: version.id, vars: version.vars || {}, control: true, confirm: false };
+}
+
+// A candidate's re-test, first or repeated, runs on the workload it was elected on. The source cycle's
+// effective test set and spec are frozen into the plan and both groups inherit them, so neither a later
+// change to the cycle plan nor an override written on one group can move the re-test.
+function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group: Data, tier: string, seeds: number[]): Data {
+  const source = d.rounds.find((r: Data) => r.n === candidate.cycle);
+  if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds };
+  const { comparison: _cyclePlan, ...plan } = basePlan;
+  const inherit = ({ comparison: _own, ...rest }: Data): Data => rest;
+  const workload = Object.fromEntries(Object.entries(workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group)).filter(([, value]) => value));
+  return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}), tier, skipControl: false,
+    groups: [inherit(controlGroup(d)), { ...inherit(group), control: false, confirm: true }], seeds };
 }
 
 function canonicalJson(value: unknown): string {
@@ -949,7 +962,9 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     }
     const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
     const selected = (!workload && group) || sourceGroup || group;
-    d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), ...(missing && selected ? [{ ...selected, control: false, confirm: true }] : [])], seeds: freshSeeds(d, confirmSeedCount) };
+    const nextTier = round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', nextSeeds = freshSeeds(d, confirmSeedCount);
+    d.upcoming = missing && selected ? confirmationPlan(d, basePlan, candidate, selected, nextTier, nextSeeds)
+      : { ...basePlan, tier: nextTier, skipControl: false, groups: [controlGroup(d)], seeds: nextSeeds };
   } else if (winner) {
     const group = round.plan.groups.find((g: Data) => g.id === winner.group);
     const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
@@ -957,7 +972,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     const version = d.versions.find((v: Data) => v.id === group.version);
     if (!version.current) version.status = 'candidate';
     confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
-    d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds: freshSeeds(d, confirmSeedCount) };
+    d.upcoming = confirmationPlan(d, basePlan, d.candidate, group, round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', freshSeeds(d, confirmSeedCount));
   } else d.upcoming = { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
   if (voided) confirmation = { ...(confirmation || { status: 'voided', version: voided.version, cycle: round.n }), voided: { version: voided.version, cycle: voided.cycle, reason: voidedReason } };
   round.confirmation = confirmation;
