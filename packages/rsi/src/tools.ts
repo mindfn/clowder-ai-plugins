@@ -1,4 +1,5 @@
 import { quickSummary } from './quick.js';
+import { validateSlots } from './slots.js';
 import { controlSkipped, groupSkip } from './groups.js';
 import { championVsBaseline } from './baseline.js';
 import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisRefreshState, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
@@ -91,6 +92,7 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       ...(p.k === 'rules' ? { metrics: { version: 'E1', items: [{ id: 'score', name: '得分', how: 'metrics.json 的 score', dir: 'up', unit: '分', locked: true, guard: false }], slices: '可选分档量尺数组：[{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]；collect 对应输出 slices: { "<id>": [{ at, values: { "<stat>": number }, pass? }] }' } } : {}),
       ...(p.k === 'design' ? { specification: d.policy.tiers ? { tiers: d.policy.tiers, scenarios: d.policy.scenarios || [] } : null, hypothesisIds: (d.hypotheses || []).filter((h: Data) => !h.archived).map((h: Data) => ({ id: h.id, title: h.title })),
         baselineInstruction: '长期基线组可标 role: baseline；它独立于本轮 control。为总览对齐，填 upcoming.comparison: {dataset, spec}；同轮不同规格可在组内覆盖 comparison。' } : {}),
+      ...(p.k === 'design' ? { slotsInstruction: d.policy.slots ? `当前资源池：${d.policy.slots.key} ← ${d.policy.slots.pool.join(', ')}。组可写 slots 表示占用的资源数（默认 1），插件把分到的资源写入运行 config 的 ${d.policy.slots.key}。` : '一台机器有多张卡时，可选 specification.slots = {key, pool, formal?, machine?} 声明资源池：快测并发，正式运行在 A/A 通过前逐个运行。' } : {}),
       ...(p.k === 'design' ? { quickInstruction: '在 Step 5 声明实验组和对应对照，并用 upcoming.quick = {vars,timeoutSec} 声明小规模快测（建议每组 60–120 秒，系统允许 30–900 秒）。同一执行器应读取快测覆盖参数；快测只取首个种子，结果不参与证据，失败组不会进入正式运行。' } : {}),
       ...(p.k === 'design' || p.k === 'baseline' ? { upcoming: { groups: [{ id: 'control', label: '对照', vars: {}, control: true }, { id: 'change', label: '一个改动', vars: { '<配置里的键>': '<新取值>' } }], seeds: [11, 23] } } : {}) };
   });
@@ -413,8 +415,9 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
   if (section === 'design' && !validPlan(input.upcoming)) return { error: 'Step 5 requires upcoming {groups:[{id,label,vars}],seeds:[integer]}' };
   if (input.specification !== undefined) {
     if (section !== 'design' || !record(input.specification)) return { error: 'specification belongs to Step 5' };
-    const { tiers, scenarios } = input.specification;
+    const { tiers, scenarios, slots } = input.specification;
     if (tiers !== undefined) { const error = validateTiers(tiers); if (error) return { error }; }
+    if (slots !== undefined) { const error = validateSlots(slots); if (error) return { error }; }
     if (scenarios !== undefined && (!Array.isArray(scenarios) || scenarios.some((s: unknown) => !text(s)) || new Set(scenarios).size !== scenarios.length)) return { error: 'specification.scenarios must contain distinct non-empty strings' };
   }
   if ((section === 'design' || section === 'baseline') && input.upcoming) {
@@ -696,7 +699,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
+  'slots', 'slotsAA', 'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -801,6 +804,8 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
   if (op === 'refreshHypotheses') return act(state, { op, objective: d.objective.id }, query, now, actor);
   if (op === 'hypothesis') return act(state, { ...input, op, objective: d.objective.id }, query, now, actor);
   if (op === 'confirmCleanup') return act(state, { op, objective: d.objective.id, n: input.n, runId: input.runId, jobId: input.jobId, note: input.note }, query, now, actor);
+  if (op === 'slots') return act(state, { op, objective: d.objective.id, slots: input.slots ?? null }, query, now, actor);
+  if (op === 'slotsAA') return act(state, { op, objective: d.objective.id, soloCycle: input.soloCycle, parallelCycle: input.parallelCycle }, query, now, actor);
   if (op === 'governPreparation') return act(state, { op, objective: d.objective.id, n: input.n, kind: input.kind, note: input.note }, query, now, actor);
   if (op === 'skipGroup') return act(state, { op, objective: d.objective.id, n: input.n, group: input.group, reason: input.reason }, query, now, actor);
   if (op === 'abortCycle') return act(state, { op, objective: d.objective.id, reason: input.reason, note: input.note }, query, now, actor);

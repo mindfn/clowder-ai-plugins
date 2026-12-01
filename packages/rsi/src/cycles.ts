@@ -37,8 +37,10 @@ export function validPlan(plan: unknown): plan is Data {
     && !parseDataBlocks(plan.dataBlocks).error
     && validComparisonScope(plan.comparison)
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
+    && (plan.slotsAA === undefined || ['solo', 'parallel'].includes(plan.slotsAA))
     && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides)
-      && (g.role === undefined || g.role === 'baseline') && validComparisonScope(g.comparison))
+      && (g.role === undefined || g.role === 'baseline') && validComparisonScope(g.comparison)
+      && (g.slots === undefined || Number.isSafeInteger(g.slots) && g.slots >= 1 && g.slots <= 64))
     && new Set(plan.groups.map((g: Data) => g.id)).size === plan.groups.length;
 }
 

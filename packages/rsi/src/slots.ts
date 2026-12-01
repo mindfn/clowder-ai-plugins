@@ -1,0 +1,176 @@
+import { roundMetrics } from './compare.js';
+import { activeGroups, activeRuns } from './groups.js';
+import { fingerprint } from './parameters.js';
+import { record, text } from './store.js';
+import { sliceGuardsPass } from './tiers.js';
+import type { Data, Experiment } from './types.js';
+
+// A resource pool lets one cycle use several devices of one machine at once:
+// policy.slots = { key, pool, formal?, machine? }. The plugin assigns pool entries
+// to runs, writes them to config[key] and records them on run.slot.
+export type Card = number | string;
+const PROTOCOL_KEYS = ['seed', 'tier', 'reservedSeeds', 'pairedPlan'];
+const PAIRED_ORDERS = ['interleaved', 'balanced'];
+const SLOT_FIELDS = ['key', 'pool', 'formal', 'machine'];
+
+const validCard = (card: unknown): card is Card =>
+  Number.isSafeInteger(card) && (card as number) >= 0 || typeof card === 'string' && /^[\w.:-]{1,32}$/.test(card);
+export const cardKey = (card: Card) => JSON.stringify(card);
+export function sameCards(a: Card[] = [], b: Card[] = []): boolean {
+  const left = new Set(a.map(cardKey)), right = new Set(b.map(cardKey));
+  return left.size === a.length && right.size === b.length && left.size === right.size && [...left].every(card => right.has(card));
+}
+
+export function validateSlots(value: unknown): string | null {
+  if (value === null) return null;
+  if (!record(value)) return 'slots must be { key, pool, formal?, machine? } or null';
+  if (Object.keys(value).some(field => !SLOT_FIELDS.includes(field))) return `slots accepts only ${SLOT_FIELDS.join(', ')}; the A/A record is computed by the plugin`;
+  if (!text(value.key) || !/^[A-Za-z_][\w.-]{0,63}$/.test(value.key.trim()) || PROTOCOL_KEYS.includes(value.key.trim())) {
+    return 'slots.key must name the config key that receives the assigned resource (not seed, tier, reservedSeeds or pairedPlan)';
+  }
+  if (!Array.isArray(value.pool) || !value.pool.length || value.pool.length > 64 || !value.pool.every(validCard)
+    || new Set(value.pool.map(cardKey)).size !== value.pool.length) return 'slots.pool must list 1–64 distinct resources (non-negative integers or short names)';
+  if (value.formal !== undefined && !['serial', 'parallel'].includes(value.formal)) return 'slots.formal must be serial or parallel';
+  if (value.machine !== undefined && (!text(value.machine) || value.machine.trim().length > 80)) return 'slots.machine must be a short machine label';
+  return null;
+}
+
+// The A/A record survives edits that keep its pool and machine; aaValid decides whether it still applies.
+export function storeSlots(d: Experiment, value: Data | null) {
+  if (value === null) { delete d.policy.slots; return; }
+  const previous = d.policy.slots;
+  d.policy.slots = { key: value.key.trim(), pool: [...value.pool], formal: value.formal || 'serial',
+    ...(text(value.machine) ? { machine: value.machine.trim() } : {}), ...(previous?.aa ? { aa: previous.aa } : {}) };
+}
+
+export function aaValid(slots: Data | undefined): boolean {
+  const aa = slots?.aa;
+  return !!aa?.pass && sameCards(aa.pool, slots!.pool) && (aa.machine ?? null) === (slots!.machine ?? null);
+}
+
+// A group runs its version's variables with its own on top, as the executor's config does.
+const effectiveVars = (d: Experiment, group: Data) => fingerprint({ ...d.versions.find((v: Data) => v.id === group.version)?.vars, ...(group.vars || {}) });
+
+export const groupNeed = (group: Data | undefined): number => Number.isSafeInteger(group?.slots) && group!.slots >= 1 ? group!.slots : 1;
+
+// Frozen into the plan when a cycle starts. Formal runs share the machine only after
+// a valid A/A record, and never when the plan pairs runs in time.
+export function slotPolicy(d: Experiment, plan: Data): Data | undefined {
+  const slots = d.policy.slots;
+  if (!slots) return undefined;
+  const calibration = ['solo', 'parallel'].includes(plan.slotsAA) ? plan.slotsAA : undefined;
+  const paired = PAIRED_ORDERS.includes(plan.order);
+  const parallel = !paired && (calibration ? calibration === 'parallel' : slots.formal === 'parallel' && aaValid(slots));
+  return { key: slots.key, pool: [...slots.pool], formal: parallel ? 'parallel' : 'serial', declared: slots.formal || 'serial',
+    aa: aaValid(slots), ...(paired ? { paired: true } : {}), ...(calibration ? { calibration } : {}) };
+}
+
+export function slotPlanIssue(d: Experiment, plan: Data): string | null {
+  const slots = d.policy.slots;
+  if (plan.slotsAA !== undefined) {
+    if (!['solo', 'parallel'].includes(plan.slotsAA)) return 'slotsAA must be solo or parallel';
+    if (!slots) return 'Declare policy.slots before an A/A cycle';
+    if (PAIRED_ORDERS.includes(plan.order)) return 'An A/A cycle cannot use a paired run order';
+    const versions = new Set(plan.groups.map((group: Data) => group.version)), configs = new Set(plan.groups.map((group: Data) => effectiveVars(d, group)));
+    if (versions.size !== 1 || configs.size !== 1 || !versions.has(d.objective.currentVersion)) return 'Every A/A group must run the current version with the same variables';
+    if (plan.slotsAA === 'parallel' && plan.groups.length < 2) return 'The parallel A/A cycle needs one group per card';
+  }
+  if (slots) {
+    const wide = plan.groups.find((group: Data) => groupNeed(group) > slots.pool.length);
+    if (wide) return `Group ${wide.id} needs ${groupNeed(wide)} resources but the pool has ${slots.pool.length}`;
+  }
+  return null;
+}
+
+// A config receives one resource as a value and several as a list.
+export const slotValue = (cards: Card[]) => cards.length === 1 ? cards[0] : [...cards];
+
+export function maxConcurrency(runs: Data[]): number {
+  const events = runs.filter(run => Number.isFinite(run.start) && Number.isFinite(run.end))
+    .flatMap(run => [[run.start, 1], [run.end, -1]] as [number, number][])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let current = 0, max = 0;
+  for (const [, delta] of events) { current += delta; max = Math.max(max, current); }
+  return max;
+}
+
+const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+const sd = (values: number[]) => {
+  if (values.length < 2) return 0;
+  const m = mean(values);
+  return Math.sqrt(values.reduce((sum, v) => sum + (v - m) ** 2, 0) / (values.length - 1));
+};
+
+// The A/A verdict is computed from the two recorded cycles, never entered by hand.
+export function recordAA(d: Experiment, input: Data, by: string, now: number): Data {
+  const slots = d.policy.slots;
+  if (!slots) return { error: 'Declare policy.slots before recording A/A', status: 409 };
+  const solo = d.rounds.find((r: Data) => r.n === Number(input.soloCycle)), parallel = d.rounds.find((r: Data) => r.n === Number(input.parallelCycle));
+  if (!solo || !parallel || solo === parallel) return { error: 'Provide two different cycles: soloCycle and parallelCycle', status: 404 };
+  for (const [round, mode] of [[solo, 'solo'], [parallel, 'parallel']] as [Data, string][]) {
+    if (round.plan?.slotPolicy?.calibration !== mode) return { error: `Cycle ${round.n} did not run as the ${mode} A/A cycle`, status: 409 };
+    if (round.state !== 'done' || round.aborted) return { error: `Cycle ${round.n} has not finished`, status: 409 };
+  }
+  const groups = [...activeGroups(solo), ...activeGroups(parallel)];
+  if (new Set(groups.map(group => group.version)).size !== 1 || new Set(groups.map(group => effectiveVars(d, group))).size !== 1) {
+    return { error: 'Both A/A cycles must measure the same version with the same variables', status: 409 };
+  }
+  if (parallel.plan.slotPolicy.key !== slots.key || !sameCards(parallel.plan.slotPolicy.pool, slots.pool)) return { error: 'The parallel A/A cycle must use the current pool', status: 409 };
+  const scale = roundMetrics(d, parallel), lead = scale.items.find((metric: Data) => !metric.guard);
+  if (!lead) return { error: 'The scale has no main metric', status: 409 };
+  if (roundMetrics(d, solo).version !== scale.version) return { error: 'Both A/A cycles must use the same scale', status: 409 };
+  const value = (run: Data) => run.metrics?.[lead.id];
+  const measured = (run: Data) => run.state === 'done' && !run.error && typeof value(run) === 'number' && Number.isFinite(value(run));
+  const soloRuns = activeRuns(solo), parallelRuns = activeRuns(parallel);
+  if (soloRuns.filter(measured).length < 2 || !soloRuns.every(measured)) return { error: 'The solo A/A cycle needs at least two completed measurements', status: 409 };
+  if (!parallelRuns.length || !parallelRuns.every(measured)) return { error: 'Every run of the parallel A/A cycle must complete', status: 409 };
+  const soloSlots = new Set(soloRuns.map(run => JSON.stringify(run.slot || null)));
+  if (soloSlots.size !== 1 || !Array.isArray(soloRuns[0].slot) || maxConcurrency(soloRuns) !== 1) return { error: 'The solo A/A cycle must run one at a time on one resource', status: 409 };
+  const used = parallelRuns.flatMap(run => Array.isArray(run.slot) ? run.slot : []);
+  if (!sameCards([...new Map(used.map(card => [cardKey(card), card])).values()], slots.pool)) return { error: 'The parallel A/A cycle must use every resource of the pool', status: 409 };
+  const together = maxConcurrency(parallelRuns), lanes = new Set(parallelRuns.map(run => JSON.stringify(run.slot))).size;
+  if (together < lanes) return { error: `The parallel A/A cycle ran at most ${together} of ${lanes} resource sets at once`, status: 409 };
+  const baseline = soloRuns.map(value), soloMean = mean(baseline), soloSd = sd(baseline);
+  const threshold = Math.max(0.03 * Math.abs(soloMean), 2 * soloSd);
+  const byLane = new Map<string, number[]>();
+  for (const run of parallelRuns) byLane.set(JSON.stringify(run.slot), [...(byLane.get(JSON.stringify(run.slot)) || []), value(run)]);
+  const cards = [...byLane].map(([slot, values]) => {
+    const average = mean(values), deviation = average - soloMean;
+    return { slot: JSON.parse(slot), mean: average, deviation, within: Math.abs(deviation) <= threshold };
+  });
+  const guards = scale.items.filter((metric: Data) => metric.guard && typeof metric.threshold === 'number');
+  const guardsPass = parallelRuns.every(run => guards.every((metric: Data) => {
+    const v = run.metrics?.[metric.id];
+    return typeof v === 'number' && Number.isFinite(v) && (metric.dir === 'up' ? v >= metric.threshold : v <= metric.threshold);
+  })) && sliceGuardsPass(scale, parallel);
+  const pass = cards.every(card => card.within) && guardsPass;
+  slots.aa = { soloCycle: solo.n, parallelCycle: parallel.n, pass, pool: [...slots.pool], ...(slots.machine ? { machine: slots.machine } : {}),
+    metric: lead.id, soloMean, soloSd, threshold, cards, guards: guardsPass, at: now, by };
+  return { ok: true, aa: slots.aa };
+}
+
+// Console text. Both languages are prepared here; the locale picks one.
+const localize = (zh: string, en: string) => ({ t: 'rsi.tables.localized', args: [zh, en] });
+// A run shows what was written to its config, which reads the same in every language.
+export const slotText = (slot: unknown, key: unknown) => Array.isArray(slot) && slot.length && typeof key === 'string' ? `${key}=${slot.join(',')}` : '';
+
+export function frozenPoolText(policy: Data | undefined) {
+  if (!policy) return null;
+  const mode = policy.calibration ? (policy.calibration === 'solo' ? ['A/A 单卡周期', 'A/A solo cycle'] : ['A/A 并发周期', 'A/A parallel cycle'])
+    : policy.formal === 'parallel' ? ['正式运行并发', 'Formal runs in parallel']
+    : policy.paired ? ['成对顺序，正式运行逐个', 'Paired order, formal runs one at a time']
+    : policy.declared === 'parallel' ? ['正式运行逐个（A/A 未通过）', 'Formal runs one at a time (no valid A/A)'] : ['正式运行逐个', 'Formal runs one at a time'];
+  return localize(`${policy.key} ← ${policy.pool.join(', ')} · ${mode[0]}`, `${policy.key} ← ${policy.pool.join(', ')} · ${mode[1]}`);
+}
+
+export function poolStatusText(slots: Data | undefined) {
+  if (!slots) return null;
+  const aa = slots.aa, valid = aaValid(slots);
+  const cycles = aa ? `${aa.soloCycle}、${aa.parallelCycle}` : '', cyclesEn = aa ? `${aa.soloCycle}, ${aa.parallelCycle}` : '';
+  const state = !aa ? ['A/A 未登记', 'A/A not recorded'] : valid ? [`A/A 通过（第 ${cycles} 周期）`, `A/A passed (cycles ${cyclesEn})`]
+    : aa.pass ? ['A/A 已失效：资源池或机器已变', 'A/A lapsed: the pool or machine changed'] : [`A/A 未通过（第 ${cycles} 周期）`, `A/A failed (cycles ${cyclesEn})`];
+  const formal = slots.formal !== 'parallel' ? ['正式运行逐个', 'Formal runs one at a time']
+    : valid ? ['正式运行并发', 'Formal runs in parallel'] : ['正式运行逐个，待 A/A 通过', 'Formal runs one at a time until A/A passes'];
+  const where = `${slots.key} ← ${slots.pool.join(', ')}${slots.machine ? ` @ ${slots.machine}` : ''}`;
+  return localize(`${where} · ${formal[0]} · ${state[0]}`, `${where} · ${formal[1]} · ${state[1]}`);
+}

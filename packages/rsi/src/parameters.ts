@@ -4,7 +4,9 @@ import type { Data } from './types.js';
 
 const canonical = (v: any): string => Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : record(v) ? `{${Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canonical(v[k])).join(',')}}` : JSON.stringify(v);
 export const fingerprint = (value: unknown): string => createHash('sha256').update(canonical(value)).digest('hex');
-const resourceKeys = (plan: Data): string[] => [...(plan.tierRule?.resourceVars || [])].sort();
+// The pool key frozen at the cycle's start names which device ran it, never what was measured.
+const resourceKeys = (plan: Data): string[] => [...new Set<string>([...(plan.tierRule?.resourceVars || []),
+  ...(typeof plan.slotPolicy?.key === 'string' ? [plan.slotPolicy.key] : [])])].sort();
 const scientific = (values: Data, resources: string[]) => Object.fromEntries(Object.entries(values).filter(([key]) =>
   !['seed', 'tier', 'reservedSeeds', 'pairedPlan'].includes(key) && !resources.includes(key)));
 

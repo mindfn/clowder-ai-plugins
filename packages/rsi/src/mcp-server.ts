@@ -291,7 +291,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         op: {
           type: 'string',
-          enum: ['governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped'],
+          enum: ['slots', 'slotsAA', 'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped'],
           description: '要执行的受托管理操作。',
         },
         objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程代操作时传入）。' },
@@ -303,6 +303,9 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote（非候选 proposed 版本必填晋升依据，最多 240 字）/ abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
         cycle: { type: 'integer', minimum: 1, description: 'promote 手动采用的实测周期；省略时取该版本最近一轮。' },
+        slots: { type: ['object', 'null'], description: 'slots：资源池 {key, pool, formal?, machine?}，key 是写入运行 config 的键，pool 列出可用卡号；null 清除。A/A 记录由 slotsAA 计算，不能直接提交。' },
+        soloCycle: { type: 'integer', minimum: 1, description: 'slotsAA：以 slotsAA: "solo" 跑完的单卡对照周期号。' },
+        parallelCycle: { type: 'integer', minimum: 1, description: 'slotsAA：以 slotsAA: "parallel" 跑完、占满资源池的并发周期号。' },
         kind: { type: 'string', enum: ['execution', 'code'], description: 'governPreparation：执行脚手架修复或需要新版本的业务代码改动。须同时提供本周期号与 note。' },
         group: { type: 'string', minLength: 1, description: 'skipGroup 必填的目标组 ID；或 promote 手动采用的实测组 ID；只有唯一候选组时可省略。采用后派生带该组变量的新默认版本。' },
         brief: BRIEF_SCHEMA,

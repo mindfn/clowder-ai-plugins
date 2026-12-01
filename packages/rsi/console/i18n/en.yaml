@@ -1447,6 +1447,7 @@ tables:
   collectSkipped: Collection report · Skipped
   collectWaiting: Collection report · Waiting for deployment
   quickTimeout: Quick check limit per group (seconds)
+  pool: Resource pool
   reservedSeeds: Reserved seeds
   skippedGroup: "{0} skipped · {1}"
   skipNamedGroup: "Skip {0}"

@@ -1,4 +1,5 @@
 import { executionRuns } from './quick.js';
+import { recordAA, storeSlots, validateSlots } from './slots.js';
 import { activeGroups } from './groups.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
@@ -6,6 +7,7 @@ import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
+import { short, signed } from './cycles.js';
 import { analystsOf, askEvaluation, beginCycleAbort, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, governPreparation, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
@@ -13,6 +15,11 @@ import { bindObjectiveThread, clipTitle, enqueue, kick, mention, message, refres
 import { record } from './store.js';
 import { inheritExecutionRevision } from './versions.js';
 import type { Data, Experiment, RsiState, Section } from './types.js';
+
+const slotsText = (slots: Data) => `${slots.key} ← ${slots.pool.join(', ')} · 正式运行${slots.formal === 'parallel' ? '声明并发（需 A/A 通过）' : '逐个'}${slots.machine ? ` · ${slots.machine}` : ''}`;
+const aaText = (aa: Data) => [`单卡第 ${aa.soloCycle} 周期 ${aa.metric} 均值 ${short(aa.soloMean)}，允许偏差 ±${short(aa.threshold)}。`,
+  `并发第 ${aa.parallelCycle} 周期：${aa.cards.map((card: Data) => `${JSON.stringify(card.slot)} ${signed(card.deviation)}${card.within ? '' : '（越线）'}`).join('，')}。`,
+  aa.guards ? '' : '并发周期有护栏未通过。', aa.pass ? '正式运行可以并发。' : '正式运行保持逐个。'].filter(Boolean).join('\n');
 
 function selected(state: RsiState, body: Data, query: Data) {
   if (body.objective) return body.objective;
@@ -951,6 +958,24 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       delete run.jobId;
       syncObjective(state, d);
       return { ok: true, cycle: round.n, runId: run.id, cleanup: run.cancelResult };
+    }
+    case 'slots': {
+      if (!d || !d.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
+      const slots = body.slots ?? null, error = validateSlots(slots);
+      if (error) return { error, status: 400 };
+      // A running cycle keeps the pool it started with; the change applies from the next cycle.
+      storeSlots(d, slots);
+      message(state, d, now, slots ? '资源池已更新' : '资源池已移除', slots ? `${slotsText(d.policy.slots)}。从下一周期起生效。` : '后续周期回到逐个运行。', 'declare');
+      syncObjective(state, d);
+      return { ok: true, slots: d.policy.slots ?? null };
+    }
+    case 'slotsAA': {
+      if (!d || !d.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
+      const result = recordAA(d, body, actor, now);
+      if (result.error) return result;
+      message(state, d, now, result.aa.pass ? 'A/A 同机干扰检验通过' : 'A/A 同机干扰检验未通过', aaText(result.aa), 'declare');
+      syncObjective(state, d);
+      return result;
     }
     case 'governPreparation': {
       if (!d) return { error: 'Experiment not found', status: 404 };

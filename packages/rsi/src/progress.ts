@@ -1,4 +1,5 @@
 import { groupUsesVersionDefaults } from './baseline.js';
+import { slotPlanIssue, slotPolicy } from './slots.js';
 import { planAssociations } from './hypotheses.js';
 import { tierOf, tierBlocker, tiersOf } from './tiers.js';
 import { prepSettled, stepMemberOf } from './init.js';
@@ -67,6 +68,10 @@ export function progress(d: Experiment, now: number) {
     if (!validPlan(source)) add('plan', 'Submit a cycle plan with groups and seeds', 'prepare', 'plan');
     else {
       plan = structuredClone(source);
+      // Freeze the pool settings before any evidence check computes this plan's fingerprint.
+      const slots = slotPolicy(d, plan);
+      if (slots) plan.slotPolicy = slots;
+      else delete plan.slotPolicy;
       const tier = tierOf(d, plan);
       const associationError = planAssociations(d, plan);
       if (associationError) add('hypothesis', associationError, 'prepare', 'plan', 'all', { detail: associationError });
@@ -96,8 +101,11 @@ export function progress(d: Experiment, now: number) {
         plan.groups = !confirming && tier?.requireControl === false && plan.skipControl === true && others.length ? others
           : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false,
               ...(declared?.comparison && (!declared.version || declared.version === current.id) ? { comparison: declared.comparison } : {}),
-              ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}) }, ...others];
+              ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}),
+              ...(declared?.slots !== undefined && (!declared.version || declared.version === current.id) ? { slots: declared.slots } : {}) }, ...others];
         if (plan.groups.some((g: Data) => !d.versions.some((v: Data) => v.id === g.version))) add('groupVersion', 'Unknown group version', 'iterate', 'version');
+        const slotIssue = slotPlanIssue(d, plan);
+        if (slotIssue) add('slots', slotIssue, 'prepare', 'plan', 'all', { detail: slotIssue });
         // First start initializes the control's variables from its declared group. Check
         // against that same projected baseline without writing into the stored version.
         const baseline = { ...d, versions: d.versions.map((v: Data) => v === current ? { ...v, vars } : v) };

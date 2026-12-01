@@ -1,4 +1,5 @@
 import { formatBrief, parseBrief } from './brief.js';
+import { storeSlots } from './slots.js';
 import { hypothesisBatchIssue, importHypotheses } from './hypotheses.js';
 import { randomUUID } from 'node:crypto';
 import { createFixtures, RSI_CP_INIT } from './fixtures.js';
@@ -203,14 +204,15 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
     if (parsed) d.policy.schedule = parsed;
   }
   if (section === 'design' && submission.specification) {
-    const { tiers, scenarios } = submission.specification;
+    const { tiers, scenarios, slots } = submission.specification;
     if (tiers) d.policy.tiers = structuredClone(tiers);
     if (scenarios) d.policy.scenarios = [...scenarios];
+    if (slots !== undefined) storeSlots(d, slots);
   }
   if (!moved && submission.hypotheses?.length) importHypotheses(d, submission.hypotheses, execution.by, now, 'initialization');
   if (submission.upcoming) {
     // A preparation plan cannot grant the owner's one-cycle runtime binding.
-    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, ...plan } = submission.upcoming;
+    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotPolicy: _dropSlots, ...plan } = submission.upcoming;
     d.prep = d.prep.filter(p => p.id !== `${d.objective.id}-rerun-skipped`);
     const inherited = d.upcoming?.hypothesisIds ?? d.rounds.at(-1)?.decision?.hypothesisIds;
     const variablePrediction = d.upcoming?.requiresExplicitPlan === 'variableDirection' ? d.rounds.at(-1)?.variablePrediction : null;

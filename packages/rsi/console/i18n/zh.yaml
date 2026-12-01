@@ -1447,6 +1447,7 @@ tables:
   collectSkipped: 采集报告 · 未执行
   collectWaiting: 采集报告 · 待部署
   quickTimeout: 单组快测上限（秒）
+  pool: 资源池
   reservedSeeds: 预留种子
   skippedGroup: "{0}已跳过 · {1}"
   skipNamedGroup: "跳过 {0}"

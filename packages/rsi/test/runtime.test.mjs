@@ -5568,3 +5568,234 @@ test('historical plans, measured groups, guardrails and hypothesis categories pr
   assert.match(hypotheses.hypothesisMatrix.args[1], /\| Queue \| — \| Tune queue · Keep the plan comparable \|/);
   assert.ok(!hypotheses.hypothesisMatrix.args[1].includes(fullSummary));
 });
+
+// alpha.144-b: a resource pool runs the groups of one cycle side by side.
+const laneExecutor = `
+import { appendFile, readFile, writeFile } from 'node:fs/promises';
+const [configFile, run, seed] = process.argv.slice(2);
+const config = JSON.parse(await readFile(configFile, 'utf8'));
+await writeFile(run + '/pid', String(process.pid));
+await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'start', at: Date.now() }) + '\\n');
+await new Promise(done => setTimeout(done, config.holdMs ?? 300));
+await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'end', at: Date.now() }) + '\\n');
+if (config.fail === 'always') process.exit(7);
+const penalty = config.slowCard === config.card ? 10 : 0;
+await writeFile(run + '/metrics.json', JSON.stringify({ metrics: { score: (config.base ?? Number(seed)) + (config.delta || 0) - penalty } }));
+`;
+async function laneCommands(f) {
+  await writeFile(join(f.project, 'lane-executor.mjs'), laneExecutor);
+  f.commands.submit = `'${process.execPath}' lane-executor.mjs {config} {run} {seed}`;
+}
+async function laneSpans(f) {
+  const events = (await readFile(join(f.project, 'timeline.ndjson'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  return Object.values(events.reduce((spans, event) => {
+    spans[event.run] ||= { run: event.run, card: event.card };
+    spans[event.run][event.event] = event.at;
+    return spans;
+  }, {}));
+}
+const busiest = (spans) => {
+  const marks = spans.flatMap((span) => [[span.start, 1], [span.end, -1]]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  let current = 0, most = 0;
+  for (const [, step] of marks) { current += step; most = Math.max(most, current); }
+  return most;
+};
+const passedAA = (f, o) => retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].policy.slots.aa = { pass: true, pool: [4, 5] }; });
+
+test('a resource pool runs quick checks side by side, skips a failing group and keeps formal runs one at a time until A/A passes', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await laneCommands(f);
+  await f.initialize(o, { groups: [
+    { id: 'control', label: 'Control', vars: { delta: 0 }, control: true },
+    { id: 'faster', label: 'Faster', vars: { delta: 1 } },
+    { id: 'broken', label: 'Broken', vars: { delta: 2, fail: 'always' } },
+  ], seeds: [11, 23], quick: { vars: { holdMs: 400 }, timeoutSec: 30 } }, { specification: { slots: { key: 'card', pool: [4, 5] } } });
+  const round = await execute(f, o);
+  assert.deepEqual(round.plan.slotPolicy, { key: 'card', pool: [4, 5], formal: 'serial', declared: 'serial', aa: false });
+  assert.equal(round.skipped.broken.stage, 'quick');
+  const spans = await laneSpans(f), quick = spans.filter((span) => span.run.includes('/quick/')), formal = spans.filter((span) => !span.run.includes('/quick/'));
+  assert.equal(quick.length, 3);
+  assert.equal(busiest(quick), 2);
+  assert.ok(quick.every((span) => [4, 5].includes(span.card)));
+  assert.deepEqual(Object.values(round.quick).map((run) => run.slot.length), [1, 1, 1]);
+  assert.equal(formal.length, 4);
+  assert.equal(busiest(formal), 1);
+  assert.ok(formal.every((span) => span.card === 4));
+  const measured = round.runs.filter((run) => run.group !== 'broken');
+  assert.ok(measured.every((run) => JSON.stringify(run.slot) === '[4]' && JSON.stringify(run.env.slot) === '[4]'), JSON.stringify(measured.map((run) => run.slot)));
+  assert.equal(JSON.parse(await readFile(join(measured[0].directory, 'config.json'), 'utf8')).card, 4);
+  const page = (stage) => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, expSec: 'execute', selO: `${o.id}/v1>c1.${stage}` });
+  const prep = await page('prep'), collect = await page('collect');
+  assert.equal(prep.cycle.preparation.pool.args[0], 'card ← 4, 5 · 正式运行逐个');
+  assert.ok(prep.cycle.quickRows.every((row) => /^card=[45]( · |$)/.test(row.detail) && /^card=[45]$/.test(row.slotText)), JSON.stringify(prep.cycle.quickRows));
+  assert.ok(collect.cycle.runs.every((run) => run.group === 'broken' || run.slotText === 'card=4'));
+});
+
+test('after a valid A/A record formal runs fill freed cards in plan order, and a paired order stays one at a time', async (t) => {
+  for (const order of [undefined, 'interleaved']) await t.test(order ? 'paired order' : 'grouped order', async (t) => {
+    const f = await fixture(t), o = await f.create();
+    await laneCommands(f);
+    await f.initialize(o, { groups: [
+      { id: 'control', label: 'Control', vars: { delta: 0, holdMs: 300 }, control: true },
+      { id: 'long', label: 'Long', vars: { delta: 1, holdMs: 1500 } },
+      { id: 'short', label: 'Short', vars: { delta: 2, holdMs: 300 } },
+    ], seeds: [11], ...(order ? { order } : {}) }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+    await passedAA(f, o);
+    const round = await execute(f, o);
+    const spans = await laneSpans(f), of = (group) => spans.find((span) => span.run.endsWith(`/${group}-s11`));
+    if (order) {
+      assert.equal(round.plan.slotPolicy.formal, 'serial');
+      assert.equal(round.plan.slotPolicy.paired, true);
+      assert.equal(busiest(spans), 1);
+      return;
+    }
+    assert.equal(round.plan.slotPolicy.formal, 'parallel');
+    assert.equal(busiest(spans), 2);
+    assert.deepEqual(['control', 'long', 'short'].map((group) => of(group).card), [4, 5, 4]);
+    assert.ok(of('short').start >= of('control').end && of('short').start < of('long').end, JSON.stringify(spans));
+  });
+});
+
+test('aborting a cycle stops every lane that runs at once', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await laneCommands(f);
+  await f.initialize(o, { groups: [
+    { id: 'control', label: 'Control', vars: { delta: 0, holdMs: 30000 }, control: true },
+    { id: 'change', label: 'Change', vars: { delta: 1, holdMs: 30000 } },
+  ], seeds: [11] }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+  await passedAA(f, o);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).ok, true);
+  const running = (await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.filter((run) => run.state === 'running').length === 2, 'two lanes')).experiments[o.id].rounds[0];
+  assert.deepEqual(running.runs.map((run) => run.slot[0]).sort(), [4, 5]);
+  const pids = [];
+  for (const run of running.runs) pids.push(await until(() => readFile(join(run.directory, 'pid'), 'utf8').then(Number, () => null), (pid) => pid !== null, 'lane process'));
+  assert.equal((await f.http('POST', { op: 'abortCycle', objective: o.id, reason: 'manual' })).ok, true);
+  const ended = (await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'aborted', 'aborted cycle')).experiments[o.id].rounds[0];
+  assert.ok(ended.runs.every((run) => run.state === 'cancelled'), JSON.stringify(ended.runs.map((run) => run.state)));
+  for (const pid of pids) await until(async () => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } }, (gone) => gone, 'stopped lane process');
+});
+
+test('after a restart, remote jobs left running resume on the resources they were submitted to', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  // Without a cancel command a stopped plugin leaves the remote jobs running, as a crash would.
+  Object.assign(f.commands, asyncExecutor, { get: 'if test -f release-jobs; then sh async-executor.sh get {run} {job}; else printf \'{"state":"running"}\\n\'; fi' });
+  delete f.commands.cancel;
+  await f.initialize(o, { ...plan(), seeds: [11] }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+  await passedAA(f, o);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).ok, true);
+  const submitted = (await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.every((run) => run.jobId), 'both jobs submitted')).experiments[o.id].rounds[0];
+  const cards = Object.fromEntries(submitted.runs.map((run) => [run.id, run.slot]));
+  assert.deepEqual(Object.values(cards).map((slot) => slot[0]).sort(), [4, 5]);
+  await f.activation().stop();
+  assert.ok((await f.read()).experiments[o.id].rounds[0].runs.every((run) => run.jobId && run.state === 'running'));
+  f.start();
+  await writeFile(join(f.project, 'release-jobs'), '1');
+  const round = (await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'resumed jobs completed')).experiments[o.id].rounds[0];
+  assert.deepEqual(Object.fromEntries(round.runs.map((run) => [run.id, run.slot])), cards);
+  for (const run of round.runs) assert.equal((await readFile(join(run.directory, 'submits'), 'utf8')).trim(), '1');
+});
+
+test('the pool status names the formal mode and whether the A/A record still applies', async () => {
+  const { poolStatusText } = await import('../dist/slots.js');
+  const text = (slots) => poolStatusText(slots).args[0];
+  const pool = { key: 'card', pool: [4, 5], formal: 'parallel' };
+  assert.equal(text(pool), 'card ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 未登记');
+  assert.equal(text({ ...pool, aa: { pass: true, pool: [5, 4], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 · 正式运行并发 · A/A 通过（第 1、2 周期）');
+  assert.equal(text({ ...pool, pool: [4, 5, 6], aa: { pass: true, pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5, 6 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池或机器已变');
+  assert.equal(text({ ...pool, machine: 'A5-200', aa: { pass: true, pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 @ A5-200 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池或机器已变');
+  assert.equal(text({ ...pool, aa: { pass: false, pool: [4, 5], soloCycle: 3, parallelCycle: 4 } }), 'card ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 未通过（第 3、4 周期）');
+  assert.equal(poolStatusText(undefined), null);
+});
+
+test('the pool key is a resource: a run on another card keeps the same execution fingerprint', () => {
+  const version = { id: 'v1', commit: null, config: { lr: 1 }, vars: {} }, group = { id: 'change', vars: { lr: 2 } };
+  const on = (plan, card) => executionParameters(version, group, plan, { lr: 2, card, seed: 11 }, 'revision');
+  assert.deepEqual(on({ slotPolicy: { key: 'card' } }, 4), on({ slotPolicy: { key: 'card' } }, 5));
+  assert.notDeepEqual(on({}, 4), on({}, 5));
+});
+
+test('the A/A record is computed from a solo and a parallel cycle, flags a slow card and lapses when the pool changes', async (t) => {
+  for (const slowCard of [9, 5]) await t.test(slowCard === 5 ? 'slow card' : 'even cards', async (t) => {
+    const f = await fixture(t), o = await f.create();
+    await laneCommands(f);
+    const champion = { base: 100, slowCard, holdMs: 300 };
+    const copies = { groups: [{ id: 'control', label: 'Champion', vars: champion, control: true }, { id: 'copy', label: 'Champion copy', vars: champion }] };
+    await f.initialize(o, { ...copies, seeds: [11], slotsAA: 'solo' }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+    const solo = await execute(f, o);
+    assert.equal(solo.plan.slotPolicy.formal, 'serial');
+    assert.equal(solo.plan.slotPolicy.calibration, 'solo');
+    await report(f, o, 'keep');
+    assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+    assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+    await f.prepare(o, { ...copies, seeds: [23], slotsAA: 'parallel' });
+    const parallel = await execute(f, o);
+    assert.equal(parallel.plan.slotPolicy.formal, 'parallel');
+    await report(f, o, 'keep');
+    const recorded = await f.http('POST', { op: 'slotsAA', objective: o.id, soloCycle: 1, parallelCycle: 2 });
+    assert.equal(recorded.ok, true, JSON.stringify(recorded));
+    const { aaValid } = await import('../dist/slots.js');
+    let d = (await f.read()).experiments[o.id];
+    assert.equal(d.policy.slots.aa.pass, slowCard !== 5);
+    assert.equal(d.policy.slots.aa.threshold, 3);
+    assert.deepEqual(d.policy.slots.aa.cards.map((card) => [card.slot[0], card.within]).sort(), [[4, true], [5, slowCard !== 5]]);
+    assert.equal(aaValid(d.policy.slots), slowCard !== 5);
+    if (slowCard === 5) return;
+    assert.equal((await f.http('POST', { op: 'slots', objective: o.id, slots: { key: 'card', pool: [4, 5, 6], formal: 'parallel' } })).ok, true);
+    d = (await f.read()).experiments[o.id];
+    assert.equal(d.policy.slots.aa.pass, true);
+    assert.equal(aaValid(d.policy.slots), false);
+    assert.equal((await f.http('POST', { op: 'slotsAA', objective: o.id, soloCycle: 2, parallelCycle: 1 })).status, 409);
+  });
+});
+
+test('lanes of one cycle clean an earlier orphaned job once instead of racing on it', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  // An old job can be cancelled once; a second cancel of the same job fails, as many schedulers do.
+  Object.assign(f.commands, asyncExecutor, {
+    get: 'if test -f done-jobs; then sh async-executor.sh get {run} {job}; else printf \'{"state":"running"}\\n\'; fi',
+    cancel: 'test -f allow-cancel && ! test -f {run}/cancelled && sh async-executor.sh cancel {run} {job}',
+  });
+  await f.initialize(o, { ...plan(), seeds: [11], quick: { vars: {}, timeoutSec: 60 } }, { specification: { slots: { key: 'card', pool: [4, 5] } } });
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).ok, true);
+  await until(f.read, (s) => Object.values(s.experiments[o.id].rounds[0]?.quick || {}).every((run) => run.jobId), 'first quick jobs submitted');
+  assert.equal((await f.http('POST', { op: 'abortCycle', objective: o.id, reason: 'manual' })).ok, true);
+  const first = (await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'aborted', 'first cycle aborted')).experiments[o.id].rounds[0];
+  const orphans = Object.values(first.quick).filter((run) => run.jobId);
+  assert.equal(orphans.length, 2);
+  await writeFile(join(f.project, 'allow-cancel'), '1');
+  assert.equal((await f.http('POST', { op: 'life', action: 'resume', objective: o.id })).status, 200);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).ok, true);
+  const second = (await until(f.read, (s) => {
+    const round = s.experiments[o.id].rounds[1];
+    return round && (round.state === 'interrupted' || Object.values(round.quick || {}).every((run) => run.jobId));
+  }, 'second quick jobs submitted or blocked')).experiments[o.id].rounds[1];
+  assert.notEqual(second.state, 'interrupted', JSON.stringify(Object.values(second.quick).map((run) => run.error?.raw)));
+  await writeFile(join(f.project, 'done-jobs'), '1');
+  const d = (await until(f.read, (s) => ['evaluating', 'interrupted'].includes(s.experiments[o.id].rounds[1]?.state), 'second cycle settled')).experiments[o.id];
+  assert.equal(d.rounds[1].state, 'evaluating', JSON.stringify(Object.values(d.rounds[1].quick).map((run) => run.error)));
+  assert.ok(Object.values(d.rounds[1].quick).every((run) => run.state === 'done'));
+  assert.ok(d.rounds[0].runs.concat(Object.values(d.rounds[0].quick)).every((run) => !run.jobId));
+  for (const orphan of orphans) assert.equal((await readFile(join(orphan.directory, 'cancelled'), 'utf8')).trim(), orphan.jobId);
+});
+
+test('a probe of another objective runs between the lanes of a running cycle instead of waiting for the whole cycle', async (t) => {
+  const f = await fixture(t), a = await f.create(), b = await f.create();
+  await laneCommands(f);
+  await f.initialize(a, { groups: [
+    { id: 'control', label: 'Control', vars: { delta: 0, holdMs: 1000 }, control: true },
+    { id: 'change', label: 'Change', vars: { delta: 1, holdMs: 1000 } },
+  ], seeds: [11, 23, 37, 41, 53, 67, 71, 83] }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+  await passedAA(f, a);
+  // The second objective's preflight marks the moment its probe runs.
+  f.commands.preflight = `'${process.execPath}' -e "require('fs').appendFileSync('timeline.ndjson', JSON.stringify({ run: process.argv[1] || 'probe', event: 'probe', at: Date.now() }) + '\\n')" {run} && test -f simulate.mjs`;
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: a.id })).ok, true);
+  await until(f.read, (s) => s.experiments[a.id].rounds[0]?.runs.filter((run) => run.state === 'running').length === 2, 'two lanes');
+  await f.initialize(b, plan());
+  await until(f.read, (s) => s.experiments[a.id].rounds[0].state === 'evaluating', 'first objective finished');
+  const probe = (await readFile(join(f.project, 'timeline.ndjson'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line)).find((event) => event.event === 'probe');
+  const spans = (await laneSpans(f)).filter((span) => span.run.includes(a.id));
+  assert.ok(probe, 'probe ran');
+  assert.equal(spans.length, 16);
+  assert.ok(spans.every((span) => span.end <= probe.at || span.start >= probe.at), 'the probe shared the machine with a lane');
+  assert.ok(spans.some((span) => span.start >= probe.at), 'the probe waited for the whole cycle');
+});

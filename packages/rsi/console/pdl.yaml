@@ -2191,6 +2191,9 @@ views:
                   of: $.exp.nextPreparation.quick
                   fmt: num
                 when: $.exp.nextPreparation.quick
+              - k: t:rsi.tables.pool
+                v: $.exp.nextPreparation.pool
+                when: $.exp.nextPreparation.pool
       - type: each
         from:
           - {}
@@ -2683,6 +2686,9 @@ views:
                           of: $.exp.cycle.preparation.timeoutSec
                           fmt: num
                         when: $.exp.cycle.preparation.timeoutSec
+                      - k: t:rsi.tables.pool
+                        v: $.exp.cycle.preparation.pool
+                        when: $.exp.cycle.preparation.pool
                   - type: notice
                     when: $.exp.cycle.preparation.governance
                     tone: warn
@@ -2695,7 +2701,7 @@ views:
                     row:
                       layout: two
                       title: "@label"
-                      sub: "@error"
+                      sub: "@detail"
                       cols:
                         - v:
                             status:
@@ -2995,6 +3001,8 @@ views:
                               - text: "@jobId"
                                 mono: true
                                 when: "@jobId"
+                              - text: "@slotText"
+                                when: "@slotText"
                               - text: "@env.hw"
                                 when: "@env.hw"
                               - text: "@durationText"

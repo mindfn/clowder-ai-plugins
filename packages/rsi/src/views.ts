@@ -1,4 +1,5 @@
 import { hypothesisMatrix, measurementTables, preparationTable } from './cycle-tables.js';
+import { frozenPoolText, poolStatusText, slotText } from './slots.js';
 import { executionRuns, pendingRun, quickRuns } from './quick.js';
 import { activeGroups, canSkipGroup, controlSkipped, groupSkip } from './groups.js';
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
@@ -988,6 +989,7 @@ function exp(): any {
       durationText: u.state === 'running' && durMs != null ? `已跑 ${fmtDuration(durMs)}` : fmtDuration(durMs),
       command: renderRunCommand(x, g, u),
       commitShort,
+      slotText: slotText(u.slot, x.plan.slotPolicy?.key),
       jobId: u.jobId || '',
       directory: u.directory || '',
       errorBrief: u.error?.raw ? clipLine(u.error.raw, 120) : '',
@@ -1522,6 +1524,7 @@ function exp(): any {
         seeds: (r.plan.seeds || []).join(', '), reserved: (r.plan.reservedSeeds || []).join(', '),
         tier: r.plan.tierRule?.label || r.tier || r.plan.tier || (r.plan.baseline ? 'baseline' : 'confirm'),
         timeoutSec: r.plan.quick?.timeoutSec,
+        pool: frozenPoolText(r.plan.slotPolicy),
         canGovern: canGovernPreparation(d, r), governance: r.prepGovernance,
       },
       measurements: currentStep === 'collect' ? measurementTables(d, r) : null,
@@ -1538,7 +1541,8 @@ function exp(): any {
       groups: cycleGroups,
       quickRows: quickRuns(r).map(run => ({
         label: r.plan.groups.find((g: Data) => g.id === run.group)?.label || run.group,
-        state: run.state, error: run.error?.raw ? clipLine(run.error.raw, 180) : '',
+        state: run.state, error: run.error?.raw ? clipLine(run.error.raw, 180) : '', slotText: slotText(run.slot, r.plan.slotPolicy?.key),
+        detail: [slotText(run.slot, r.plan.slotPolicy?.key), run.error?.raw ? clipLine(run.error.raw, 180) : ''].filter(Boolean).join(' · '),
       })),
       absoluteOnly: controlSkipped(r),
       canRerunSkipped: !!o.projectPath && canStageSkippedRerun(d, r),
@@ -1968,7 +1972,7 @@ function exp(): any {
     hitRate: { hit: preds.filter(function (p: any): any { return p.result === 'hit'; }).length, all: preds.filter(function (p: any): any { return p.result !== 'unresolved'; }).length },
     versions: tree.rows, ver: ver, step: currentStep, detailStage: prepStage ? 'versionPrep' : currentStep, prepStage, candidate: d.candidate ? d.candidate.version : null,
     cycle: cycleView,
-    nextPreparation: readiness && !readiness.runningCycle && !readiness.abortingCycle && !d.upcoming?.requiresExplicitPlan && d.upcoming?.groups?.length ? { table: preparationTable(d, d.upcoming), seeds: d.upcoming.seeds.join(', '), quick: d.upcoming.quick?.timeoutSec } : null,
+    nextPreparation: readiness && !readiness.runningCycle && !readiness.abortingCycle && !d.upcoming?.requiresExplicitPlan && d.upcoming?.groups?.length ? { table: preparationTable(d, d.upcoming), seeds: d.upcoming.seeds.join(', '), quick: d.upcoming.quick?.timeoutSec, pool: poolStatusText(d.policy.slots) } : null,
     executorRevisions, executorRevisionView: { revisions: executorRevisions }, versionRevisions: revisions, versionRevisionView: { revisions },
     nodeData: selectedVersionData ? [{ blocks: selectedVersionData }] : cycleView?.stageData || [],
     prep: { needYou: needYou, steps: slimPrepSteps, dagNodes: dagNodes, visibleSteps: slimPrepSteps.filter((s: Data) => s.visible), ready: readyInfo, activeKey: activeKey, showAll: showAll }, executor: d.executor && Object.assign({}, d.executor, { ops: executorOpsOf(d.executor) }), members: o.projectPath ? d.members.filter(function (m: any): any { return m.catId; }) : d.members, roleMembers: o.projectPath ? d.members.filter(function (m: any): any { return m.catId && m.role !== 'analyze'; }) : d.members, execStages, discussion: d.members.filter(function (m: any): any { return m.role === 'analyze' && m.catId; }).map(function (m: any): any { return { id: m.catId, name: m.name }; }), memberIds: { prepare: (d.members.find(function (m: any): any { return m.role === 'prepare'; }) || {}).catId, evaluate: (d.members.find(function (m: any): any { return m.role === 'evaluate'; }) || {}).catId, iterate: (d.members.find(function (m: any): any { return m.role === 'iterate'; }) || {}).catId }, policy: policyOf(d, o, schedNow), policyEditor: policyEditorOf(d, schedNow), metrics: d.metrics,
