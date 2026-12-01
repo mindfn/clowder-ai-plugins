@@ -1,5 +1,5 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
-import { gateCompare } from './workload.js';
+import { candidateSourceIssue, gateCompare, workloadChange } from './workload.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -903,17 +903,30 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const winnerGroup = round.plan.groups.find((g: Data) => g.id === wins[0]?.group);
   const currentEvidence = !d.policy.tiers || winnerGroup && tierEvidence({ ...d, rounds: [concludedRound] },
     { ...round.plan, groups: [winnerGroup] }, round.tier, undefined, round.runs).includes(round.n);
-  const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0], candidate = d.candidate;
+  const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0];
+  // A candidate elected across workloads (before the workload check existed) is no evidence: it is
+  // dropped without rejecting its version, and this cycle may elect a valid one again.
+  const voidedReason = !isExplore && !round.aborted ? candidateSourceIssue(d, d.candidate) : null;
+  const voided = voidedReason ? d.candidate : undefined;
+  if (voided) {
+    delete d.candidate;
+    const stale = d.versions.find((v: Data) => v.id === voided.version);
+    if (stale?.status === 'candidate') stale.status = 'proposed';
+  }
+  const candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
   const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
-    const missing = !group || !compared.comparable || !!groupSkip(round, group.id) || activeRuns(round).some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
+    const source = d.rounds.find((r: Data) => r.n === candidate.cycle), sourceGroup = source?.plan?.groups?.find((g: Data) => g.id === candidate.id);
+    // A re-test that is not comparable here, or not on the candidate's own workload, says nothing either way.
+    const workload = group ? compared.groups.find((g: Data) => g.group === group.id)?.workload || (source ? workloadChange(source, sourceGroup, round, group) : null) : null;
+    const missing = !group || !compared.comparable || !!workload || !!groupSkip(round, group.id) || activeRuns(round).some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
     const holds = !missing && group && winner?.group === group.id && round.plan.seeds.every((s: number) => !candidate.seeds.includes(s))
       && (!d.policy.tiers || tierEvidence(d, { ...round.plan, groups: activeGroups(round) }, round.tier, undefined, activeRuns(round)).includes(candidate.cycle));
-    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n };
+    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n, ...(workload ? { reason: workload } : {}) };
     if (holds) {
       let version = d.versions.find((v: Data) => v.id === candidate.version);
       if (version.id === d.objective.currentVersion) {
@@ -935,7 +948,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       delete d.candidate;
     }
     const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
-    const selected = group || d.rounds.find((r: Data) => r.n === candidate.cycle)?.plan?.groups.find((g: Data) => g.id === candidate.id);
+    const selected = (!workload && group) || sourceGroup || group;
     d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), ...(missing && selected ? [{ ...selected, control: false, confirm: true }] : [])], seeds: freshSeeds(d, confirmSeedCount) };
   } else if (winner) {
     const group = round.plan.groups.find((g: Data) => g.id === winner.group);
@@ -946,6 +959,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
     d.upcoming = { ...basePlan, tier: round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds: freshSeeds(d, confirmSeedCount) };
   } else d.upcoming = { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  if (voided) confirmation = { ...(confirmation || { status: 'voided', version: voided.version, cycle: round.n }), voided: { version: voided.version, cycle: voided.cycle, reason: voidedReason } };
   round.confirmation = confirmation;
   round.stageMembers ||= {};
   round.stageMembers.eval = { catId: member.catId, name: member.name };
@@ -968,7 +982,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     else d.objective.state = 'pending';
   }
   const interval = confirmation?.interval;
-  const outcome = confirmation ? `\n\n${confirmation.status === 'candidate' ? '候选：下一周期换新种子确认赢家，默认版本保持当前对照。' : confirmation.status === 'confirmed' ? `确认赢家，采用 ${confirmation.version}：${short(interval.mean)} ± ${interval.spread == null ? '无法估计' : short(interval.spread)}。` : confirmation.status === 'insufficient' ? '复验环境失败，证据不足；保留候选，下周期换新种子继续确认。' : '复验未保持改善，保留当前默认版本。'}` : '';
+  const outcome = confirmation ? `\n\n${confirmation.voided ? `原候选 ${confirmation.voided.version}（第 ${confirmation.voided.cycle} 周期）作废、不判淘汰：${confirmation.voided.reason}。` : ''}${confirmation.status === 'candidate' ? '候选：下一周期换新种子确认赢家，默认版本保持当前对照。' : confirmation.status === 'confirmed' ? `确认赢家，采用 ${confirmation.version}：${short(interval.mean)} ± ${interval.spread == null ? '无法估计' : short(interval.spread)}。` : confirmation.status === 'insufficient' ? (confirmation.reason ? `复验证据不足：${confirmation.reason}；保留候选，下周期按候选原条件复验。` : '复验环境失败，证据不足；保留候选，下周期换新种子继续确认。') : confirmation.status === 'voided' ? '本周期没有可确认的胜出。' : '复验未保持改善，保留当前默认版本。'}` : '';
   // A conclusion that stops the objective asks for no direction; its stop card follows it.
   // Nor does one that leaves a winner to confirm: the next cycle is the confirmation whatever is picked.
   round.report.outcome = outcome;

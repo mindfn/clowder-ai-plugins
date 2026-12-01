@@ -1,5 +1,5 @@
 import { executionRuns } from './quick.js';
-import { referenceOf, workloadMismatch } from './workload.js';
+import { candidateSourceIssue } from './workload.js';
 import { recordAA, storeSlots, validateSlots } from './slots.js';
 import { activeGroups } from './groups.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
@@ -1055,8 +1055,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       const previous = d.objective.currentVersion;
       const isCandidatePromote = !!candidate && candidate.version === version.id;
       // A candidate recorded before the workload check existed is checked again before it is adopted.
-      const candidateRound = isCandidatePromote ? d.rounds.find((r: Data) => r.n === candidate.cycle) : undefined;
-      const candidateWorkload = candidateRound && workloadMismatch(candidateRound, candidateRound.plan?.groups?.find((g: Data) => g.id === candidate.id), referenceOf(candidateRound));
+      const candidateWorkload = isCandidatePromote ? candidateSourceIssue(d, candidate) : null;
       if (candidateWorkload) {
         return { error: `候选版本 ${candidate.version} 在第 ${candidate.cycle} 周期与参照组${candidateWorkload}，不能采用；请在同一负载下复验。`, status: 409 };
       }

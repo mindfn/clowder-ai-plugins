@@ -10,15 +10,30 @@ export function workloadOf(round: Data, group: Data | undefined): Workload {
   return { dataset: dataset || null, spec: spec || null };
 }
 
-// Groups measured on different workloads are never compared: a "win" there changed the test,
-// not the method. A workload written for only one of the two groups is a difference too.
-export function workloadMismatch(round: Data, group: Data | undefined, reference: Data | undefined): string | null {
-  if (!group || !reference || group.id === reference.id) return null;
-  const a = workloadOf(round, group), b = workloadOf(round, reference);
+function difference(a: Workload, b: Workload): string | null {
   const differs = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter(key => a[key] !== b[key]);
   return differs.length
     ? `不同负载，不比较（${differs.map(key => `${LABELS[key]}：${a[key] ?? '未写'} 对 ${b[key] ?? '未写'}`).join('；')}）`
     : null;
+}
+
+// Groups measured on different workloads are never compared: a "win" there changed the test,
+// not the method. A workload written for only one of the two groups is a difference too.
+export function workloadMismatch(round: Data, group: Data | undefined, reference: Data | undefined): string | null {
+  if (!group || !reference || group.id === reference.id) return null;
+  return difference(workloadOf(round, group), workloadOf(round, reference));
+}
+
+// Evidence carried from one cycle into another (a candidate's re-test, a lower tier's win) must
+// come from the same workload. A plan not yet run is passed as { plan }.
+export function workloadChange(from: Data, fromGroup: Data | undefined, to: Data, toGroup: Data | undefined): string | null {
+  return difference(workloadOf(from, fromGroup), workloadOf(to, toGroup));
+}
+
+// A candidate is evidence only if the arm it was elected from was comparable with its own cycle's reference.
+export function candidateSourceIssue(d: Data, candidate: Data | undefined): string | null {
+  const source = candidate && d.rounds?.find((r: Data) => r.n === candidate.cycle);
+  return source ? workloadMismatch(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id), referenceOf(source)) : null;
 }
 
 // The group a cycle's whole-round comparison was measured against.

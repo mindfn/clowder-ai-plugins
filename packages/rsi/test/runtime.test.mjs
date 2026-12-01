@@ -6076,3 +6076,74 @@ test('a group on the same test set, written out or inherited from the plan, is s
   assert.equal(promoted.ok, true, JSON.stringify(promoted));
   assert.equal((await f.read()).experiments[o.id].objective.currentVersion, 'v2');
 });
+
+test('a candidate elected across workloads is voided, not confirmed, and the next valid win starts over', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, workloadPlan('64 token'));
+  await registerSkipTestVersion(f, o);
+  await execute(f, o); await report(f, o, 'keep');
+  // A candidate recorded before the workload check existed.
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id], prior = d.rounds[0];
+    const entry = prior.report.compare.groups.find(g => g.group === 'change');
+    Object.assign(entry, { delta: 8, eligible: true, beatsControl: true });
+    delete entry.workload;
+    d.candidate = { ...prior.plan.groups.find(g => g.id === 'change'), cycle: 1, seeds: [...prior.plan.seeds], against: 'v1' };
+    d.versions.find(v => v.id === 'v2').status = 'candidate';
+    d.upcoming = { ...d.upcoming, comparison: { dataset: 'LoCoMo' }, tier: 'confirm',
+      groups: workloadPlan('LoCoMo').groups.map(g => g.control ? g : { ...g, confirm: true }) };
+  });
+  await decide(f, o);
+  await execute(f, o);
+  const outcome = await report(f, o, 'keep');
+  assert.equal(outcome.confirmation.status, 'candidate', JSON.stringify(outcome.confirmation));
+  assert.deepEqual(outcome.confirmation.voided, { version: 'v2', cycle: 1, reason: '不同负载，不比较（测试集：64 token 对 LoCoMo）' });
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.objective.currentVersion, 'v1');
+  assert.equal(d.candidate.cycle, 2, 'the same-workload win of cycle 2 is the new candidate');
+  assert.equal(d.versions.find(v => v.id === 'v2').status, 'candidate');
+  assert.match(d.rounds[1].report.outcome || JSON.stringify(d.rounds[1].report), /原候选 v2（第 1 周期）作废、不判淘汰/);
+});
+
+test('a re-test on another workload is insufficient evidence: the candidate stays and is re-tested on its own workload', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, workloadPlan('LoCoMo'));
+  await registerSkipTestVersion(f, o);
+  await execute(f, o); await report(f, o, 'keep');
+  assert.equal((await f.read()).experiments[o.id].candidate?.cycle, 1);
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    state.experiments[o.id].upcoming.groups.find(g => g.confirm).comparison = { dataset: '64 token' };
+  });
+  await decide(f, o);
+  await execute(f, o);
+  const outcome = await report(f, o, 'keep');
+  assert.equal(outcome.confirmation.status, 'insufficient', JSON.stringify(outcome.confirmation));
+  assert.equal(outcome.confirmation.reason, '不同负载，不比较（测试集：64 token 对 LoCoMo）');
+  let d = (await f.read()).experiments[o.id];
+  assert.equal(d.candidate?.cycle, 1);
+  assert.equal(d.versions.find(v => v.id === 'v2').status, 'candidate', 'an incomparable re-test rejects nothing');
+  assert.equal(d.upcoming.groups.find(g => g.confirm)?.comparison?.dataset, 'LoCoMo', 'the next re-test uses the candidate’s own workload');
+  await decide(f, o);
+  await execute(f, o);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
+  d = (await f.read()).experiments[o.id];
+  assert.equal(d.objective.currentVersion, 'v2');
+});
+
+test('a lower tier’s win counts only for a target on the same workload', async () => {
+  const { tierEvidence } = await import('../dist/tiers.js');
+  const metrics = { version: 'E1', items: [{ id: 'score', dir: 'up' }] };
+  const screen = { id: 'screen', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false }, confirm = { ...screen, id: 'confirm', promoteFrom: 'screen' };
+  const version = { id: 'v1', commit: null, config: {}, vars: {} };
+  const target = { id: 'target', version: 'v1', vars: { delta: 8 } }, control = { id: 'control', control: true, version: 'v1', vars: { delta: 0 } };
+  const plan = { tier: 'screen', tierRule: screen, comparison: { dataset: 'LoCoMo' }, hypothesisIds: ['h'], groups: [control, target], seeds: [1] };
+  const parameters = executionParameters(version, target, plan, { delta: 8, seed: 1 }, null);
+  const d = { policy: { tiers: [screen, confirm] }, metrics, versions: [version], objective: { currentVersion: 'v1' },
+    rounds: [{ n: 1, tier: 'screen', state: 'done', hypothesisIds: ['h'], metrics, plan,
+      runs: [control, target].map(g => ({ group: g.id, state: 'done', seed: 1, evidence: true, parameters })),
+      report: { verdict: 'keep', compare: { against: 'control', groups: [{ group: 'target', eligible: true, beatsControl: true }] } } }] };
+  const evidence = (comparison) => tierEvidence(d, { ...plan, tier: 'confirm', comparison }, 'screen');
+  assert.deepEqual(evidence({ dataset: 'LoCoMo' }), [1]);
+  assert.deepEqual(evidence({ dataset: '64 token' }), []);
+  assert.deepEqual(evidence({ dataset: 'LoCoMo', spec: '512 token' }), []);
+});
