@@ -10,6 +10,7 @@ import { act } from './actions.js';
 import { clipTitle, submitInitStep, enqueue, kick, mention, message, prepSettled, stepMemberOf, STOP_TARGET, syncObjective } from './init.js';
 import { abandonRepair, buildCloseoutReport, conclude, comparison, controlGroup, cycleLibrary, explicitSeedIssue, freshSeeds, notifyAwaitingCycleVars, propose, resolveRsiParent, RUN_ORDERS, type RunOrder, validOrder, validateReservedSeeds, validPlan } from './cycles.js';
 import { roundMetrics, sliceMatrix, validateSliceSpecs } from './compare.js';
+import { currentDeliveryJudgment, deliveryCriterionIssue } from './delivery.js';
 import { parseScheduleText } from './schedule.js';
 import { record, text } from './store.js';
 import type { Data, Experiment, PrepItem, RsiState, Section, ToolContext } from './types.js';
@@ -407,6 +408,8 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     return { error: '同一主指标不能同时设置 minDelta 和 margin：请选择最小有效提升或非劣效容差。' };
   const sliceSpecErr = section === 'rules' ? validateSliceSpecs(input.metrics.slices) : null;
   if (sliceSpecErr) return { error: sliceSpecErr };
+  const deliveryIssue = section === 'rules' ? deliveryCriterionIssue(input.metrics) : null;
+  if (deliveryIssue) return { error: deliveryIssue };
   // A real objective's stop target names a metric; step 4 must define it, or the target could never be checked.
   const stopMetric = section === 'rules' && d.objective.projectPath && STOP_TARGET.exec(d.objective.stop?.target || '')?.[1].trim();
   if (stopMetric && !input.metrics.items.some((m: Data) => m.id === stopMetric || m.name === stopMetric))
@@ -638,7 +641,9 @@ function projectStatus(d: Experiment, input: Data): Data {
       round: briefRound,
     };
   }
-  const round = targetRound ? { ...summarizeRound(targetRound), dataNodes: cycleDataNodes(d.versions, targetRound), tier: targetRound.tier ?? null, scenario: targetRound.scenario ?? null, hypothesisIds: targetRound.hypothesisIds || [] } : null;
+  const delivery = targetRound && currentDeliveryJudgment(roundMetrics(d, targetRound), targetRound);
+  const round = targetRound ? { ...summarizeRound(targetRound), dataNodes: cycleDataNodes(d.versions, targetRound), tier: targetRound.tier ?? null, scenario: targetRound.scenario ?? null, hypothesisIds: targetRound.hypothesisIds || [],
+    ...(delivery ? { delivery, deliveryReviews: targetRound.deliveryReviews || [] } : {}) } : null;
   return {
     objective: {
       id: d.objective.id,

@@ -1459,5 +1459,14 @@ tables:
   fixReason: 阻塞原因
   variableOnly: 已跳过治理迭代。所选方向只调变量，下一周期沿用已有版本。
   guardrails: 护栏指标
+  delivery: 交付判定
+  deliveryOriginal: 原交付判定
+  deliveryReview:
+    title: 修改交付限值
+    stat: 实测指标
+    direction: 判定方向
+    threshold: 限值
+    reason: 变更理由
+    confirm: 用现有记录重评
   executionRevisions: 执行修订记录
   revisionCycle: "周期 {0}"

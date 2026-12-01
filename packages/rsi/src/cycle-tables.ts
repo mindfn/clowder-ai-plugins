@@ -64,6 +64,49 @@ export function measurementTables(d: Experiment, round: Data) {
   };
 }
 
+export function deliveryTable(round: Data, scale: Data, delivery: Data) {
+  const { best, table, limits, readouts } = delivery.criterion;
+  const spec = scale.slices?.find((slice: Data) => slice.id === table);
+  const names = new Map<string, Data>((spec?.stats || []).map((stat: Data) => [stat.id, stat]));
+  const heading = [...new Set<string>([best, ...readouts])].map(id => names.get(id));
+  const labels = new Map<string, string>(round.plan.groups.map((group: Data) => [group.id, group.label || group.id]));
+  const limitRows = limits.map((limit: Data, index: number) => {
+    const stat = names.get(limit.stat);
+    return { ...limit, index, label: `${stat?.name ?? limit.stat} ${limit.dir === 'up' ? '≥' : '≤'} ${short(limit.threshold)}${stat?.unit ? ' ' + stat.unit : ''}` };
+  });
+  const render = (english: boolean) => markdownTable([
+    { key: 'group', label: english ? 'Group' : '分组' },
+    ...heading.map((stat, index) => ({ key: `m${index}`, label: stat?.unit ? `${stat.name} (${stat.unit})` : stat?.name || best, align: 'end' as const })),
+    { key: 'coverage', label: english ? 'Measured seeds' : '有效种子' },
+    { key: 'gaps', label: english ? 'Evidence gaps' : '证据缺口' },
+  ], delivery.groups.map((group: Data) => {
+    const issues: Record<string, string> = english
+      ? { pending: 'Pending', skipped: 'Skipped', failed: 'Failed', 'no-evidence': 'No measured evidence', 'missing-curve': 'Curve missing', 'outside-limits': 'No point met the limit' }
+      : { pending: '待测', skipped: '已跳过', failed: '运行失败', 'no-evidence': '没有实测证据', 'missing-curve': '缺少曲线', 'outside-limits': '无达标测点' };
+    const gaps = group.seeds.filter((seed: Data) => seed.status !== 'measured').map((seed: Data) => {
+      const detail = seed.status === 'missing-points' ? seed.missing.map((point: Data) =>
+        `${point.at} · ${point.stats.map((id: string) => names.get(id)?.name ?? id).join(', ')} ${english ? 'missing' : '缺值'}`).join(' · ')
+        : issues[seed.status];
+      return `seed ${seed.seed} · ${detail}`;
+    }).join(' / ');
+    return {
+      group: labels.get(group.group) ?? '',
+      coverage: `${group.stats[best].n}/${group.seeds.length}`,
+      gaps,
+      ...Object.fromEntries(heading.map((stat, index) => {
+        const cell = group.stats[stat?.id || best];
+        return [`m${index}`, cell.mean == null ? null : `${short(cell.mean)}${cell.sd == null ? '' : ' ± ' + short(cell.sd)}`];
+      })),
+    };
+  }));
+  return {
+    target: limitRows.map((limit: Data) => limit.label).join(' · '),
+    limits: limitRows,
+    stats: [...names.values()].map(stat => ({ v: stat.id, label: stat.unit ? `${stat.name} (${stat.unit})` : stat.name })),
+    table: localize(render(false), render(true)),
+  };
+}
+
 export function hypothesisMatrix(categories: Data[]) {
   if (!categories.length) return '';
   const stages = ['active', 'queued', 'closed', 'parked'];

@@ -1,4 +1,5 @@
-import { hypothesisMatrix, measurementTables, preparationTable } from './cycle-tables.js';
+import { deliveryTable, hypothesisMatrix, measurementTables, preparationTable } from './cycle-tables.js';
+import { currentDeliveryJudgment } from './delivery.js';
 import { frozenPoolText, poolStatusText, slotText } from './slots.js';
 import { executionRuns, pendingRun, quickRuns } from './quick.js';
 import { activeGroups, canSkipGroup, controlSkipped, groupSkip } from './groups.js';
@@ -1517,6 +1518,16 @@ function exp(): any {
       version: entry.version, issue: entry.issue, blocks: dataBlockViews(entry.data, roundEvalPick),
     })).filter((entry: Data) => entry.blocks || entry.issue);
     const revision = revisionFor(r) ? versionRevisions(d.versions.find((v: Data) => v.id === r.govRevision.version)).find((item: Data) => item.rev === r.govRevision.rev) : null;
+    const evaluationScale = currentStep === 'eval' ? roundMetrics(d, r) : null;
+    const delivery = evaluationScale && currentDeliveryJudgment(evaluationScale, r);
+    const original = r.report?.compare?.delivery;
+    const deliveryView = evaluationScale && delivery ? {
+      ...deliveryTable(r, evaluationScale, delivery),
+      version: delivery.version,
+      canReview: !!o.projectPath && r.state === 'done' && !!original && !evaluationScale.fallback,
+      original: original && original.version !== delivery.version ? deliveryTable(r, evaluationScale, original) : null,
+      reviews: (r.deliveryReviews || []).map((review: Data, index: number) => ({ revision: index + 2, reason: review.reason, at: review.at })),
+    } : null;
     return Object.assign({}, rRest, {
       stageData,
       preparation: {
@@ -1528,6 +1539,7 @@ function exp(): any {
         canGovern: canGovernPreparation(d, r), governance: r.prepGovernance,
       },
       measurements: currentStep === 'collect' ? measurementTables(d, r) : null,
+      delivery: deliveryView,
       governanceSkipped: r.govSkipped,
       revision, revisionView: revision && { revisions: [revision] },
       report: cycleReportSlim,
