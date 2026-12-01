@@ -694,6 +694,7 @@ test('a variable direction goes through preparation on the same version and chec
   await f.prepare(o, { groups: [
     { id: 'control', label: 'Control', vars: { delta: 0 }, control: true },
     { id: 'change', label: 'Change', version: 'v1', vars: { delta: 10 } },
+    { id: 'alternate', label: 'Alternate', version: 'v1', vars: { delta: 20 } },
   ], seeds: [24, 25] });
   const second = await execute(f, o);
   await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
@@ -701,8 +702,9 @@ test('a variable direction goes through preparation on the same version and chec
     options: [{ k: 'confirm', title: 'Confirm', why: 'Won', cites: [`${o.id}-cycle-1`] }] }, 'cat-b5ddoo9l', o.thread)).ok, true);
   d = (await f.read()).experiments[o.id];
   assert.deepEqual(d.rounds[1].report.predictions.map((p) => [p.result, p.actual, p.expect]), [['hit', 'score +10', 'score +5 ~ +15']]);
+  assert.match(d.rounds[1].report.predictions[0].text, /Change$/);
   assert.equal(d.versions.length, 1);
-  assert.deepEqual(d.rounds[1].plan.groups.map(g => g.version), ['v1', 'v1']);
+  assert.deepEqual(d.rounds[1].plan.groups.map(g => g.version), ['v1', 'v1', 'v1']);
   const page = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
   assert.deepEqual(page.hitRate, { hit: 1, all: 1 });
   assert.ok(page.trend.every((x) => String(x.value).length <= 7));
@@ -5417,6 +5419,81 @@ test('experiment preparation is visible while quick checks run and routes blocke
   assert.equal(ended.objective.state, 'paused');
 });
 
+test('preparation execution repair follows the failed control checkout instead of the tested version', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\nattempts-*\n');
+  git(f.project, 'init', '-b', 'main');
+  git(f.project, 'config', 'user.name', 'Fixture');
+  git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+  const commitAll = (message) => {
+    git(f.project, 'add', '.');
+    git(f.project, 'commit', '-m', message);
+    return git(f.project, 'rev-parse', 'HEAD');
+  };
+  const control = commitAll('Baseline fixture');
+  await writeFile(join(f.project, 'candidate.txt'), 'Candidate');
+  const candidate = commitAll('Candidate');
+  const o = await f.create();
+  f.commands.submit = 'if [ {version} = v1 ] && [ ! -f probe-fix.txt ]; then exit 7; fi; ' + f.commands.submit;
+  await f.initialize(o, { ...plan({ delta: 1 }), seeds: [11], quick: { vars: {}, timeoutSec: 30 } });
+  await retain(f.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions[0].commit = control;
+    d.versions.push({ id: 'v2', parent: 'v1', commit: candidate, config: {}, status: 'proposed', change: 'Candidate' });
+    d.upcoming.groups = d.upcoming.groups.map(group => group.control
+      ? group : { ...group, version: 'v2', vars: { ...group.vars, holdForRelease: true } });
+  });
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args });
+  assert.equal((await post('runCycle')).ok, true);
+  const failed = (await until(f.read, state => state.experiments[o.id].rounds[0]?.quick?.control?.state === 'failed')).experiments[o.id].rounds[0];
+  assert.equal(failed.version, 'v2');
+  assert.equal((await post('governPreparation', { n: 1, fixKind: 'execution', note: 'Control checkout probe is broken' })).ok, true);
+  await until(f.read, state => state.experiments[o.id].versionRequest?.repair?.preparation);
+  const task = await f.tool('task', {}, 'codex', o.thread);
+  assert.deepEqual(task.version.repair.failures.map(failure => failure.group), ['control']);
+  assert.equal(task.version.executionBase.version, 'v1');
+  assert.equal(task.version.executionBase.commit, control);
+  git(f.project, 'checkout', '--detach', control);
+  await writeFile(join(f.project, 'probe-fix.txt'), 'Fix');
+  const fix = commitAll('Fix control probe');
+  assert.deepEqual(await f.tool('version', { change: 'Fix control probe', commit: fix, config: {} }, 'codex', o.thread),
+    { ok: true, version: 'v1', revision: 1 });
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.versions[0].revisions[0].commit, fix);
+  assert.equal(d.versions[1].revisions, undefined);
+  assert.deepEqual(d.upcoming.groups.map(group => group.version), ['v1', 'v2']);
+});
+
+test('preparation governance waits for a tracked quick job and can resume without a job ID', async t => {
+  for (const tracked of [true, false]) await t.test(tracked ? 'requires exact cleanup confirmation' : 'keeps the receipt and resumes', async t => {
+    const f = await fixture(t), o = await f.create();
+    Object.assign(f.commands, asyncExecutor, { get: 'printf \'{"state":"running"}\\n\'', cancel: 'false' });
+    await f.initialize(o, { ...plan(), quick: { vars: {}, timeoutSec: 30 } });
+    const post = (op, args = {}) => f.http('POST', { op, objective: o.id, n: 1, ...args });
+    const govern = () => post('governPreparation', { fixKind: 'execution', note: 'Quick service cannot start' });
+    assert.equal((await post('runCycle')).ok, true);
+    await until(f.read, state => state.experiments[o.id].rounds[0]?.quick.control.jobId);
+    assert.equal((await govern()).ok, true);
+    const held = (await until(f.read, state => state.experiments[o.id].rounds[0].state === 'aborted')).experiments[o.id];
+    const run = held.rounds[0].quick.control;
+    assert.ok(run.jobId);
+    assert.equal(held.versionRequest, undefined);
+    assert.equal((await govern()).status, 409);
+    if (!tracked) await retain(f.storage, ownerKey('owner'), state => {
+      const saved = state.experiments[o.id].rounds[0].quick.control;
+      delete saved.jobId;
+      saved.cancelResult = { status: 'unconfirmed', at: Date.now() };
+    });
+    const confirmed = await post('confirmCleanup', { runId: run.id, jobId: run.jobId, note: 'Remote operator checked the worker' });
+    assert.equal(confirmed.status, tracked ? 200 : 409);
+    assert.equal((await govern()).state, 'repairing');
+    const d = (await f.read()).experiments[o.id];
+    assert.equal(d.versionRequest.repair.preparation, true);
+    assert.equal(d.objective.budget.used, 0);
+    assert.equal(d.rounds[0].quick.control.cancelResult.status, tracked ? 'externallyConfirmed' : 'unconfirmed');
+  });
+});
+
 test('failed quick checks can transfer to a code change that records a new scientific version', async t => {
   const f = await fixture(t);
   await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\n');
@@ -5432,6 +5509,11 @@ test('failed quick checks can transfer to a code change that records a new scien
   const task = await f.tool('task', {}, 'codex', o.thread);
   assert.equal(task.version.direct, false);
   assert.equal(task.version.baseVersion, 'v1');
+  const governance = () => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.gov` });
+  const active = await governance();
+  assert.equal(active.versions[0].steps.at(-1).result, 'prepCode');
+  assert.equal(active.cycle.decision.pick, 'prepCode');
+  assert.match(active.cycle.decision.note, /实验准备受阻：Change tested code/);
   await writeFile(join(f.project, 'new-experiment.txt'), 'New code fixture');
   git(f.project, 'add', 'new-experiment.txt'); git(f.project, 'commit', '-m', 'Experiment code');
   const commit = git(f.project, 'rev-parse', 'HEAD');
@@ -5445,6 +5527,10 @@ test('failed quick checks can transfer to a code change that records a new scien
   assert.equal(d.versions[1].parent, 'v1');
   assert.equal(d.versions[1].commit, commit);
   assert.ok(d.upcoming.groups.some(group => group.version === 'v2'));
+  const settled = await governance();
+  assert.equal(settled.versions[0].steps.at(-1).result, 'prepCode');
+  assert.equal(settled.cycle.decision.pick, 'prepCode');
+  assert.match(settled.cycle.decision.note, /实验准备受阻：Change tested code.*v2/);
 });
 
 test('historical plans, measured groups, guardrails and hypothesis categories project native Markdown tables', async t => {

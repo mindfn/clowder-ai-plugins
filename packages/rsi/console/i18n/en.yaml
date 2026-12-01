@@ -77,6 +77,8 @@ govResult:
   addVar: Add variables
   same: Keep the plan
   execution: Fix execution
+  prepCode: Preparation blocked · Change code
+  prepExecution: Preparation blocked · Fix execution
   discriminate: Discriminate
   code: Change code
   direction: Adopted
@@ -797,6 +799,8 @@ exp:
     promote: Promote candidate now
     repair: Execution repair (version failed to run)
     repairing: Repairing execution (version failed to run)
+    prepCode: Change code in governance
+    prepExecution: Fix execution in governance
     _: "{0}"
   note: Note
   disc:
@@ -1431,6 +1435,9 @@ baseline:
 
 tables:
   localized: "{1}"
+  lineageControl: "Control · C{0}"
+  lineageBaseline: "Baseline · C{0}"
+  lineageMeasured: "Measured · C{0}"
   nextPreparation: Prepare next cycle
   prepState:
     running: Checking groups

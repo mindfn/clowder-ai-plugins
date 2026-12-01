@@ -83,7 +83,7 @@ test('i18n yaml packs parse cleanly and rsi.exp dual-tab shows only the latest m
   walk(pdl.views['rsi.exp'],(node)=>{
     if(node.use==='plugin:official.rsi/rsiLineage'&&node.props?.from==='$.exp.versions'){
       expLineages++;
-      assert.deepEqual(node.props.tail.parts.map(part => part.text), ['@cycleResult.readings', '@cycleResult.delta', '@cycleResult.headline']);
+      assert.deepEqual(node.props.tail.parts.map(part => part.text), ['@cycleResult.context', '@cycleResult.readings', '@cycleResult.delta', '@cycleResult.headline']);
     }
   });
   assert.equal(expLineages,1);

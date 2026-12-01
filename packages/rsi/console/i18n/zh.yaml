@@ -77,6 +77,8 @@ govResult:
   addVar: 加变量
   same: 照旧
   execution: 修执行
+  prepCode: 准备受阻 · 改代码
+  prepExecution: 准备受阻 · 修执行
   discriminate: 区分实验
   code: 改代码
   direction: 采纳方向
@@ -797,6 +799,8 @@ exp:
     promote: 直接采用候选
     repair: 执行修复（原版本运行异常）
     repairing: 待执行修复（原版本运行异常）
+    prepCode: 转治理改代码
+    prepExecution: 转治理修执行
     _: "{0}"
   note: 说明
   disc:
@@ -1431,6 +1435,9 @@ baseline:
 
 tables:
   localized: "{0}"
+  lineageControl: "对照 · C{0}"
+  lineageBaseline: "基线 · C{0}"
+  lineageMeasured: "实测 · C{0}"
   nextPreparation: 下一周期实验准备
   prepState:
     running: 快测中

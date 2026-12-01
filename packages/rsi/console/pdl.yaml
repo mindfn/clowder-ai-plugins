@@ -2371,6 +2371,8 @@ views:
               tail:
                 sep: " · "
                 parts:
+                  - text: "@cycleResult.context"
+                    when: "@cycleResult.context"
                   - text: "@cycleResult.readings"
                     when: "@cycleResult.readings"
                   - text: "@cycleResult.delta"

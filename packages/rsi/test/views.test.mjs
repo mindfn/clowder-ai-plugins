@@ -287,6 +287,28 @@ test('governance names what you decide and records what was chosen, by whom and 
   assert.deepEqual(vm.cycle.gov.led, { k: 'cycle', n: 2, version: 'v1', go: `${x.id}/v1>c2.collect` });
 });
 
+test('version lineage puts tested results ahead of newer control readings and labels control-only readings', () => {
+  const x = arith();
+  x.conclude([option('follow-up', 'variable', 'lr')], 'First version tested');
+  const first = x.d.rounds[0];
+  x.d.versions.push({ id: 'v2', parent: 'v1', change: 'Test v2' });
+  x.d.rounds.push({
+    ...structuredClone(first), n: 2, version: 'v2',
+    plan: { ...first.plan, groups: first.plan.groups.map(g => g.control ? g : { ...g, version: 'v2' }) },
+    report: { ...first.report, headline: 'Second version tested' },
+  });
+  const resultFor = id => x.view().versions.find(v => v.id === id).cycleResult;
+  assert.match(resultFor('v1').headline, /First version tested/);
+  assert.match(resultFor('v2').headline, /Second version tested/);
+  x.d.rounds.shift();
+  const control = resultFor('v1');
+  assert.equal(control.cycle, 2);
+  assert.match(control.readings, /holdout accuracy/);
+  assert.equal(control.headline, '');
+  assert.equal(control.delta, '');
+  assert.deepEqual(control.context, { t: 'rsi.tables.lineageControl', args: [2] });
+});
+
 test('a discussion member who did not propose is named by the objective’s members in any role; one the objective no longer knows is left to the Host to name', () => {
   const x = arith({ analysts: [['a1', '甲'], ['it', '砚砚'], ['gone', '走了']], values: SPLIT });
   x.conclude(); x.propose('a1', [option('lr', 'variable', 'lr')]);

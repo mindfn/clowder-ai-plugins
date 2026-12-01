@@ -323,21 +323,29 @@ export function governPreparation(state: RsiState, d: Experiment, body: Data, ac
 function dispatchPrepGovernance(state: RsiState, d: Experiment, round: Data, now: number) {
   const { kind, note } = round.prepGovernance;
   const member = d.members.find(m => m.role === 'iterate')!;
-  const baseVersion = round.version || d.objective.currentVersion;
+  const direct = kind === 'execution', checks = quickRuns(round);
+  const failed = checks.filter(run => run.state === 'failed');
+  const versionsByGroup = new Map(round.plan.groups.map((group: Data) => [group.id, group.version]));
+  const failedVersions = new Set(failed.map(run => versionsByGroup.get(run.group)));
+  const [failedVersion] = failedVersions;
+  // A shared failure stays on the cycle's harness. An isolated failure follows its checkout.
+  const isolatedFailure = direct && failed.length < checks.length && failedVersions.size === 1 && failedVersion;
+  const baseVersion = isolatedFailure || round.version || d.objective.currentVersion;
   round.state = 'repairing';
   d.objective.state = 'running';
   delete d.objective.resumeTo;
-  d.versionRequest = { cycle: round.n, title: '修复实验准备阻塞', since: now, decision: null, baseVersion, direct: kind === 'execution',
-    repair: { signature: note, preparation: true, failures: quickRuns(round).filter(run => run.error).map(run => ({ group: run.group, error: run.error.raw })) } };
+  d.versionRequest = { cycle: round.n, title: '修复实验准备阻塞', since: now, decision: null, baseVersion, direct,
+    repair: { signature: note, preparation: true, failures: failed.map(run => ({ group: run.group, error: run.error?.raw })) } };
+  const target = direct ? `执行修订将记到 ${baseVersion}。如需改目标，请给 rsi_version 传 baseVersion。` : '';
   enqueue(state, d, 'agent', { member: member.catId, cycle: round.n, action: 'version',
-    message: { title: '实验准备受阻，转治理迭代', body: `${mention(member)} 第 ${round.n} 周期在正式部署前停止。原因：${note}。先调 rsi_task，修复后用 rsi_version 提交。${WORKTREE}` } });
+    message: { title: '实验准备受阻，转治理迭代', body: `${mention(member)} 第 ${round.n} 周期在正式部署前停止。原因：${note}。先调 rsi_task，修复后用 rsi_version 提交。${target}${WORKTREE}` } });
 }
 
 export function settleAbort(state: RsiState, d: Experiment, round: Data, now: number) {
   if (round.state !== 'aborting' || executionRuns(round).some(run => run.cancelResult?.status === 'pending')) return;
   round.end = now;
   if (round.prepGovernance) {
-    if (executionRuns(round).some(run => run.jobId || ['failed', 'unconfirmed'].includes(run.cancelResult?.status))) {
+    if (executionRuns(round).some(run => run.jobId)) {
       round.state = 'aborted';
       message(state, d, now, '实验准备已停止，等待清理', '确认快测作业已清理后可重新转入治理。', 'failed');
     } else dispatchPrepGovernance(state, d, round, now);
@@ -795,9 +803,12 @@ export const short = (x: number) => String(Number(x.toPrecision(4)));
 // predicted metric (its group mean minus the control mean) inside [lo, hi] is a hit.
 function checkPredictions(d: Experiment, round: Data, compared: Data): Data[] {
   const mean = (group: string, metric: string) => compared.matrix.find((m: Data) => m.group === group && m.metric === metric)?.mean;
-  return activeGroups(round).filter((g: Data) => !g.control).flatMap((g: Data) => {
-    const variable = round.plan.variablePrediction;
-    const p = variable ? (g.role === 'baseline' ? null : variable) : d.versions.find((v: Data) => v.id === g.version)?.prediction;
+  const variable = round.plan.variablePrediction;
+  const treatments = activeGroups(round).filter(g => !g.control && g.id !== 'control');
+  // A variable direction supplies one prediction for the first active treatment in plan order.
+  const groups = variable ? treatments.filter(g => g.role !== 'baseline').slice(0, 1) : treatments;
+  return groups.flatMap(g => {
+    const p = variable || d.versions.find((v: Data) => v.id === g.version)?.prediction;
     if (!p || p.checked || !compared.comparable) return [];
     const who = `${d.members.find((m) => m.catId === p.by)?.name || p.by}：${p.text}`;
     // The scale changed and no longer has the predicted metric: say so instead of leaving the prediction unchecked forever.

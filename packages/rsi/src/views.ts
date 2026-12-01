@@ -1,6 +1,6 @@
 import { hypothesisMatrix, measurementTables, preparationTable } from './cycle-tables.js';
 import { executionRuns, pendingRun, quickRuns } from './quick.js';
-import { canSkipGroup, controlSkipped, groupSkip } from './groups.js';
+import { activeGroups, canSkipGroup, controlSkipped, groupSkip } from './groups.js';
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
 import { hypothesisRefreshState, hypothesisViews } from './hypotheses.js';
@@ -321,8 +321,10 @@ function exp(): any {
   const tested = d.rounds.map(function (r: any): any { return Object.assign({}, r, { version: testedVersion(r.plan) }); });
   const rounds = tested.filter(function (r: any): any { return r.state !== 'planned'; }).map(function (r: any): any { return Object.assign({}, r, { k: tested.filter(function (x: any): any { return x.version === r.version && x.n <= r.n; }).length }); });
   const dirOf = function (r: any): any { return r.decision && r.decision.directionId && r.report && r.report.directions.find(function (x: any): any { return x.id === r.decision.directionId; }); };
+  const preparationGovernanceKind = (r: Data) => r.prepGovernance.kind === 'code' ? 'prepCode' : 'prepExecution';
   const govOf = function (r: any): any {
     if (r.govSkipped) return 'skipped';
+    if (r.prepGovernance && ['repairing', 'repaired'].includes(r.state)) return preparationGovernanceKind(r);
     if (r.state === 'repairing') return 'repairing';
     if (r.state === 'repaired') return 'execution';
     const x = dirOf(r);
@@ -354,10 +356,11 @@ function exp(): any {
     const firstErr = executionRuns(r).find((u: Data) => u.error)?.error?.raw;
     const sig = rec?.signature || ask?.repair?.signature || (firstErr ? String(firstErr).trim().split('\n')[0] : '');
     const note = [
-      sig ? `${r.version} 版本运行失败：${sig}` : `${r.version} 版本运行失败`,
+      r.prepGovernance ? `实验准备受阻：${r.prepGovernance.note}` : [`${r.version} 版本运行失败`, sig].filter(Boolean).join('：'),
       revision ? `执行修订 ${revision.version} r${revision.rev}：${revision.change}` : nextVer?.change ? `修复为 ${nextVer.id}：${nextVer.change}` : '',
     ].filter(Boolean).join('；');
-    return { pick: r.state === 'repaired' ? 'repair' : 'repairing', by: 'RSI', at: rec?.at || nextVer?.at || ask?.since || r.end || null, note };
+    const pick = r.prepGovernance ? preparationGovernanceKind(r) : r.state === 'repaired' ? 'repair' : 'repairing';
+    return { pick, by: 'RSI', at: rec?.at || nextVer?.at || ask?.since || r.end || null, note };
   };
   const sel = (x: Data, step: string) => key(x.version) + '>c' + x.k + '.' + step;
   const fmtDuration = (ms: number | null) => {
@@ -708,26 +711,37 @@ function exp(): any {
     };
   });
   const latestVersionResult = (id: string) => {
+    let reference: Data | null = null;
     for (const round of [...rounds].reverse()) {
       if (!round.report || round.aborted || round.report.verdict === 'insufficient') continue;
       const metrics = roundMetrics(d, round).items.filter((metric: Data) => !metric.guard);
       const lead = metrics[0];
       if (!lead) continue;
-      const groups = round.plan.groups.filter((group: Data) => group.version === id && !groupSkip(round, group.id));
       const cell = (group: string, metric: string) => round.report.matrix?.find((row: Data) => row.group === group && row.metric === metric);
-      const best = groups.map((g: Data) => cell(g.id, lead.id)).filter((c: Data) => c && typeof c.mean === 'number' && c.n === round.plan.seeds.length)
-        .sort((a: Data, b: Data) => lead.dir === 'up' ? b.mean - a.mean : a.mean - b.mean)[0];
-      if (!best) continue;
-      const control = round.plan.groups.find((g: Data) => g.control);
+      const control = round.plan.groups.find((g: Data) => g.control || g.id === 'control');
+      const measured = activeGroups(round).filter((g: Data) => g.version === id).map((group: Data) => ({
+        group, reading: cell(group.id, lead.id),
+      })).filter(({ reading }: Data) => Number.isFinite(reading?.mean) && reading.n === round.plan.seeds.length);
+      const best = measured.filter(({ group }: Data) => group !== control && group.role !== 'baseline')
+        .sort((a: Data, b: Data) => lead.dir === 'up' ? b.reading.mean - a.reading.mean : a.reading.mean - b.reading.mean)[0];
+      if (!best && reference) continue;
+      const selected = best || measured[0];
+      if (!selected) continue;
       const ref = control && cell(control.id, lead.id);
-      const delta = round.report.compare?.comparable && control?.id !== best.group && typeof ref?.mean === 'number' ? signed(best.mean - ref.mean) : '';
       const readings = metrics.slice(0, 3).map((m: Data) => {
-        const value = cell(best.group, m.id)?.mean;
+        const value = cell(selected.group.id, m.id)?.mean;
         return typeof value === 'number' ? `${m.name || m.id} ${short(value)}${m.unit ? ` ${m.unit}` : ''}` : '';
-      }).filter(Boolean);
-      return { readings: readings.join(' · '), delta, headline: clipTitle(round.report.headline || '', 95, ''), cycle: round.n };
+      }).filter(Boolean).join(' · ');
+      const cycle = round.n;
+      if (best) {
+        const delta = round.report.compare?.comparable && Number.isFinite(ref?.mean) ? signed(best.reading.mean - ref.mean) : '';
+        return round.version === id ? { readings, delta, headline: clipTitle(round.report.headline || '', 95, ''), cycle }
+          : { readings, delta, context: { t: 'rsi.tables.lineageMeasured', args: [cycle] }, cycle };
+      }
+      const label = selected.group === control ? 'lineageControl' : 'lineageBaseline';
+      reference = { readings, delta: '', headline: '', context: { t: `rsi.tables.${label}`, args: [cycle] }, cycle };
     }
-    return null;
+    return reference;
   };
   const tree = rsiTree('rsiSelO', allVersions.map(function (v: any): any {
     const meta = versionMetaById[v.id];
