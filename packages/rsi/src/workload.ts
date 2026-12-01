@@ -1,20 +1,38 @@
+import { fingerprint } from './parameters.js';
 import type { Data } from './types.js';
 
 const LABELS = { dataset: '测试集', spec: '规格' } as const;
-type Workload = Record<keyof typeof LABELS, string | null>;
+// vars holds the values of the executor's registered workload variables, and is left out when there are none.
+type Workload = Record<keyof typeof LABELS, string | null> & { vars?: Data };
 
-// What a group was measured on: the plan's common test set and spec, overridden per group
-// (the same merge the overview and the cycle tables use).
-export function workloadOf(round: Data, group: Data | undefined): Workload {
-  const { dataset, spec } = { ...round?.plan?.comparison, ...group?.comparison };
-  return { dataset: dataset || null, spec: spec || null };
+const shown = (value: unknown) => value === undefined ? '未写' : typeof value === 'string' ? value : JSON.stringify(value);
+const same = (a: unknown, b: unknown) => a === undefined || b === undefined ? a === b : fingerprint({ v: a }) === fingerprint({ v: b });
+
+// The registered workload variables as the executor reads them: version defaults, then group vars, then cycleVars.
+function workloadVars(d: Data, plan: Data | undefined, group: Data | undefined): Data {
+  const keys: string[] = plan?.frozen?.workloadVars ?? d.executor?.workloadVars ?? [];
+  const version = d.versions?.find((v: Data) => v.id === (group?.version || d.objective?.currentVersion));
+  const values: Data = { ...version?.vars, ...(group?.vars ?? group?.overrides), ...plan?.cycleVars };
+  return Object.fromEntries(keys.filter(key => Object.hasOwn(values, key)).map(key => [key, values[key]]));
+}
+
+// What a group was measured on: the plan's common test set and spec, overridden per group (the same merge
+// the overview and the cycle tables use), and its workload variables. A cycle answers from the snapshot frozen
+// at its start. Without one, the variables are projected from d (a plan still to run); an older cycle has none.
+export function workloadOf(round: Data, group: Data | undefined, d?: Data): Workload {
+  const frozen = group && round?.plan?.frozen?.workloads?.[group.id];
+  const { dataset, spec } = frozen || { ...round?.plan?.comparison, ...group?.comparison };
+  const vars = frozen ? frozen.vars : d ? workloadVars(d, round?.plan, group) : undefined;
+  return { dataset: dataset || null, spec: spec || null, ...(vars && Object.keys(vars).length ? { vars } : {}) };
 }
 
 function difference(a: Workload, b: Workload): string | null {
-  const differs = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter(key => a[key] !== b[key]);
-  return differs.length
-    ? `不同负载，不比较（${differs.map(key => `${LABELS[key]}：${a[key] ?? '未写'} 对 ${b[key] ?? '未写'}`).join('；')}）`
-    : null;
+  const differs = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter(key => a[key] !== b[key])
+    .map(key => `${LABELS[key]}：${a[key] ?? '未写'} 对 ${b[key] ?? '未写'}`);
+  const left = a.vars || {}, right = b.vars || {};
+  for (const key of [...new Set([...Object.keys(left), ...Object.keys(right)])].sort())
+    if (!same(left[key], right[key])) differs.push(`负载变量 ${key}：${shown(left[key])} 对 ${shown(right[key])}`);
+  return differs.length ? `不同负载，不比较（${differs.join('；')}）` : null;
 }
 
 // Groups measured on different workloads are never compared: a "win" there changed the test,
@@ -25,9 +43,11 @@ export function workloadMismatch(round: Data, group: Data | undefined, reference
 }
 
 // Evidence carried from one cycle into another (a candidate's re-test, a lower tier's win) must
-// come from the same workload. A plan not yet run is passed as { plan }.
-export function workloadChange(from: Data, fromGroup: Data | undefined, to: Data, toGroup: Data | undefined): string | null {
-  return difference(workloadOf(from, fromGroup), workloadOf(to, toGroup));
+// come from the same workload. A plan not yet run is passed as { plan }, with d to project its workload
+// variables. A cycle started before they were frozen has none, so it differs from a target that has
+// some: nothing is carried rather than a guess.
+export function workloadChange(from: Data, fromGroup: Data | undefined, to: Data, toGroup: Data | undefined, d?: Data): string | null {
+  return difference(workloadOf(from, fromGroup), workloadOf(to, toGroup, d));
 }
 
 // A candidate is evidence only if the arm it was elected from was comparable with its own cycle's reference.

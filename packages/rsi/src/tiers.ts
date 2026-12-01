@@ -109,7 +109,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     return targets.every((g: Data) => qualified.some((old: Data) =>
       old.version === (g.version || d.objective.currentVersion) && sameParameters(d, plan, g, r, old, actualRuns)
       // Parameter fingerprints do not include the test set or spec: a win on one workload never opens a tier on another.
-      && !workloadChange(r, old, { plan }, g)));
+      && !workloadChange(r, old, { plan }, g, d)));
   }).map((r: Data) => r.n);
 }
 

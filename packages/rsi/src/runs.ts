@@ -57,6 +57,18 @@ function parseStructuredOutput(raw: string | undefined): Data | null {
   }
   return null;
 }
+// What the executor itself reports about where it measures (DESIGN §0.3 第 7 条): one JSON object from preflight.
+// Diagnostic or multi-line preflight output carries no report and fails nothing.
+function reportedEnvironment(stdout: string): Data | null {
+  if (!stdout.trim().startsWith('{')) return null;
+  try {
+    const reported = parseResult(stdout);
+    if (!record(reported)) return null;
+    const env: Data = {};
+    for (const name of ['python', 'driver', 'dataVersion', 'machine', 'chip']) if (reported[name] !== undefined) env[name === 'dataVersion' ? 'data' : name] = reported[name];
+    return env;
+  } catch { return null; }
+}
 function isNonRetryableOutput(raw: string | undefined): boolean {
   const parsed = parseStructuredOutput(raw);
   return !!parsed && (parsed.retryable === false || parsed.errorKind === 'real' || parsed.failureKind === 'real');
@@ -228,10 +240,13 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           harness: harnessDir, version: probeVersion?.id || '', commit: probeVersion?.commit || '',
         });
         const commit = await projectCommit(d.objective.projectPath);
+        const environment = result.code === 0 ? reportedEnvironment(result.stdout) : null;
         if (stopped) return;
         await retain(host.storage, key, (state) => {
           const current = state.experiments[d.objective.id];
           if (current?.exec?.run?.id !== executionId || current.executor.state !== 'probing') return;
+          // The environment a cycle started now would measure on, held against old readings before they are reused.
+          if (environment) current.executor.environment = { ...environment, at: Date.now() };
           if (probeVersion?.commit) { const pv = current.versions.find((v: Data) => v.id === probeVersion.id); if (pv) rememberWorktree(pv, probeVersion, probeCwd); }
           if (latestVersion?.commit) { const lv = current.versions.find((v: Data) => v.id === latestVersion.id); if (lv) rememberWorktree(lv, latestVersion, harnessDir); }
           current.executor.state = result.code === 0 ? 'passed' : 'failed';
@@ -480,16 +495,9 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         const preflight = await launchStep(executor.commands.preflight, cwd, values);
         log += preflight.log;
         if (preflight.code !== 0) throw new Error(`preflight exited ${preflight.code}: ${preflight.log}`);
-        if (preflight.stdout.trim().startsWith('{')) {
-          try {
-            const reported = parseResult(preflight.stdout);
-            if (record(reported)) {
-              for (const name of ['python', 'driver', 'dataVersion']) if (reported[name] !== undefined) env[name === 'dataVersion' ? 'data' : name] = reported[name];
-            }
-          } catch {
-            // Optional env metadata: multi-line / NDJSON diagnostic stdout must not fail an exit-0 preflight.
-          }
-        }
+        // reported marks these fields as measured by the executor, unlike env.hardware (the plugin's own host).
+        const reported = reportedEnvironment(preflight.stdout);
+        if (reported) Object.assign(env, reported, { reported: true });
         const submittedConfig = await readFile(configFile, 'utf8');
         env.config = env.configHash = createHash('sha256').update(submittedConfig).digest('hex');
         context = { cwd, values: { ...values }, executor, limit, tracked: !!d.policy.tiers,
@@ -498,9 +506,9 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           revision: await projectRevision(cwd),
           harnessRevision: Object.values(executor.commands).some((command) => typeof command === 'string' && command.includes('{harness}'))
             ? await projectRevision(values.harness) : null };
-        // Tier evidence and A/A calibration both compare what actually ran, so both record its fingerprint.
-        const tiered = !quick && !!round.plan.tierRule && !!d.policy.tiers, calibrating = !quick && !!round.plan.slotPolicy?.calibration;
-        const parameters = tiered || calibrating
+        // Tier evidence, A/A calibration and any later reuse of a reading compare what actually ran, so every formal run records it.
+        const tiered = !quick && !!round.plan.tierRule && !!d.policy.tiers;
+        const parameters = !quick
           ? executionParameters(version, group, round.plan, JSON.parse(submittedConfig), context.revision, fingerprint({ harness: context.harnessRevision, commands: executor.commands, resultMap: executor.resultMap, failureField: executor.failureField })) : undefined;
         if (tiered && parameters && !group.control && group.id !== 'control') {
           const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] }, actual = [{ group: group.id, parameters }];

@@ -24,12 +24,16 @@ export function executorInput(input: Data): boolean {
     && (input.failureField === undefined || text(input.failureField))
     && (input.timeout === undefined || Number.isSafeInteger(+input.timeout) && +input.timeout > 0)
     && (input.poll === undefined || Number.isSafeInteger(+input.poll) && +input.poll > 0)
-    && (input.resultMap === undefined || Array.isArray(input.resultMap) && input.resultMap.every((m: unknown) => record(m) && text(m.metric) && text(m.field)));
+    && (input.resultMap === undefined || Array.isArray(input.resultMap) && input.resultMap.every((m: unknown) => record(m) && text(m.metric) && text(m.field)))
+    && (input.workloadVars === undefined || Array.isArray(input.workloadVars) && input.workloadVars.every(text))
+    && (input.method === undefined || text(input.method) && input.method.trim().length <= 240);
 }
 
 function registerExecutor(state: RsiState, d: Experiment, input: Data) {
   const commands = Object.fromEntries(fields.filter((k) => input[k] !== undefined).map((k) => [k, input[k]]));
   d.executor = { mcp: 'rsi.executor', state: 'probing', commands, failureField: input.failureField, resultMap: input.resultMap || [], ...(input.timeout !== undefined ? { timeout: +input.timeout } : {}), ...(input.poll !== undefined ? { poll: +input.poll } : {}),
+    // The variables that decide the workload and the measurement in words (DESIGN §0.3 第 2 条); cycles freeze both at their start.
+    ...(input.workloadVars?.length ? { workloadVars: [...new Set<string>(input.workloadVars)] } : {}), ...(input.method !== undefined ? { method: input.method.trim() } : {}),
     ops: Object.entries(commands).map(([op, command]) => ({ op, tool: command })), pending: d.executor.pending?.executionId === d.exec!.run!.id ? d.executor.pending : undefined };
   enqueue(state, d, 'executor', { action: 'preflight', executionId: d.exec!.run!.id });
 }
@@ -282,7 +286,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       last.govRevision = { version: target.id, rev: revision.rev };
       stampGovernance(last, d, ctx.catId, changes);
       const { reservedSeeds: _reserved, explicitSeeds: _explicit, requiresExplicitPlan: _required, cycleVars: _vars,
-        dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, slotsAA: _slotsAA, slotPolicy: _slotPolicy, ...plan } = last.plan;
+        dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, slotsAA: _slotsAA, slotPolicy: _slotPolicy, frozen: _frozen, ...plan } = last.plan;
       const order = (input.order ?? plan.order) as (RunOrder | undefined);
       d.upcoming = { ...plan, ...(order ? { order } : {}), baseline: false };
       if (request.repair) {
@@ -347,7 +351,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
   }
   if (method === 'rsi.executor') {
     if (!claimed(d, 'run', ctx)) return { error: 'Call rsi.task on step 3 first; dependencies must be current', status: 403 };
-    if (!executorInput(input)) return { error: 'Provide preflight, submit and collect templates; get/cancel/analyze, resultMap, timeout and poll (seconds) are optional' };
+    if (!executorInput(input)) return { error: 'Provide preflight, submit and collect templates; get/cancel/analyze, resultMap, timeout and poll (seconds), workloadVars (variable names) and method (one sentence, at most 240 characters) are optional' };
     if (d.executor.state === 'probing') return { error: 'Preflight is already running', status: 409 };
     registerExecutor(state, d, input);
     return { ok: true, state: 'probing' };
@@ -675,6 +679,8 @@ function projectStatus(d: Experiment, input: Data): Data {
       poll: d.executor.poll ?? null,
       failureField: d.executor.failureField ?? null,
       resultMap: d.executor.resultMap || [],
+      workloadVars: d.executor.workloadVars || [],
+      method: d.executor.method ?? null,
       probe: d.executor.probe ? { at: d.executor.probe.at, error: d.executor.probe.error } : null,
     },
     prepSettled: readiness.prepSettled,

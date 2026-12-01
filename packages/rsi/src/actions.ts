@@ -46,7 +46,7 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
     // A same decision accepts the already prepared successor. It cannot replace the
     // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
     if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, ...basePlan } = round.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
@@ -683,11 +683,11 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       return round ? rerunSkipped(state, d, round, actor, now) : { error: 'Cycle not found', status: 404 };
     }
     case 'runCycle':
-      return d?.objective.projectPath ? runCycle(state, d, now) : { error: 'Select a real experimental project' };
+      return d?.objective.projectPath ? runCycle(state, d, now, actor) : { error: 'Select a real experimental project' };
     case 'life': {
       if (!o) return { error: 'Objective not found', status: 404 };
       if (!['start', 'pause', 'resume', 'finish', 'retry', 'more'].includes(body.action)) return { error: 'Invalid lifecycle action' };
-      if (d?.objective.projectPath && body.action === 'retry') return runCycle(state, d, now);
+      if (d?.objective.projectPath && body.action === 'retry') return runCycle(state, d, now, actor);
       if (d?.objective.projectPath && ['done', 'retired'].includes(d.objective.state)) return { error: 'Objective has stopped' };
       const STATE_LABEL: Record<string, string> = {
         setup: '准备中',

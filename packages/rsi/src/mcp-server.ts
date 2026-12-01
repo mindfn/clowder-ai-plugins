@@ -157,13 +157,13 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
     name: 'rsi_executor',
     method: 'rsi.executor',
     description:
-      '第 3 步调用 rsi_task 后登记本机执行方式，必填 preflight / submit / collect，选填 get / cancel / analyze / resultMap / failureField / timeout / poll。带 commit 的版本在独立 git worktree（cwd）运行，支持占位符 {config}/{run}/{seed}/{job}/{start}/{end}/{harness}/{version}/{commit}；注意 {harness} 仅用于定位测量脚本，被测代码必须从当前工作目录 cwd（或按 {version}/{commit}）取，脚本严禁按自身所在路径（如 $(dirname "$0")/..）去定位或部署被测包，否则对照组会静默跑成新版本代码。同步前台 submit 省略 get（get 仅用于异步作业轮询），analyze 仅用于失败诊断。提交后立即触发 preflight 预检。',
+      '第 3 步调用 rsi_task 后登记本机执行方式，必填 preflight / submit / collect，选填 get / cancel / analyze / resultMap / failureField / timeout / poll / workloadVars / method。带 commit 的版本在独立 git worktree（cwd）运行，支持占位符 {config}/{run}/{seed}/{job}/{start}/{end}/{harness}/{version}/{commit}；注意 {harness} 仅用于定位测量脚本，被测代码必须从当前工作目录 cwd（或按 {version}/{commit}）取，脚本严禁按自身所在路径（如 $(dirname "$0")/..）去定位或部署被测包，否则对照组会静默跑成新版本代码。同步前台 submit 省略 get（get 仅用于异步作业轮询），analyze 仅用于失败诊断。提交后立即触发 preflight 预检。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
       required: ['preflight', 'submit', 'collect'],
       properties: {
-        preflight: { type: 'string', minLength: 1, description: '预检命令（支持 {harness}/{version}/{commit}）。' },
+        preflight: { type: 'string', minLength: 1, description: '预检命令（支持 {harness}/{version}/{commit}）。可只输出一个 JSON 对象上报实测运行环境：{ python?, driver?, dataVersion?, machine?, chip? }；引用旧读数时按它核对运行环境。' },
         submit: { type: 'string', minLength: 1, description: '执行命令，支持占位符 {config}、{run}、{seed}、{harness}、{version}、{commit}。' },
         collect: { type: 'string', minLength: 1, description: '无空格 JSON 路径模板（如 {run}/metrics.json）或输出 JSON 的采集命令（支持 {harness}/{version}/{commit}）；支持 metrics 与可选分档输出 slices: { "<tableId>": [{ at, values: { "<stat>": number }, pass? }] }。' },
         get: { type: 'string', minLength: 1, description: '仅异步作业轮询用（使用 {job}，支持 {harness}/{version}/{commit}）；同步前台 submit 请省略。' },
@@ -172,6 +172,8 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         failureField: { type: 'string', minLength: 1, description: '可选 JSON 失败字段路径。' },
         timeout: { type: 'integer', minimum: 1, description: '单次运行超时秒数。' },
         poll: { type: 'integer', minimum: 1, description: '异步轮询间隔秒数。' },
+        workloadVars: { type: 'array', items: { type: 'string', minLength: 1 }, description: '可选：决定负载的变量名（如 token 长度、发包方式）。这些变量取值不同的两组与测试集不同一样，不作比较。' },
+        method: { type: 'string', minLength: 1, maxLength: 240, description: '可选：一句话写明测法，如“闭环定并发扫描，每档 60 秒”。' },
         resultMap: {
           type: 'array',
           items: {

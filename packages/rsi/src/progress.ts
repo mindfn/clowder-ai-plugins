@@ -68,6 +68,8 @@ export function progress(d: Experiment, now: number) {
     if (!validPlan(source)) add('plan', 'Submit a cycle plan with groups and seeds', 'prepare', 'plan');
     else {
       plan = structuredClone(source);
+      // Its own start-time snapshot is written when it starts (runCycle); one handed in is never trusted.
+      delete plan.frozen;
       // Freeze the pool settings before any evidence check computes this plan's fingerprint.
       const slots = slotPolicy(d, plan);
       if (slots) plan.slotPolicy = slots;

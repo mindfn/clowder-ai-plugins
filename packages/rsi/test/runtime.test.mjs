@@ -4182,7 +4182,7 @@ test('P1 same-version screening advances through real preparation/binding to ado
 });
 
 
-test('large file configurations execute normally with bounded custom-tier fingerprints and no legacy snapshots', async(t)=>{
+test('large file configurations execute normally with bounded fingerprints, with or without a tier ladder, and no config snapshots', async(t)=>{
  for(const configured of [false,true]) await t.test(configured?'configured ladder':'legacy',async(t)=>{
   const f=await fixture(t),o=await f.create({repair:'0'});
   const options=configured?{specification:{tiers:[{id:'full',label:'Full',requireControl:true,seedPolicy:'fresh',requireCycleVars:false}]}}:{};
@@ -4191,8 +4191,8 @@ test('large file configurations execute normally with bounded custom-tier finger
   await retain(f.storage,ownerKey('owner'),state=>{state.experiments[o.id].versions[0].config='large-config.json';});
   await execute(f,o);const d=(await f.read()).experiments[o.id],run=d.rounds[0].runs[0];
   assert.equal(run.state,'done',JSON.stringify(run.error));assert.equal(run.metrics.score,41);
-  if(configured){assert.equal(run.parameters.format,3);assert.ok(JSON.stringify(run.parameters).length<600);}
-  else assert.equal(run.parameters,undefined);
+  // Every formal run records its execution fingerprint (DESIGN §0.3 第 7 条), as hashes, never the config itself.
+  assert.equal(run.parameters.format,3);assert.ok(JSON.stringify(run.parameters).length<600);
   assert.ok(Buffer.byteLength(JSON.stringify(d.rounds[0]))<32*1024);
  });
 });
@@ -6238,4 +6238,267 @@ test('a control declared on an earlier version keeps its own test set when the c
   assert.deepEqual([control.version, control.comparison], ['v3', { dataset: 'LoCoMo' }]);
   const change = (await report(f, o, 'keep')).comparison.groups.find(g => g.group === 'change');
   assert.deepEqual([change.workload, change.delta], [undefined, 8]);
+});
+
+// S2 (DESIGN §0.3 第 1–3、7 条): experiments 1…N. A group's number is fixed when its first cycle starts and follows its
+// identity (version code and config, effective variables, workload, measurement and its label), never its name.
+test('experiments are numbered from 1 when a cycle starts, keep their number across cycles and relabels, and take a new one for any other condition', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const control = { id: 'control', label: 'Control', control: true, vars: { delta: 0, tokens: 64 } };
+  const change = { id: 'change', label: 'Change', vars: { delta: -1, tokens: 64 } };
+  await f.initialize(o, { groups: [control, change, { ...change, id: 'twin', label: 'Twin' }], seeds: [11] });
+  // v2 repeats v1's commit and config; v3 has its own config.
+  await retain(f.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions.push({ ...d.versions[0], id: 'v2', parent: 'v1', current: false, status: 'proposed', vars: {} },
+      { ...d.versions[0], id: 'v3', parent: 'v1', current: false, status: 'proposed', vars: {}, config: { variant: 'b' } });
+  });
+  const read = async () => (await f.read()).experiments[o.id];
+  const next = async (groups, edit = () => {}) => {
+    await report(f, o); await decide(f, o);
+    await retain(f.storage, ownerKey('owner'), state => { const d = state.experiments[o.id]; d.upcoming = { ...d.upcoming, groups }; edit(d); });
+    return execute(f, o);
+  };
+  const first = await execute(f, o);
+  assert.deepEqual(first.plan.frozen.arms, { control: 1, change: 2, twin: 2 }, 'a replica with the same conditions is the same experiment');
+  assert.deepEqual(first.plan.frozen.workloads.change, { dataset: null, spec: null, vars: {} });
+  assert.deepEqual([first.plan.frozen.workloadVars, first.plan.frozen.method], [[], null]);
+  assert.match(first.plan.frozen.measurement, /^[0-9a-f]{64}$/);
+  let d = await read();
+  assert.deepEqual(d.arms.map(a => [a.no, a.name, a.seen]), [[1, '当前版本对照', [{ cycle: 1, group: 'control' }]],
+    [2, 'Change', [{ cycle: 1, group: 'change' }, { cycle: 1, group: 'twin' }]]]);
+  assert.deepEqual([d.arms[1].labels, d.arms[1].notes, d.arms[1].created], [{ delta: -1, tokens: 64, version: 'v1' }, {}, { cycle: 1, at: first.start, by: '你' }]);
+  // A new label is a new name only. A version with the same code and config is the same experiment (§0.3 第 3 条).
+  const second = await next([control, { ...change, label: 'Renamed change' }, { ...change, id: 'derived', version: 'v2' },
+    { ...change, id: 'vars', vars: { delta: -2, tokens: 64 } }, { ...change, id: 'tested', comparison: { dataset: 'LoCoMo' } },
+    { ...change, id: 'method', method: 'Open loop at a fixed rate' }, { ...change, id: 'version', version: 'v3' }]);
+  assert.deepEqual(second.plan.frozen.arms, { control: 1, change: 2, derived: 2, vars: 3, tested: 4, method: 5, version: 6 });
+  // Registering a workload variable changes every group's workload, even with the same values.
+  const third = await next([control, change], x => { x.executor.workloadVars = ['tokens']; });
+  assert.deepEqual(third.plan.frozen.arms, { control: 7, change: 8 });
+  assert.deepEqual([third.plan.frozen.workloadVars, third.plan.frozen.workloads.change], [['tokens'], { dataset: null, spec: null, vars: { tokens: 64 } }]);
+  // So does another measurement chain.
+  const fourth = await next([control, change], x => { x.executor.resultMap = [{ metric: 'score', field: 'metrics.score' }]; });
+  assert.deepEqual(fourth.plan.frozen.arms, { control: 9, change: 10 });
+  assert.notEqual(fourth.plan.frozen.measurement, third.plan.frozen.measurement);
+  d = await read();
+  assert.deepEqual(d.arms.map(a => a.no), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.equal(d.arms[1].name, 'Change');
+  assert.deepEqual(d.arms[1].seen, [{ cycle: 1, group: 'change' }, { cycle: 1, group: 'twin' }, { cycle: 2, group: 'change' }, { cycle: 2, group: 'derived' }]);
+  assert.deepEqual(d.arms[3].labels, { delta: -1, tokens: 64, version: 'v1', dataset: 'LoCoMo' });
+  assert.equal(new Set(d.arms.map(a => a.identity)).size, 10);
+});
+
+test('a successor plan never carries the start-time freeze of the cycle it came from', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const groups = [{ id: 'control', label: 'Control', control: true, vars: { delta: 0 } }, { id: 'change', label: 'Change', vars: { delta: -1 } }];
+  await f.initialize(o, { groups, seeds: [11] });
+  const read = async () => (await f.read()).experiments[o.id];
+  const first = await execute(f, o);
+  assert.ok(first.plan.frozen?.arms);
+  await report(f, o);
+  assert.equal((await read()).upcoming.frozen, undefined, 'the plan a conclusion prepares');
+  await decide(f, o);
+  assert.equal((await read()).upcoming.frozen, undefined, 'the plan a same decision prepares');
+  // One handed in with a plan is never trusted: the start writes its own.
+  await retain(f.storage, ownerKey('owner'), state => {
+    state.experiments[o.id].upcoming.frozen = { arms: { control: 99 }, workloads: {}, workloadVars: ['stale'], measurement: 'stale', method: 'stale' };
+  });
+  const second = await execute(f, o);
+  assert.deepEqual([second.plan.frozen.arms, second.plan.frozen.measurement, second.plan.frozen.method], [{ control: 1 }, first.plan.frozen.measurement, null]);
+  const task = await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
+  assert.equal((await f.tool('conclude', { cycle: second.n, verdict: 'insufficient', findings: 'The executor needs a fix',
+    options: [{ k: 'fix', title: 'Fix the executor', why: 'It drops a field', kind: 'execution', cites: task.evaluate.library.map(doc => doc.id) }] }, 'cat-b5ddoo9l', o.thread)).ok, true);
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: second.n, pick: 'direction', directionId: 'fix' }, { project: f.project })).status, 200);
+  await f.tool('task', {}, 'codex', o.thread);
+  assert.deepEqual(await f.tool('version', { change: 'Fix the executor', config: {} }, 'codex', o.thread), { ok: true, version: 'v1', revision: 1 });
+  assert.equal((await read()).upcoming.frozen, undefined, 'the plan an execution revision prepares');
+  // Nor can Step 5 hand one in.
+  assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+  await f.prepare(o, { groups, seeds: [41], frozen: second.plan.frozen });
+  const upcoming = (await read()).upcoming;
+  assert.deepEqual([upcoming.frozen, upcoming.seeds], [undefined, [41]]);
+});
+
+test('every formal run records its execution fingerprint, with or without a tier ladder; a quick check records none', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', control: true, vars: { delta: 0 } }, { id: 'change', label: 'Change', vars: { delta: -1 } }],
+    seeds: [11, 23], quick: { vars: { delta: 5 }, timeoutSec: 30 } });
+  const round = await execute(f, o), d = (await f.read()).experiments[o.id];
+  assert.equal(d.policy.tiers, undefined);
+  assert.deepEqual(Object.values(round.quick).map(run => [run.state, run.parameters]), [['done', undefined], ['done', undefined]]);
+  const measurement = fingerprint({ harness: null, commands: d.executor.commands, resultMap: d.executor.resultMap, failureField: d.executor.failureField });
+  assert.equal(round.runs.length, 4);
+  for (const run of round.runs) {
+    const group = round.plan.groups.find(g => g.id === run.group);
+    assert.equal(run.state, 'done', JSON.stringify(run.error));
+    assert.deepEqual(run.parameters, executionParameters(d.versions[0], group, round.plan, { ...d.versions[0].vars, ...group.vars, seed: run.seed }, null, measurement));
+  }
+  // A preflight that reports nothing leaves the environment to the plugin's own host record.
+  assert.ok(round.runs.every(run => run.env.reported === undefined && run.env.hardware));
+  assert.equal(d.executor.environment, undefined);
+});
+
+test('what the executor reports about its environment is kept on each run and, from its preflight check, as the target-side snapshot', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const measured = { python: '3.11.9', driver: '25.0.rc1', dataVersion: 'locomo-v2', machine: 'A2-910B3', chip: 'Ascend 910B3' };
+  f.commands.preflight = `printf '%s\\n' '${JSON.stringify(measured)}'`;
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', control: true, vars: {} }], seeds: [11, 23] });
+  const fields = { python: '3.11.9', driver: '25.0.rc1', data: 'locomo-v2', machine: 'A2-910B3', chip: 'Ascend 910B3' };
+  const { at, ...environment } = (await f.read()).experiments[o.id].executor.environment;
+  assert.deepEqual(environment, fields);
+  assert.equal(typeof at, 'number');
+  const round = await execute(f, o);
+  for (const run of round.runs) {
+    assert.deepEqual(Object.fromEntries(['reported', ...Object.keys(fields)].map(key => [key, run.env[key]])), { reported: true, ...fields });
+    assert.equal(typeof run.env.hardware.chip, 'string', 'the plugin host is still recorded apart');
+  }
+});
+
+test('the executor registers the variables that decide the workload and its measurement method, checked and echoed', async (t) => {
+  const { executorInput } = await import('../dist/tools.js');
+  const { RSI_MCP_TOOLS } = await import('../dist/mcp-server.js');
+  const templates = { preflight: 'true', submit: 'true', collect: '{run}/metrics.json' };
+  for (const bad of [{ workloadVars: 'token_len' }, { workloadVars: [''] }, { workloadVars: [' '] }, { workloadVars: [64] },
+    { method: '' }, { method: ' ' }, { method: 'x'.repeat(241) }, { method: 7 }]) assert.equal(executorInput({ ...templates, ...bad }), false, JSON.stringify(bad));
+  assert.equal(executorInput({ ...templates, workloadVars: [], method: ` ${'x'.repeat(240)} ` }), true);
+  const schema = RSI_MCP_TOOLS.find(tool => tool.name === 'rsi_executor').inputSchema.properties;
+  assert.deepEqual([schema.workloadVars.type, schema.workloadVars.items.type, schema.method.type, schema.method.maxLength], ['array', 'string', 'string', 240]);
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  Object.assign(f.commands, { workloadVars: ['token_len', 'send_mode', 'token_len'], method: ' Closed-loop sweep, 60 s per level ' });
+  await f.initialize(o);
+  const registered = [['token_len', 'send_mode'], 'Closed-loop sweep, 60 s per level'];
+  const d = (await f.read()).experiments[o.id];
+  assert.deepEqual([d.executor.workloadVars, d.executor.method], registered);
+  const status = await f.tool('status', { objectiveId: o.id }, 'codex', o.thread);
+  assert.deepEqual([status.executor.workloadVars, status.executor.method], registered);
+});
+
+test('two groups that differ only in a workload variable, even one set by a version default, are not compared', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const { workloadChange } = await import('../dist/workload.js');
+  f.commands.workloadVars = ['tokens'];
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', control: true, vars: { delta: 0, tokens: 64 } },
+    { id: 'longer', label: '128 tokens', vars: { tokens: 128 } }, { id: 'defaults', label: 'v2 defaults', version: 'v2', vars: {} },
+    { id: 'same', label: 'Same workload', vars: { delta: 1 } }], seeds: [11] });
+  await retain(f.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions.push({ ...d.versions[0], id: 'v2', parent: 'v1', current: false, status: 'proposed', vars: { delta: 0, tokens: 256 } });
+  });
+  const round = await execute(f, o);
+  assert.deepEqual(Object.fromEntries(Object.entries(round.plan.frozen.workloads).map(([id, workload]) => [id, workload.vars])),
+    { control: { tokens: 64 }, longer: { tokens: 128 }, defaults: { tokens: 256 }, same: { tokens: 64 } });
+  const groups = (await report(f, o, 'keep')).comparison.groups, entry = id => groups.find(g => g.group === id);
+  assert.deepEqual([entry('longer').delta, entry('longer').eligible, entry('longer').beatsControl, entry('longer').workload],
+    [null, false, false, '不同负载，不比较（负载变量 tokens：128 对 64）']);
+  assert.equal(entry('defaults').workload, '不同负载，不比较（负载变量 tokens：256 对 64）');
+  assert.deepEqual([entry('same').delta, entry('same').workload], [1, undefined]);
+  // Across cycles: a plan still to run reads the registration through d; a cycle without a snapshot has no
+  // workload variables, so it is never taken as the same workload as one that has them.
+  const d = (await f.read()).experiments[o.id], same = round.plan.groups.find(g => g.id === 'same'), planned = { plan: { groups: [same] } };
+  assert.equal(workloadChange(round, same, planned, same, d), null);
+  assert.equal(workloadChange(round, same, planned, same), '不同负载，不比较（负载变量 tokens：64 对 未写）');
+  const old = { n: 0, plan: { groups: [same] } };
+  assert.equal(workloadChange(old, same, round, same), '不同负载，不比较（负载变量 tokens：未写 对 64）');
+  assert.equal(workloadChange(old, same, planned, same, d), '不同负载，不比较（负载变量 tokens：未写 对 64）');
+});
+
+test('a recorded reading may stand for a target group only when every condition still holds, and the refusal names the first that does not', async () => {
+  const { freezeGroups, reuseIssue } = await import('../dist/arms.js');
+  const environment = { machine: 'A2-910B3', chip: 'Ascend 910B3', driver: '25.0' }, metrics = { version: 'E1', items: [{ id: 'score', dir: 'up' }] };
+  const build = (sourcePlan = {}) => {
+    const version = { id: 'v1', commit: 'c0ffee', config: { batch: 8 }, vars: { delta: 0 } };
+    const group = { id: 'change', label: 'Change', version: 'v1', vars: { delta: 1 } };
+    const d = { objective: { currentVersion: 'v1' }, policy: {}, metrics, versions: [version], rounds: [], arms: [],
+      executor: { commands: { preflight: 'p', submit: 's', collect: 'c' }, resultMap: [], environment: { ...environment, at: 1 } } };
+    const plan = { comparison: { dataset: 'LoCoMo' }, seeds: [11, 23], groups: [group], ...sourcePlan };
+    freezeGroups(d, plan, plan.groups, { cycle: 1, at: 1, by: 'owner' });
+    const parameters = executionParameters(version, group, plan, { ...version.config, ...version.vars, ...group.vars }, 'checkout', 'chain');
+    d.rounds.push({ n: 1, state: 'done', metrics, plan, runs: plan.seeds.map(seed => ({ group: 'change', seed, state: 'done', evidence: true, error: null,
+      env: { ...environment, reported: true }, parameters: { ...parameters } })) });
+    return { d, target: { plan: { comparison: { dataset: 'LoCoMo' }, seeds: [31], groups: [structuredClone(group)] }, group: 'change' } };
+  };
+  const issue = (edit, sourcePlan) => { const { d, target } = build(sourcePlan); edit?.(d, target); return reuseIssue(d, { cycle: 1, group: 'change' }, target); };
+  assert.equal(issue(), null);
+  const pool = (machine) => ({ slotPolicy: { key: 'card', pool: [0], formal: 'serial', machine } });
+  const samePool = d => { d.policy.slots = { key: 'card', pool: [0], formal: 'serial', machine: 'A2-1' }; };
+  assert.equal(issue(samePool, pool('A2-1')), null);
+  for (const [edit, expected, sourcePlan] of [
+    [d => { d.rounds[0].n = 2; }, '第 1 周期不存在'],
+    [d => { d.rounds[0].plan.groups[0].id = 'other'; }, '第 1 周期没有组 change'],
+    [(d, target) => { target.group = 'missing'; }, '目标计划里没有这一组'],
+    [d => { d.rounds[0].runs.pop(); }, '读数不完整：有种子没跑完、被跳过或出错，只能重跑'],
+    [d => { Object.assign(d.rounds[0].runs[1], { state: 'failed', error: { kind: 'env', raw: 'lost' } }); }, '读数不完整：有种子没跑完、被跳过或出错，只能重跑'],
+    [d => { d.rounds[0].skipped = { change: { stage: 'manual' } }; }, '读数不完整：有种子没跑完、被跳过或出错，只能重跑'],
+    [d => { delete d.rounds[0].runs[1].parameters; }, '旧读数缺执行指纹，只能重跑'],
+    [(d, target) => { d.versions.push({ ...d.versions[0], id: 'v2', config: { batch: 16 } }); target.plan.groups[0].version = 'v2'; }, '代码与配置不同（版本提交或配置）'],
+    [d => { d.versions[0].revisions = [{ rev: 1, commit: 'f1x' }]; }, '执行修订不同'],
+    [(d, target) => { target.plan.cycleVars = { delta: 2 }; }, '有效条件不同（变量或本轮参数）'],
+    [(d, target) => { target.plan.comparison = { dataset: '64 token' }; }, '不同负载，不比较（测试集：LoCoMo 对 64 token）'],
+    [d => { delete d.rounds[0].plan.frozen; }, '旧周期没有登记测法快照，只能重跑'],
+    [d => { d.executor.commands = { ...d.executor.commands, collect: 'another collector' }; }, '测法不同'],
+    [(d, target) => { target.plan.groups[0].method = 'Open loop at a fixed rate'; }, '测法不同'],
+    [d => { delete d.rounds[0].runs[0].env.reported; }, '旧读数没有执行器上报的运行环境，只能重跑'],
+    [d => { d.rounds[0].runs[1].env.driver = '24.1'; }, '旧读数的运行环境前后不一致（驱动），只能重跑'],
+    [d => { delete d.executor.environment; }, '目标侧没有可用环境快照，只能重跑'],
+    [d => { d.executor.environment.chip = 'Ascend 910B4'; }, '运行环境不同（芯片：Ascend 910B3 对 Ascend 910B4）'],
+    [d => { d.policy.slots = { key: 'card', pool: [0], formal: 'serial', machine: 'A2-2' }; }, '资源池机器标签不同：A2-1 对 A2-2', pool('A2-1')],
+    [d => { d.metrics = { ...metrics, version: 'E2' }; }, '指标定义版本不同：E1 对 E2'],
+  ]) assert.equal(issue(edit, sourcePlan), expected, String(edit));
+});
+
+test('cycles run before experiment numbers get theirs once, in order; only groups with complete fingerprints merge, and their plans stay as recorded', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const { armOf } = await import('../dist/arms.js');
+  const groups = [{ id: 'control', label: 'Control', control: true, vars: { delta: 0 } }, { id: 'change', label: 'Change', vars: { delta: -1 } },
+    { id: 'twin', label: 'Twin', vars: { delta: -1 } }];
+  await f.initialize(o, { groups, seeds: [11] });
+  const plan = (list) => retain(f.storage, ownerKey('owner'), state => { const d = state.experiments[o.id]; d.upcoming = { ...d.upcoming, groups: list }; });
+  await execute(f, o); await report(f, o); await decide(f, o); await plan(groups);
+  await execute(f, o); await report(f, o); await decide(f, o); await plan(groups.slice(0, 2));
+  // As recorded before experiment numbers existed: no library, no freeze, and the twin's runs have no fingerprint.
+  await retain(f.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    delete d.arms;
+    for (const round of d.rounds) {
+      delete round.plan.frozen;
+      for (const run of round.runs) if (run.group === 'twin') delete run.parameters;
+    }
+  });
+  const before = (await f.read()).experiments[o.id].rounds.map(r => r.plan);
+  const third = await execute(f, o);
+  const d = (await f.read()).experiments[o.id];
+  assert.deepEqual(d.rounds.slice(0, 2).map(r => r.plan), before, 'old plans are only read');
+  assert.deepEqual(d.arms.map(a => [a.no, a.seen]), [[1, [{ cycle: 1, group: 'control' }, { cycle: 2, group: 'control' }]],
+    [2, [{ cycle: 1, group: 'change' }, { cycle: 2, group: 'change' }]], [3, [{ cycle: 1, group: 'twin' }]], [4, [{ cycle: 2, group: 'twin' }]],
+    [5, [{ cycle: 3, group: 'control' }]], [6, [{ cycle: 3, group: 'change' }]]]);
+  assert.deepEqual([d.arms[2].identity, d.arms[3].identity], ['legacy:1:twin', 'legacy:2:twin']);
+  assert.deepEqual([d.arms[1].conditions.legacy, d.arms[1].name, d.arms[1].created], [true, 'Change', { cycle: 1, at: d.rounds[0].start, by: 'system' }]);
+  assert.deepEqual(third.plan.frozen.arms, { control: 5, change: 6 }, 'a group frozen at its start never joins a replayed one');
+  assert.deepEqual([armOf(d, 1, 'twin'), armOf(d, 2, 'change'), armOf(d, 3, 'change'), armOf(d, 3, 'twin')], [3, 2, 6, null]);
+});
+
+test('a group added to a frozen cycle takes its number from the cycle’s own snapshot and leaves the other groups as they were', async () => {
+  const { armIdentity, freezeGroups } = await import('../dist/arms.js');
+  const d = { objective: { currentVersion: 'v1' }, policy: {}, rounds: [], versions: [{ id: 'v1', commit: null, config: {}, vars: { delta: 0, tokens: 64 } }],
+    executor: { commands: { preflight: 'p', submit: 's', collect: 'c' }, resultMap: [], workloadVars: ['tokens'], method: 'Closed loop' } };
+  const change = { id: 'change', label: 'Change', version: 'v1', vars: { delta: 1 } };
+  const plan = { comparison: { dataset: 'LoCoMo' }, seeds: [1], groups: [{ id: 'control', label: 'Control', version: 'v1', vars: { delta: 0, tokens: 64 }, control: true }, change] };
+  freezeGroups(d, plan, plan.groups, { cycle: 1, at: 10, by: 'owner' });
+  const frozen = structuredClone(plan.frozen), arms = structuredClone(d.arms);
+  assert.deepEqual(frozen.arms, { control: 1, change: 2 });
+  assert.deepEqual(frozen.workloads.change, { dataset: 'LoCoMo', spec: null, vars: { tokens: 64 } });
+  // The registration changes while the cycle runs; the cycle keeps measuring as it started.
+  Object.assign(d.executor, { workloadVars: [], method: 'Open loop', commands: { ...d.executor.commands, collect: 'another collector' } });
+  assert.equal(armIdentity(d, plan, { ...change, id: 'twin', label: 'Twin' }).identity, arms[1].identity, 'a duplicate is found by its identity');
+  const extra = { ...change, id: 'extra', label: 'Extra', vars: { delta: 2 } };
+  plan.groups.push(extra);
+  freezeGroups(d, plan, [extra], { cycle: 1, at: 20, by: 'manager' });
+  const { arms: numbers, workloads, ...snapshot } = plan.frozen;
+  assert.deepEqual(numbers, { control: 1, change: 2, extra: 3 });
+  assert.deepEqual(workloads, { ...frozen.workloads, extra: { dataset: 'LoCoMo', spec: null, vars: { tokens: 64 } } });
+  assert.deepEqual(snapshot, { workloadVars: ['tokens'], measurement: frozen.measurement, method: 'Closed loop' });
+  assert.deepEqual(d.arms.slice(0, 2), arms);
+  assert.deepEqual([d.arms[2].no, d.arms[2].name, d.arms[2].created, d.arms[2].seen, d.arms[2].conditions.measurement],
+    [3, 'Extra', { cycle: 1, at: 20, by: 'manager' }, [{ cycle: 1, group: 'extra' }], frozen.measurement]);
 });

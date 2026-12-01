@@ -1,5 +1,6 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
+import { freezeGroups } from './arms.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -96,7 +97,8 @@ function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group:
   if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds };
   const { comparison: _cyclePlan, ...plan } = basePlan;
   const inherit = ({ comparison: _own, ...rest }: Data): Data => rest;
-  const workload = Object.fromEntries(Object.entries(workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group)).filter(([, value]) => value));
+  const { dataset, spec } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group);
+  const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
   return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}), tier, skipControl: false,
     groups: [inherit(controlGroup(d)), { ...inherit(group), control: false, confirm: true }], seeds };
 }
@@ -223,7 +225,7 @@ export function rerunControlChanged(d: Experiment, plan: Data): boolean {
   return !current || !!control && (control.version !== current.id || canonicalJson(control.vars) !== canonicalJson(current.vars || {}));
 }
 
-export function runCycle(state: RsiState, d: Experiment, now: number): Data {
+export function runCycle(state: RsiState, d: Experiment, now: number, actor = 'system'): Data {
   const readiness = progress(d, now);
   if (!readiness.canRunCycle) return { error: readiness.blockers.find((b) => b.scope === 'all')!.message, blockers: readiness.blockers };
   const interrupted = d.rounds.find((r: Data) => r.state === 'interrupted');
@@ -238,6 +240,8 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
     if (!current.vars) current.vars = readiness.initialVars!;
     if (!d.policy.confirmSeeds && plan.tierRule?.adoption !== false && plan.seeds.length > 0) d.policy.confirmSeeds = plan.seeds.length;
     const n = planned?.n || Math.max(0, ...d.rounds.map((r: Data) => r.n)) + 1;
+    // Only a cycle's start freezes it; a resumed cycle keeps what it started with.
+    freezeGroups(d, plan, plan.groups, { cycle: n, at: now, by: actor });
     round = planned || { n };
     const preparer = d.members.find(member => member.role === 'prepare' && member.catId);
     if (preparer) round.stageMembers = { ...round.stageMembers, prep: { catId: preparer.catId, name: preparer.name } };
@@ -289,7 +293,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   if (blocked) {
     round.state = 'aborted'; round.aborted = { reason: 'env', note: blocked.error.raw, by: 'system', at: now };
     d.objective.state = 'paused';
-    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy;
+    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy; delete d.upcoming.frozen;
     message(state, d, now, '证据不匹配，本周期已暂停', `${blocked.error.raw}\n未派发自动修复或晋升。请在第 5 步提交重新筛选的计划、完成准备确认，再绑定必要参数并恢复。`, 'failed');
     syncObjective(state, d); return;
   }
@@ -929,7 +933,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -1088,6 +1092,7 @@ export function requestVersion(state: RsiState, d: Experiment, round: Data, now 
     delete d.upcoming.cycleVars;
     delete d.upcoming.slotsAA;
     delete d.upcoming.slotPolicy;
+    delete d.upcoming.frozen;
     d.objective.state = 'running';
     if (d.steps?.design) Object.assign(d.steps.design, { stale: true, redo: true });
     d.rewrites ||= {};
