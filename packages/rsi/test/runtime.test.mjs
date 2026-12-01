@@ -242,11 +242,11 @@ test('three real cycles execute groups × seeds serially, render measured runs, 
     assert.equal(page.next.k,'evaluating'); assert.equal(page.next.v,round.version); assert.ok(page.next.by);
     assert.ok(page.cycle.runs.every((r)=>typeof r.durationSeconds==='number'));
     assert.equal((await f.tool('conclude',{cycle:n,verdict:'tune',findings:['Measured improvement'],options:[{k:'lower',title:'Lower rate',why:'Try a smaller update',cites:task.evaluate.library.map((d)=>d.id)}]},'codex',o.thread)).status,403);
-    assert.equal((await f.tool('conclude',{cycle:n,verdict:'tune',findings:['Measured improvement'],options:[{k:'lower',title:'Lower rate',why:'Try a smaller update',...(n===2?{kind:'variable'}:{}),cites:task.evaluate.library.map((d)=>d.id)}]},'cat-b5ddoo9l',o.thread)).ok,true);
+    assert.equal((await f.tool('conclude',{cycle:n,verdict:'tune',findings:['Measured improvement'],options:[{k:'lower',title:'Lower rate',why:'Try a smaller update',...(n===2?{kind:'code'}:{}),cites:task.evaluate.library.map((d)=>d.id)}]},'cat-b5ddoo9l',o.thread)).ok,true);
     const concluded=await f.http('GET',undefined,{view:'exp',project:f.project,pick:`obj:${o.id}`});
     assert.equal(concluded.cycle.waiting,true); assert.equal(concluded.cycle.report.directions[0].id,'lower');
     // A direction is labelled only with the kind its member declared.
-    assert.equal(concluded.cycle.report.directions[0].kind,n===2?'variable':undefined);
+    assert.equal(concluded.cycle.report.directions[0].kind,n===2?'code':undefined);
     assert.ok(f.sends.some((s)=>s.payload.elements.some((e)=>e.kind==='rich_block' && e.payload.kind==='card' && e.payload.title.includes(`第 ${n} 周期结论`))));
     if(n===3) break;
     assert.equal((await f.http('POST',{op:'expDecide',objective:o.id,n,pick:'direction',directionId:'lower'},{project:f.project})).status,200);
@@ -664,7 +664,7 @@ test('analysts that change different things are marked for your judgment; one th
   assert.match(JSON.stringify(card.payload), /意见不一致/); assert.match(JSON.stringify(card.payload), /丙 没在时限内给方向/);
 });
 
-test('a chosen direction’s numeric prediction is checked when its version first runs against the control', async (t) => {
+test('a variable direction goes through preparation on the same version and checks its prediction', async (t) => {
   const f = await fixture(t), o = await f.create();
   await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }], seeds: [11, 23] });
   const first = await execute(f, o);
@@ -677,18 +677,32 @@ test('a chosen direction’s numeric prediction is checked when its version firs
     options: [{ k: 'more', title: 'Raise delta', why: 'The score follows delta', kind: 'variable', target: 'delta', expect: { lo: 5, hi: 15 } }] }, 'cat-b5ddoo9l', o.thread)).ok, true);
   let d = (await f.read()).experiments[o.id];
   assert.equal(d.rounds[0].report.directions[0].expect, 'score +5 ~ +15');
+  assert.equal((await f.http('POST', { op: 'life', action: 'pause', objective: o.id })).status, 200);
   assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: first.n, pick: 'direction', directionId: 'more' }, { project: f.project })).status, 200);
-  await f.tool('task', {}, 'codex', o.thread);
-  assert.equal((await f.tool('version', { change: 'Delta 10', config: { delta: 10 } }, 'codex', o.thread)).version, 'v2');
-  assert.deepEqual((await f.read()).experiments[o.id].versions[1].prediction, { metric: 'score', lo: 5, hi: 15, by: 'cat-b5ddoo9l', text: 'Raise delta', expect: 'score +5 ~ +15', direction: 'more', cycle: 1 });
-  // v2 against the control: the score rises by 10, inside the predicted range.
+  assert.equal((await f.http('POST', { op: 'life', action: 'resume', objective: o.id })).status, 200);
+  const afterDecision = (await f.read()).experiments[o.id];
+  assert.equal(afterDecision.executor.off, false);
+  assert.equal(afterDecision.rounds[0].decision.deferred, undefined);
+  assert.equal(afterDecision.versions.length, 1);
+  assert.equal(afterDecision.versionRequest, undefined);
+  assert.equal(afterDecision.rounds[0].govSkipped.reason, 'variable');
+  assert.ok(afterDecision.exec.design);
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 400);
+  const governance = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.gov` });
+  assert.equal(governance.cycle.governanceSkipped.reason, 'variable');
+  assert.equal(governance.versions[0].steps.find(step => step.k === 'gov').result, 'skipped');
+  await f.prepare(o, { groups: [
+    { id: 'control', label: 'Control', vars: { delta: 0 }, control: true },
+    { id: 'change', label: 'Change', version: 'v1', vars: { delta: 10 } },
+  ], seeds: [24, 25] });
   const second = await execute(f, o);
   await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
   assert.equal((await f.tool('conclude', { cycle: second.n, verdict: 'keep', findings: 'Delta helps',
     options: [{ k: 'confirm', title: 'Confirm', why: 'Won', cites: [`${o.id}-cycle-1`] }] }, 'cat-b5ddoo9l', o.thread)).ok, true);
   d = (await f.read()).experiments[o.id];
   assert.deepEqual(d.rounds[1].report.predictions.map((p) => [p.result, p.actual, p.expect]), [['hit', 'score +10', 'score +5 ~ +15']]);
-  assert.equal(d.versions[1].prediction.checked.result, 'hit');
+  assert.equal(d.versions.length, 1);
+  assert.deepEqual(d.rounds[1].plan.groups.map(g => g.version), ['v1', 'v1']);
   const page = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
   assert.deepEqual(page.hitRate, { hit: 1, all: 1 });
   assert.ok(page.trend.every((x) => String(x.value).length <= 7));
@@ -737,8 +751,15 @@ test('a main metric’s non-inferiority margin accepts only changes within the a
   }
 });
 
-test('an execution fix replaces the default without competing with it', async (t) => {
-  const f = await fixture(t), o = await f.create();
+test('an execution fix revises the checkout without competing or changing the scientific version', async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\n');
+  git(f.project, 'init', '-b', 'main');
+  git(f.project, 'config', 'user.name', 'Fixture');
+  git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+  git(f.project, 'add', '.'); git(f.project, 'commit', '-m', 'Baseline fixture');
+  const base = git(f.project, 'rev-parse', 'HEAD');
+  const o = await f.create();
   await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11, 23] });
   // The default's configuration sets delta 2 (score = seed + delta).
   await retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].versions[0].config = { delta: 2 }; });
@@ -748,14 +769,28 @@ test('an execution fix replaces the default without competing with it', async (t
     options: [{ k: 'retry-dir', title: 'Fix the retry directory', why: 'Retries reuse it', kind: 'execution' }] }, 'cat-b5ddoo9l', o.thread);
   assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: first.n, pick: 'direction', directionId: 'retry-dir' }, { project: f.project })).status, 200);
   await f.tool('task', {}, 'codex', o.thread);
-  assert.equal((await f.tool('version', { change: 'Fix retries', config: {} }, 'codex', o.thread)).version, 'v2');
+  await writeFile(join(f.project, 'fix-notes.txt'), 'Fixture harness revision');
+  git(f.project, 'add', 'fix-notes.txt'); git(f.project, 'commit', '-m', 'Fix fixture harness');
+  const revisedCommit = git(f.project, 'rev-parse', 'HEAD');
+  assert.deepEqual(await f.tool('version', { change: 'Fix retries', commit: revisedCommit, config: {} }, 'codex', o.thread),
+    { ok: true, version: 'v1', revision: 1 });
   const d = (await f.read()).experiments[o.id];
-  assert.equal(d.objective.currentVersion, 'v2'); assert.equal(d.versions[1].direct, true);
+  assert.equal(d.objective.currentVersion, 'v1');
+  assert.equal(d.versions.length, 1);
+  assert.equal(d.versions[0].commit, base);
+  assert.equal(d.versions[0].revisions[0].commit, revisedCommit);
+  assert.equal(d.versions[0].revisions[0].kind, 'execution');
+  assert.ok(first.runs.every(run => run.env.commit === base));
+  const fixed = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.gov` });
+  assert.equal(fixed.cycle.revision.label, 'v1 r1');
+  assert.equal(fixed.executorRevisions[0].change, 'Fix retries');
   // The fix was submitted with an empty config; it keeps the default's.
-  assert.deepEqual(d.versions[1].config, { delta: 2 });
-  assert.deepEqual(d.upcoming.groups.map((g) => [g.id, g.version, g.control]), [['control', 'v2', true]]);
+  assert.deepEqual(d.versions[0].config, { delta: 2 });
+  assert.deepEqual(d.upcoming.groups.map((g) => [g.id, g.version, g.control]), [['control', 'v1', true]]);
   // The next cycle runs the fix as the control.
   const second = await execute(f, o);
+  assert.deepEqual(second.executionRevisions, { v1: 1 });
+  assert.ok(second.runs.every(run => run.env.commit === revisedCommit && run.env.executionRev === 1));
   assert.ok(second.runs.every((r) => r.metrics.score === r.seed + 2), JSON.stringify(second.runs.map((r) => [r.seed, r.metrics])));
   await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
   const result = await f.tool('conclude', { cycle: second.n, verdict: 'keep', findings: 'Still runs',
@@ -787,7 +822,7 @@ test('a prediction whose metric left the scale is recorded as unresolved and sta
   const first = await execute(f, o);
   await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
   await f.tool('conclude', { cycle: first.n, verdict: 'tune', findings: 'Baseline measured',
-    options: [{ k: 'more', title: 'Raise delta', why: 'w', kind: 'variable', target: 'delta', expect: { lo: 5, hi: 15 } }] }, 'cat-b5ddoo9l', o.thread);
+    options: [{ k: 'more', title: 'Raise delta', why: 'w', kind: 'code', target: 'delta', expect: { lo: 5, hi: 15 } }] }, 'cat-b5ddoo9l', o.thread);
   await f.http('POST', { op: 'expDecide', objective: o.id, n: first.n, pick: 'direction', directionId: 'more' }, { project: f.project });
   await f.tool('task', {}, 'codex', o.thread);
   await f.tool('version', { change: 'Delta 10', config: { delta: 10 } }, 'codex', o.thread);
@@ -1225,9 +1260,11 @@ test('inside the run window the first direction of a kind the objective allows i
   await execute(f, o);
   const d = await concludeAt(t, f, o, night, [{ k: 'lr', title: 'Lower rate', kind: 'variable', expect: { lo: 0, hi: 1 } }, { k: 'rewrite', title: 'Rewrite', kind: 'code' }]);
   assert.deepEqual([d.rounds[2].decision.pick, d.rounds[2].decision.directionId, d.rounds[2].decision.by], ['direction', 'lr', 'RSI']);
-  // As if picked on the page: the version request carries the direction's prediction and wakes the governance member.
-  assert.equal(d.versionRequest.title, 'Lower rate'); assert.equal(d.versionRequest.prediction.direction, 'lr');
-  await until(async () => f.sends.some((s) => s.wake?.catId === 'codex' && s.payload.elements[0].payload.text.includes('按「Lower rate」出下一个版本')), Boolean, 'version wake');
+  assert.equal(d.versionRequest, undefined);
+  assert.equal(d.rounds[2].govSkipped.reason, 'variable');
+  assert.equal(d.rounds[2].variablePrediction.direction, 'lr');
+  assert.ok(d.exec.design);
+  await until(async () => f.sends.some(s => s.wake?.catId === 'codex' && textOf(s).includes('按第 3 周期采纳的「Lower rate」提交下一周期')), Boolean, 'preparation wake');
   assert.ok(f.sends.some((s) => s.payload.elements.some((e) => e.kind === 'rich_block' && e.payload.title === '第 3 周期：夜里按规则采纳「Lower rate」')));
 });
 
@@ -1302,10 +1339,11 @@ test('a cycle whose runs fail goes to the governance member, who fixes it, and t
   assert.equal(task.version.repair.signature, 'missing build: broken marker');
   assert.equal(task.version.repair.failures[0].step, 'submit');
   await rm(join(f.project, 'broken'));
-  assert.equal((await f.tool('version', { change: 'Fix the build', config: {} }, 'codex', o.thread)).version, 'v2');
+  assert.deepEqual(await f.tool('version', { change: 'Fix the build', config: {} }, 'codex', o.thread), { ok: true, version: 'v1', revision: 1 });
   d = (await f.read()).experiments[o.id];
-  assert.equal(d.rounds[0].state, 'repaired'); assert.equal(d.objective.currentVersion, 'v2'); assert.equal(d.repairs.length, 1);
-  assert.deepEqual(d.upcoming.groups.map((g) => [g.id, g.version]), [['control', 'v2'], ['change', 'v2']]);
+  assert.equal(d.rounds[0].state, 'repaired'); assert.equal(d.objective.currentVersion, 'v1'); assert.equal(d.repairs.length, 1);
+  assert.equal(d.versions.length, 1); assert.equal(d.versions[0].revisions[0].kind, 'repair');
+  assert.deepEqual(d.upcoming.groups.map((g) => [g.id, g.version]), [['control', 'v1'], ['change', 'v1']]);
   const again = await execute(f, o);
   assert.ok(again.runs.every((r) => r.state === 'done' && !r.error));
   assert.ok(f.sends.some((s) => s.payload.elements.some((e) => e.kind === 'rich_block' && e.payload.title === '第 1 周期运行失败，交给 砚砚 修')));
@@ -1318,7 +1356,7 @@ test('the same failure three times in a row goes to the evaluator', async (t) =>
   for (const n of [1, 2]) {
     assert.equal((await failing(f, o)).experiments[o.id].rounds.at(-1).state, 'repairing');
     await f.tool('task', {}, 'codex', o.thread);
-    assert.equal((await f.tool('version', { change: `Attempt ${n}`, config: {} }, 'codex', o.thread)).version, `v${n + 1}`);
+    assert.deepEqual(await f.tool('version', { change: `Attempt ${n}`, config: {} }, 'codex', o.thread), { ok: true, version: 'v1', revision: n });
   }
   assert.equal((await failing(f, o)).experiments[o.id].rounds.at(-1).state, 'evaluating');
 });
@@ -1371,11 +1409,11 @@ test('the first tick after a run window closes sends one summary of it built fro
   const at = (day, hour, minute = 0) => t.mock.timers.setTime(new Date(2026, 10, day, hour, minute).getTime());
   const digests = () => f.sends.flatMap((s) => s.payload.elements).filter((e) => e.kind === 'rich_block' && e.payload.title.startsWith('夜间总结'));
   assert.equal((await f.http('POST', { op: 'life', action: 'start', objective: o.id })).status, 200);
-  // Cycle 1 fails and v2 repairs it; cycle 2 reruns its plan and goes on by 照旧; cycle 3's variable is adopted by rule.
+  // Cycle 1 fails and v1 receives an execution revision; cycle 2 reruns its plan and goes on by 照旧; cycle 3's variable is adopted by rule.
   at(15, 20); await tick();
   await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'repairing');
   await f.tool('task', {}, 'codex', o.thread); await rm(join(f.project, 'broken'));
-  assert.equal((await f.tool('version', { change: 'Fix the build', config: {} }, 'codex', o.thread)).version, 'v2');
+  assert.deepEqual(await f.tool('version', { change: 'Fix the build', config: {} }, 'codex', o.thread), { ok: true, version: 'v1', revision: 1 });
   await tick();
   await until(f.read, (s) => s.experiments[o.id].rounds[1]?.state === 'evaluating');
   await report(f, o);
@@ -1385,8 +1423,8 @@ test('the first tick after a run window closes sends one summary of it built fro
   at(16, 7, 59); await tick(); assert.equal(digests().length, 0);
   at(16, 8, 1); await tick();
   assert.deepEqual(digests().map((e) => [e.payload.title, e.payload.bodyMarkdown]), [['夜间总结 · 11月15日', [
-    '第 1 周期（v1）：已修复，由 v2 重跑\n第 2 周期（v2）：tune · Measured against this cycle’s control\n第 3 周期（v2）：tune · Measured',
-    '夜里自己定的：照旧 1 次；按规则采纳「Lower rate」', 'v2 修了「missing build: broken marker」', '现在：等 砚砚 按「Lower rate」出版本'].join('\n\n')]]);
+    '第 1 周期（v1）：已修复，由 v1 r1 重跑\n第 2 周期（v1）：tune · Measured against this cycle’s control\n第 3 周期（v1）：tune · Measured',
+    '夜里自己定的：照旧 1 次；按规则采纳「Lower rate」', 'v1 r1 修了「missing build: broken marker」', '现在：等实验准备提交下一周期计划'].join('\n\n')]]);
   at(16, 8, 4); await tick(); assert.equal(digests().length, 1);
   // The next night nothing starts, is decided or repaired.
   at(17, 8, 1); await tick(); assert.equal(digests().length, 1);
@@ -2456,7 +2494,7 @@ test('alpha.114/115: pure RSI lineage parent (decoupled from git), preparing nod
   await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
   assert.equal((await f.tool('conclude', {
     cycle: 4, verdict: 'tune', findings: 'Branch B2 ok',
-    options: [{ k: 'try-cfg', title: 'Config branch from v2', why: 'override', kind: 'variable', target: 'x', baseVersion: 'v2', cites: [`${o.id}-cycle-1`] }],
+    options: [{ k: 'try-cfg', title: 'Code branch from v2', why: 'new code', kind: 'code', target: 'x', baseVersion: 'v2', cites: [`${o.id}-cycle-1`] }],
   }, 'cat-b5ddoo9l', o.thread)).ok, true);
   assert.equal((await f.tool('operate', { op: 'expDecide', objectiveId: o.id, n: 4, pick: 'direction', directionId: 'try-cfg' }, 'mgr-cat', 'infra')).ok, true);
   assert.equal((await f.read()).experiments[o.id].versionRequest.baseVersion, 'v2');
@@ -4823,13 +4861,13 @@ test('plan, collection, conclusion, discussion, and governance share project-def
   assert.equal(version.ok, true, JSON.stringify(version));
   const status = await f.tool('status', { cycle: 1 }, 'codex', o.thread);
   const data = status.round.dataNodes;
-  assert.deepEqual(Object.keys(data), ['apply', 'collect', 'eval', 'discuss', 'gov']);
-  assert.deepEqual(Object.values(data).map(entries => entries[0].data.tables[0].title),
+  assert.deepEqual(Object.keys(data), ['prep', 'apply', 'collect', 'eval', 'discuss', 'gov']);
+  assert.deepEqual(Object.values(data).filter(entries => entries.length).map(entries => entries[0].data.tables[0].title),
     ['Plan data', 'Collection data', 'Conclusion data', 'Discussion data', 'Governance data']);
-  for (const [stage, expected] of [['apply', 'Plan data'], ['collect', 'Collection data'], ['eval', 'Conclusion data'], ['discuss', 'Discussion data'], ['gov', 'Governance data']]) {
+  for (const [stage, expected] of [['prep', 'Plan data'], ['collect', 'Collection data'], ['eval', 'Conclusion data'], ['discuss', 'Discussion data'], ['gov', 'Governance data']]) {
     const view = await f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.${stage}`, expSec: 'execute' });
     assert.equal(view.nodeData[0]?.blocks?.tables[0].title, expected, stage);
-    assert.deepEqual(view.nodeData[0].blocks.tables[0].rows[0].cells, [{ label: 'Point', value: 'false' }, { label: 'Observed (s)', value: '0' }]);
+    assert.equal(view.nodeData[0].blocks.tables[0].markdown, '| Point | Observed (s) |\n| :--- | :--- |\n| false | 0 |');
   }
 });
 
@@ -4939,6 +4977,8 @@ test('group skip of control keeps only absolute evidence and renders experiment 
   assert.equal(ref.verdict, null); assert.equal(ref.rejectionReason, null); assert.deepEqual(ref.metrics, []);
   const view = await f.http('GET', undefined, { project: f.project, pick: 'obj:' + o.id, view: 'exp', expSec: 'hypotheses' });
   assert.equal(view.hypotheses.find(h => h.title === 'Source group was skipped').refLinks[0].unmeasured, true);
+  assert.match(view.hypothesisMatrix.args[0], /Source group was skipped · 未测/);
+  assert.match(view.hypothesisMatrix.args[1], /Source group was skipped · Unmeasured/);
 });
 
 test('group skip of every arm closes the cycle without dispatch, evaluation, or budget use', async (t) => {
@@ -4976,6 +5016,62 @@ test('group skip rejects formal attempts in progress, pending retry, or already 
   await until(async () => await readFile(join(f.project, 'starts'), 'utf8'), x => x.split('\n').some(line => line.includes(slow.id) && line.endsWith('hold-s1')));
   assert.equal((await f.http('POST', { op: 'skipGroup', objective: slow.id, n: 1, group: 'hold', reason: 'During an attempt' })).status, 409);
   await writeFile(join(f.project, 'release-run'), 'ok');
+});
+
+test('a repaired execution can qualify for a higher tier while historical adoption uses the measured revision', async t => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const commit = (name) => {
+    git(f.project, 'add', name);
+    git(f.project, 'commit', '-m', name);
+    return git(f.project, 'rev-parse', 'HEAD');
+  };
+  await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\n');
+  git(f.project, 'init', '-b', 'main');
+  git(f.project, 'config', 'user.name', 'Fixture');
+  git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+  git(f.project, 'add', '.');
+  git(f.project, 'commit', '-m', 'Baseline fixture');
+  const original = git(f.project, 'rev-parse', 'HEAD');
+  await writeFile(join(f.project, 'instrument-v1.txt'), 'first instrument repair');
+  const repaired = commit('instrument-v1.txt');
+  const specification = { tiers: [
+    { id: 'screen', label: 'Screen', requireControl: false, seedPolicy: 'fixed', requireCycleVars: false },
+    { id: 'confirm', label: 'Confirm', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false, promoteFrom: 'screen' },
+  ] };
+  const made = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Delta improves score' });
+  const screened = { tier: 'screen', hypothesisIds: [made.hypothesisId], skipControl: true,
+    groups: [{ id: 'change', label: 'Treatment', vars: { delta: 1 } }], seeds: [91] };
+  await f.initialize(o, screened, { specification });
+  await retain(f.storage, ownerKey('owner'), state => Object.assign(state.experiments[o.id].versions[0], {
+    commit: original,
+    revisions: [{ rev: 1, kind: 'execution', commit: repaired }],
+  }));
+  const round = await execute(f, o);
+  assert.deepEqual(round.executionRevisions, { v1: 1 });
+  assert.equal(round.runs[0].env.commit, repaired);
+  await report(f, o, 'keep');
+  const confirm = { ...screened, tier: 'confirm', skipControl: false, seeds: [92] };
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+  assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+  await f.prepare(o, confirm, { specification });
+  const confirmation = await execute(f, o);
+  assert.ok(confirmation.runs.every(run => run.state === 'done' && run.env.commit === repaired));
+  await report(f, o, 'keep');
+
+  const state = await f.read(), d = state.experiments[o.id], version = d.versions[0];
+  const { tierEvidence } = await import('../dist/tiers.js');
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  const { act } = await import('../dist/actions.js');
+  delete d.candidate;
+  version.status = 'proposed';
+  await writeFile(join(f.project, 'instrument-v2.txt'), 'second instrument repair');
+  version.revisions.push({ rev: 2, kind: 'execution', commit: commit('instrument-v2.txt') });
+  assert.deepEqual(tierEvidence(d, d.rounds[1].plan, 'screen'), []);
+  assert.equal(manualPromotionEvidence(d, 'v1', 2, 'change')?.source.cycle, 2);
+  const result = act(state, { op: 'promote', objective: o.id, version: 'v1', cycle: 2, group: 'change', note: 'Adopt the measured treatment' }, { project: f.project }, Date.now());
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(d.versions.at(-1).executionBaseCommit, repaired);
+  assert.equal(d.rounds[1].runs.find(run => run.group === 'change').env.commit, repaired);
 });
 
 test('group skip tier evidence requires a measured control and all remaining runs, including slice guards', async () => {
@@ -5271,4 +5367,118 @@ test('thread rebinding blocks in-flight hypothesis refreshes and undelivered age
   assert.ok((await panel()).threadPicker.options.length);
   assert.equal((await move()).status, 200);
   assert.equal((await f.read()).experiments[o.id].objective.thread, 'target');
+});
+
+test('experiment preparation is visible while quick checks run and routes blockers to governance after cleanup', async t => {
+  const f = await fixture(t), o = await f.create();
+  Object.assign(f.commands, asyncExecutor, { get: 'printf \'{"state":"running"}\\n\'' });
+  await f.initialize(o, { ...plan(), quick: { vars: {}, timeoutSec: 30 } });
+  const post = (op, args = {}) => f.http('POST', { op, objective: o.id, ...args });
+  const page = async (stage) => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, expSec: 'execute',
+    ...(stage ? { selO: `${o.id}/v1>c1.${stage}` } : {}) });
+  const upcoming = await page();
+  assert.match(upcoming.nextPreparation.table.args[1], /Group \| Role \| Version/);
+  assert.equal(upcoming.nextPreparation.quick, 30);
+  assert.equal((await post('runCycle')).ok, true);
+  const active = (await until(f.read, s => s.experiments[o.id].rounds[0]?.quick.control.jobId)).experiments[o.id].rounds[0];
+  const prep = await page();
+  assert.equal(prep.step, 'prep');
+  assert.equal(prep.detailStage, 'prep');
+  assert.equal(prep.cycle.stage.role, 'prepare');
+  assert.equal(prep.cycle.stage.state, 'running');
+  assert.deepEqual(prep.cycle.stage.owners.map(owner => owner.id), ['codex']);
+  assert.equal(prep.cycle.preparation.canGovern, true);
+  assert.equal(prep.cycle.quickRows[0].state, 'running');
+  assert.deepEqual(prep.versions[0].steps.map(step => step.k), ['cyclePrep', 'apply', 'collect', 'eval', 'discuss', 'gov']);
+  assert.equal((await post('governPreparation', { n: 1, fixKind: 'execution', note: '' })).status, 400);
+  assert.equal((await post('governPreparation', { n: 1, fixKind: 'execution', note: 'Quick service cannot start' })).ok, true);
+  const d = (await until(f.read, s => s.experiments[o.id].versionRequest?.repair?.preparation)).experiments[o.id];
+  const round = d.rounds[0];
+  assert.equal(round.state, 'repairing');
+  assert.equal(round.prepGovernance.note, 'Quick service cannot start');
+  assert.equal(d.objective.budget.used, 0);
+  assert.equal(round.evalAskedAt, undefined);
+  assert.equal(round.quick.control.jobId, undefined);
+  assert.equal((await readFile(join(round.quick.control.directory, 'cancelled'), 'utf8')).trim(), active.quick.control.jobId);
+  assert.ok(round.runs.every(run => run.state === 'cancelled' && run.start === null));
+  const buffered = await page('prep');
+  assert.equal(buffered.cycle.preparation.governance.note, 'Quick service cannot start');
+  assert.equal(buffered.versions[0].steps.find(step => step.k === 'apply').result, 'skipped');
+  assert.equal(buffered.versions[0].steps.find(step => step.k === 'collect').result, 'skipped');
+  assert.equal((await post('governPreparation', { n: 1, fixKind: 'execution', note: 'Again' })).status, 409);
+  const task = await f.tool('task', {}, 'codex', o.thread);
+  assert.equal(task.version.repair.preparation, true);
+  assert.equal(task.version.direct, true);
+  assert.deepEqual(await f.tool('version', { cannot: 'Needs a different executor' }, 'codex', o.thread), { ok: true, returned: true });
+  const ended = (await f.read()).experiments[o.id];
+  assert.equal(ended.rounds[0].state, 'aborted');
+  assert.equal(ended.rounds[0].evalAskedAt, undefined);
+  assert.equal(ended.objective.budget.used, 0);
+  assert.equal(ended.objective.state, 'paused');
+});
+
+test('failed quick checks can transfer to a code change that records a new scientific version', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\n');
+  git(f.project, 'init', '-b', 'main');
+  git(f.project, 'config', 'user.name', 'Fixture');
+  git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+  git(f.project, 'add', '.'); git(f.project, 'commit', '-m', 'Baseline fixture');
+  const o = await f.create();
+  await f.initialize(o, { ...plan(), quick: { vars: { fail: 'always' }, timeoutSec: 30 } });
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).ok, true);
+  await until(f.read, s => s.experiments[o.id].rounds[0]?.aborted?.allSkipped);
+  assert.equal((await f.http('POST', { op: 'governPreparation', objective: o.id, n: 1, fixKind: 'code', note: 'Change tested code' })).state, 'repairing');
+  const task = await f.tool('task', {}, 'codex', o.thread);
+  assert.equal(task.version.direct, false);
+  assert.equal(task.version.baseVersion, 'v1');
+  await writeFile(join(f.project, 'new-experiment.txt'), 'New code fixture');
+  git(f.project, 'add', 'new-experiment.txt'); git(f.project, 'commit', '-m', 'Experiment code');
+  const commit = git(f.project, 'rev-parse', 'HEAD');
+  const version = await f.tool('version', { change: 'Change tested code', commit, config: {} }, 'codex', o.thread);
+  assert.equal(version.version, 'v2');
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.rounds[0].state, 'repaired');
+  assert.equal(d.rounds[0].repairedBy, 'v2');
+  assert.equal(d.rounds[0].evalAskedAt, undefined);
+  assert.equal(d.versions[0].revisions, undefined);
+  assert.equal(d.versions[1].parent, 'v1');
+  assert.equal(d.versions[1].commit, commit);
+  assert.ok(d.upcoming.groups.some(group => group.version === 'v2'));
+});
+
+test('historical plans, measured groups, guardrails and hypothesis categories project native Markdown tables', async t => {
+  const f = await fixture(t), o = await f.create();
+  f.commands.submit = 'printf \'{"metrics":{"score":0,"cost":50}}\\n\' > {run}/metrics.json';
+  await f.initialize(o, {
+    seeds: [1], comparison: { dataset: 'Reference data', spec: 'Shared spec' },
+    groups: [{ id: 'control', label: 'Control', control: true, vars: { setting: 0 } },
+      { id: 'change', label: 'Change | alternate', vars: { setting: 'A|B\nnext' }, comparison: { spec: 'Larger spec' } }],
+  }, { metrics: { version: 'E1', items: [{ id: 'score', name: 'Score', how: 'metrics.score', dir: 'up' },
+    { id: 'cost', name: 'Cost', how: 'metrics.cost', dir: 'down', guard: true, threshold: 10 }] } });
+  const page = (stage, expSec = 'execute') => f.http('GET', undefined,
+    { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.${stage}`, expSec });
+  await execute(f, o);
+  assert.equal((await f.http('POST', { op: 'governPreparation', objective: o.id, n: 1, fixKind: 'execution', note: 'Too late' })).status, 409);
+  const prep = await page('prep');
+  assert.match(prep.cycle.preparation.table.args[1], /Change ｜ alternate/);
+  assert.match(prep.cycle.preparation.table.args[1], /A｜B ↵ next/);
+  assert.match(prep.cycle.preparation.table.args[1], /\| Version \| Dataset \| Specification \|/);
+  assert.match(prep.cycle.preparation.table.args[1], /\| Reference data \| Shared spec \|/);
+  assert.match(prep.cycle.preparation.table.args[1], /\| Reference data \| Larger spec \|/);
+  assert.deepEqual(prep.cycle.quickRows, []);
+  const collect = await page('collect');
+  assert.match(collect.cycle.measurements.primary.args[1], /\| Score \| 0 \| 0 \|/);
+  assert.match(collect.cycle.measurements.guards.args[1], /Outside limit/);
+  assert.equal(collect.cycle.measurements.guardFailed, true);
+  await report(f, o, 'tune');
+  const version = await page('eval');
+  assert.match(version.versions[0].cycleResult.readings, /Score 0/);
+  assert.match(version.versions[0].cycleResult.headline, /Measured/);
+  assert.equal((await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Adjust scheduler', category: 'Queue', method: 'Tune queue', summary: 'Keep the plan comparable' })).ok, true);
+  const fullSummary = 'Keep the worker topology comparable. '.repeat(5).trim();
+  assert.equal((await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Queue trials', category: 'Queue trials', method: 'Test queue sizes', summary: fullSummary })).ok, true);
+  const hypotheses = await page('eval', 'hypotheses');
+  assert.match(hypotheses.hypothesisMatrix.args[1], /\| Queue \| — \| Tune queue · Keep the plan comparable \|/);
+  assert.ok(!hypotheses.hypothesisMatrix.args[1].includes(fullSummary));
 });

@@ -1,6 +1,7 @@
 import { plannedParameters, parametersMatch } from './parameters.js';
 import { record, text } from './store.js';
 import { activeGroups, activeRuns, controlSkipped } from './groups.js';
+import { executionVersion } from './versions.js';
 import type { Data, Experiment } from './types.js';
 
 export interface Tier {
@@ -48,7 +49,7 @@ const same = (a: unknown,b: unknown) => canonical(a) === canonical(b);
 function sameParameters(d: Experiment, plan: Data, group: Data, round: Data, old: Data, actualRuns?: Data[]): boolean {
   const version = d.versions.find((v: Data) => v.id === (group.version || d.objective.currentVersion));
   if (!version) return false;
-  const expected = plannedParameters(version, group, { ...plan, tierRule: tierOf(d, plan) });
+  const expected = plannedParameters(executionVersion(version), group, { ...plan, tierRule: tierOf(d, plan) });
   const actual = actualRuns?.filter((run: Data) => run.group === group.id);
   if (actual && (!actual.length || actual.some((run: Data) => !run.parameters))) return false;
   return round.runs.filter((run: Data) => run.group === old.id).every((run: Data) => actual

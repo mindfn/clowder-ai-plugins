@@ -72,7 +72,7 @@ export function progress(d: Experiment, now: number) {
       if (associationError) add('hypothesis', associationError, 'prepare', 'plan', 'all', { detail: associationError });
       if (!tier) add('tier', 'Unknown experiment tier', 'prepare', 'plan', 'all', { detail: String(plan.tier) });
       if (d.policy.tiers && !plan.tier) plan.tier = tiersOf(d)[0].id;
-      if (['registeredVersion', 'explicitSeeds'].includes(plan.requiresExplicitPlan)) {
+      if (['registeredVersion', 'explicitSeeds', 'variableDirection'].includes(plan.requiresExplicitPlan)) {
         add('explicitPlan', '下一周期需要重新提交明确计划。请更新第 5 步的分组和种子，再绑定本轮参数。', 'prepare', 'plan');
       } else if (plan.requiresExplicitPlan) {
         add('explicitPlan', '上一个探索周期包含自定义 reservedSeeds 绑定，不能直接沿用旧计划重跑；请通过方向决策提交新 rsi_version 重新登记完整兼容的种子计划。', 'iterate', 'version');

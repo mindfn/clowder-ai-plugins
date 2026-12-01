@@ -5,10 +5,11 @@ import { championVsBaseline, validComparisonScope } from './baseline.js';
 import { collectHypotheses, decideHypotheses, hypothesisFields, hypothesisFieldsIssue, hypothesisViews } from './hypotheses.js';
 import { tierOf, screeningRound, tierEvidence } from './tiers.js';
 import { progress } from './progress.js';
-import { AUTO, clipTitle, enqueue, mention, message, prepSettled, REPAIR_DEFAULT, STOP_TARGET, syncObjective } from './init.js';
+import { AUTO, clipTitle, enqueue, kick, mention, message, prepSettled, REPAIR_DEFAULT, STOP_TARGET, syncObjective } from './init.js';
 import { formatComparisonMarkdown, roundMetrics, roundMetricVersion, sliceMatrix } from './compare.js';
 import { insideWindow, windowEnd, windowStart } from './schedule.js';
 import { cycleResult, record, text } from './store.js';
+import { inheritExecutionRevision } from './versions.js';
 import type { Data, Experiment, RsiState } from './types.js';
 
 export const RUN_ORDERS = ['grouped', 'interleaved', 'balanced'] as const;
@@ -222,6 +223,9 @@ export function runCycle(state: RsiState, d: Experiment, now: number): Data {
     if (!d.policy.confirmSeeds && plan.tierRule?.adoption !== false && plan.seeds.length > 0) d.policy.confirmSeeds = plan.seeds.length;
     const n = planned?.n || Math.max(0, ...d.rounds.map((r: Data) => r.n)) + 1;
     round = planned || { n };
+    const preparer = d.members.find(member => member.role === 'prepare' && member.catId);
+    if (preparer) round.stageMembers = { ...round.stageMembers, prep: { catId: preparer.catId, name: preparer.name } };
+    round.executionRevisions = Object.fromEntries(d.versions.filter((v: Data) => v.revisions?.length).map((v: Data) => [v.id, v.revisions.at(-1).rev]));
     if (plan.quick) {
       round.quick = Object.fromEntries(plan.groups.map((g: Data) => [g.id, {
         id: `${d.objective.id}-${n}-quick:${g.id}`, group: g.id, seed: plan.seeds[0], stage: 'quick',
@@ -282,9 +286,64 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   syncObjective(state, d);
 }
 
+export function canGovernPreparation(d: Experiment, round: Data): boolean {
+  return !!d.objective.projectPath && !['done', 'retired'].includes(d.objective.state)
+    && !!d.members.some(member => member.role === 'iterate' && member.catId)
+    && !d.versionRequest && d.rounds.at(-1)?.n === round.n
+    && (['running', 'interrupted'].includes(round.state) || round.state === 'aborted' && !!(round.aborted?.allSkipped || round.prepGovernance))
+    && !(round.runs || []).some((run: Data) => run.start != null || run.jobId || run.attempts?.length);
+}
+
+export function beginCycleAbort(state: RsiState, d: Experiment, round: Data, abort: Data, now: number) {
+  round.aborted = abort;
+  round.state = 'aborting';
+  for (const run of executionRuns(round)) {
+    if (run.state === 'running' || run.jobId) run.cancelResult = { status: 'pending' };
+    if (pendingRun(run) || run.state === 'waitingQuick') Object.assign(run, { state: 'cancelled', retryable: false, end: now });
+  }
+  d.objective.state = 'paused';
+  d.objective.resumeTo = 'ready';
+  if (d.upcoming) delete d.upcoming.cycleVars;
+  syncObjective(state, d);
+}
+
+export function governPreparation(state: RsiState, d: Experiment, body: Data, actor: string, now: number): Data {
+  const round = d.rounds.find((r: Data) => r.n === Number(body.n));
+  if (!round) return { error: 'Cycle not found', status: 404 };
+  const note = typeof body.note === 'string' ? body.note.trim() : '';
+  if (!note || note.length > 240 || !['execution', 'code'].includes(body.kind)) return { error: 'Specify execution or code and a reason (1–240 characters)', status: 400 };
+  if (!canGovernPreparation(d, round)) return { error: 'Governance is available for the latest preparation before any formal run starts', status: 409 };
+  if (round.state === 'aborted' && executionRuns(round).some(run => run.jobId)) return { error: 'Confirm cleanup of the outstanding quick job before governance', status: 409 };
+  round.prepGovernance = { kind: body.kind, note, by: actor, at: now };
+  beginCycleAbort(state, d, round, { reason: 'env', note, by: actor, at: now }, now);
+  settleAbort(state, d, round, now);
+  return { ok: true, cycle: round.n, state: round.state };
+}
+
+function dispatchPrepGovernance(state: RsiState, d: Experiment, round: Data, now: number) {
+  const { kind, note } = round.prepGovernance;
+  const member = d.members.find(m => m.role === 'iterate')!;
+  const baseVersion = round.version || d.objective.currentVersion;
+  round.state = 'repairing';
+  d.objective.state = 'running';
+  delete d.objective.resumeTo;
+  d.versionRequest = { cycle: round.n, title: '修复实验准备阻塞', since: now, decision: null, baseVersion, direct: kind === 'execution',
+    repair: { signature: note, preparation: true, failures: quickRuns(round).filter(run => run.error).map(run => ({ group: run.group, error: run.error.raw })) } };
+  enqueue(state, d, 'agent', { member: member.catId, cycle: round.n, action: 'version',
+    message: { title: '实验准备受阻，转治理迭代', body: `${mention(member)} 第 ${round.n} 周期在正式部署前停止。原因：${note}。先调 rsi_task，修复后用 rsi_version 提交。${WORKTREE}` } });
+}
+
 export function settleAbort(state: RsiState, d: Experiment, round: Data, now: number) {
   if (round.state !== 'aborting' || executionRuns(round).some(run => run.cancelResult?.status === 'pending')) return;
   round.end = now;
+  if (round.prepGovernance) {
+    if (executionRuns(round).some(run => run.jobId || ['failed', 'unconfirmed'].includes(run.cancelResult?.status))) {
+      round.state = 'aborted';
+      message(state, d, now, '实验准备已停止，等待清理', '确认快测作业已清理后可重新转入治理。', 'failed');
+    } else dispatchPrepGovernance(state, d, round, now);
+    syncObjective(state, d);
+    return;
+  }
   const evidence = activeRuns(round).filter((r: Data) => r.evidence === true);
   const evaluate = round.aborted.reason !== 'env' && evidence.length > 0;
   round.state = evaluate ? 'evaluating' : 'aborted';
@@ -327,7 +386,17 @@ function requestRepair(state: RsiState, d: Experiment, round: Data, now: number)
 // A repair that does not come (the member cannot make it, or takes too long): the failed cycle goes to its conclusion as before.
 export function abandonRepair(state: RsiState, d: Experiment, reason: string, now: number) {
   const round = d.rounds.find((r: Data) => r.n === d.versionRequest.cycle);
+  const preparation = d.versionRequest.repair?.preparation;
   delete d.versionRequest;
+  if (preparation) {
+    round.state = 'aborted';
+    d.objective.state = 'paused';
+    d.objective.resumeTo = 'ready';
+    if (d.upcoming) d.upcoming.requiresExplicitPlan = 'variableDirection';
+    message(state, d, now, `第 ${round.n} 周期实验准备修复退回`, reason, 'conclusion');
+    syncObjective(state, d);
+    return;
+  }
   round.state = 'evaluating';
   d.objective.budget.used++;
   message(state, d, now, `第 ${round.n} 周期的运行失败没有修好`, `${reason}\n\n交给评估成员下结论。`, 'plan');
@@ -347,7 +416,7 @@ export function askEvaluation(state: RsiState, d: Experiment, round: Data, reeva
 
 export function matrix(d: Experiment, round: Data) {
   return round.plan.groups.flatMap((group: Data) => roundMetrics(d, round).items.map((metric: Data) => {
-    const seeds = round.runs.filter((r: Data) => r.group === group.id).map((r: Data) => ({ seed: r.seed, value: r.metrics[metric.id] ?? null, state: r.state, error: r.error }));
+    const seeds = round.runs.filter((r: Data) => r.group === group.id).map((r: Data) => ({ seed: r.seed, value: r.metrics?.[metric.id] ?? null, state: r.state, error: r.error }));
     const values = seeds.filter((s: Data) => s.state === 'done' && s.error?.kind !== 'env' && typeof s.value === 'number' && Number.isFinite(s.value)).map((s: Data) => s.value);
     const n = values.length, mean = n ? values.reduce((a: number, b: number) => a + b, 0) / n : null;
     const sd = n > 1 ? Math.sqrt(values.reduce((sum: number, v: number) => sum + (v - mean!) ** 2, 0) / (n - 1)) : null;
@@ -726,20 +795,21 @@ export const short = (x: number) => String(Number(x.toPrecision(4)));
 // predicted metric (its group mean minus the control mean) inside [lo, hi] is a hit.
 function checkPredictions(d: Experiment, round: Data, compared: Data): Data[] {
   const mean = (group: string, metric: string) => compared.matrix.find((m: Data) => m.group === group && m.metric === metric)?.mean;
-  return round.plan.groups.filter((g: Data) => !g.control).flatMap((g: Data) => {
-    const p = d.versions.find((v: Data) => v.id === g.version)?.prediction;
+  return activeGroups(round).filter((g: Data) => !g.control).flatMap((g: Data) => {
+    const variable = round.plan.variablePrediction;
+    const p = variable ? (g.role === 'baseline' ? null : variable) : d.versions.find((v: Data) => v.id === g.version)?.prediction;
     if (!p || p.checked || !compared.comparable) return [];
     const who = `${d.members.find((m) => m.catId === p.by)?.name || p.by}：${p.text}`;
     // The scale changed and no longer has the predicted metric: say so instead of leaving the prediction unchecked forever.
     if (!roundMetrics(d, round).items.some((m: Data) => m.id === p.metric)) {
-      p.checked = { cycle: round.n, delta: null, result: 'unresolved' };
+      if (!variable) p.checked = { cycle: round.n, delta: null, result: 'unresolved' };
       return [{ text: who, expect: p.expect, actual: `量尺里没有 ${p.metric}`, result: 'unresolved', by: p.by }];
     }
     const value = mean(g.id, p.metric), base = mean(compared.against, p.metric);
     if (typeof value !== 'number' || typeof base !== 'number') return [];
     const delta = value - base, result = delta >= p.lo && delta <= p.hi ? 'hit' : 'miss';
-    p.checked = { cycle: round.n, delta, result };
-    return [{ text: who, expect: p.expect, actual: `${p.metric} ${signed(delta)}`, result, by: p.by }];
+    if (!variable) p.checked = { cycle: round.n, delta, result };
+    return [{ text: variable ? `${who} · ${g.label}` : who, expect: p.expect, actual: `${p.metric} ${signed(delta)}`, result, by: p.by }];
   });
 }
 
@@ -822,7 +892,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0], candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -835,6 +905,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       if (version.id === d.objective.currentVersion) {
         version = { ...version, id: `v${d.versions.length + 1}`, parent: version.id, current: false, change: candidate.label, at: now };
         delete version.worktree;
+        inheritExecutionRevision(version);
         delete version.role;
         d.versions.push(version);
       }
@@ -957,14 +1028,29 @@ function decideAtNight(state: RsiState, d: Experiment, round: Data, now: number)
   const firsts = analystsOf(d).map((m) => round.report.directions.find((x: Data) => x.by === m.catId)).filter(Boolean), first = firsts[0] || round.report.directions[0];
   if (!first || firsts.length > 1 && !round.report.agree || !auto.includes(first.kind)) return;
   round.decision = { pick: 'direction', directionId: first.id, note: '夜里按规则采纳', by: 'RSI', at: now };
-  message(state, d, now, `第 ${round.n} 周期：夜里按规则采纳「${first.title}」`, `${first.why}\n\n这类方向声明时定了夜里可以自己定：交给 ${d.members.find((m) => m.role === 'iterate')!.name} 出版本，出好后接着跑。`, 'plan');
+  message(state, d, now, `第 ${round.n} 周期：夜里按规则采纳「${first.title}」`, first.why, 'plan');
   requestVersion(state, d, round, now);
 }
 
 // A pick that changes something asks the governance member for its version, whether made on the page or by the night's rules.
 export function requestVersion(state: RsiState, d: Experiment, round: Data, now = Date.now()) {
-  decideHypotheses(d, round, now);
+  const hypothesisIds = decideHypotheses(d, round, now);
   const direction = round.report.directions.find((x: Data) => x.id === round.decision.directionId);
+  if (direction?.kind === 'variable') {
+    round.govSkipped = { reason: 'variable', at: now };
+    const baseVersion = resolveRsiParent(d, round, direction.baseVersion);
+    if (direction.predict) round.variablePrediction = { ...direction.predict, by: direction.by, text: direction.title, expect: direction.expect, direction: direction.id, cycle: round.n };
+
+    d.upcoming = { ...(d.upcoming || round.plan), requiresExplicitPlan: 'variableDirection', hypothesisIds };
+    delete d.upcoming.cycleVars;
+    d.objective.state = 'running';
+    if (d.steps?.design) Object.assign(d.steps.design, { stale: true, redo: true });
+    d.rewrites ||= {};
+    d.rewrites.design = { note: `按第 ${round.n} 周期采纳的「${direction.title}」提交下一周期的分组和参数。依据：${direction.why}。候选组从 ${baseVersion} 调变量，沿用已有版本，不提交新代码。对照组与实验组应使用同口径；需要时声明快测。` };
+    message(state, d, now, '治理迭代已跳过：只调变量', '下一周期进入实验准备。第 5 步提交分组、参数和种子，确认后再启动。', 'plan');
+    kick(state, d.objective.id, now);
+    return;
+  }
   // An execution fix must not change what is measured: its version replaces the default directly instead of competing with it.
   const direct = direction?.kind === 'execution';
   const hypothesis = (d.hypotheses || []).find((h: Data) => h.source.kind === 'direction' && h.source.cycle === round.n && h.source.directionId === direction?.id && h.source.member === direction?.by);
@@ -974,7 +1060,7 @@ export function requestVersion(state: RsiState, d: Experiment, round: Data, now 
   d.objective.state = 'running';
   const member = d.members.find((m) => m.role === 'iterate')!;
   enqueue(state, d, 'agent', { member: member.catId, cycle: round.n, action: 'version',
-    message: { title: '准备下一个版本', body: `${mention(member)} 按「${d.versionRequest.title}」出下一个版本（谱系父版本默认 ${baseVersion}，如改换分支起点请在 rsi_version 显式传 baseVersion）。${direct ? '这是执行修复：不和当前版本对比，登记后直接作为默认版本，所以只修执行，不改训练和评测。' : ''}先调原生 MCP 工具 rsi_task，改项目并提交 git 后调 rsi_version。${WORKTREE}` } });
+    message: { title: '准备下一个版本', body: `${mention(member)} 按「${d.versionRequest.title}」出下一个版本（谱系父版本默认 ${baseVersion}，如改换分支起点请在 rsi_version 显式传 baseVersion）。${direct ? '这是执行修复：不和当前版本对比，登记为该版本的执行修订，所以只修执行，不改训练和评测。' : ''}先调原生 MCP 工具 rsi_task，改项目并提交 git 后调 rsi_version。${WORKTREE}` } });
   syncObjective(state, d);
 }
 
@@ -1031,7 +1117,8 @@ export function nightDigest(state: RsiState, d: Experiment, now: number) {
   const night = nightDue(d, now);
   if (!night) return;
   d.digestAt = night.end;
-  const outcome = (r: Data) => r.report ? `${r.report.verdict} · ${r.report.headline}` : r.state === 'repaired' ? `已修复，由 ${r.repairedBy} 重跑`
+  const repairLabel = (version: string, rev?: number) => rev ? `${version} r${rev}` : version;
+  const outcome = (r: Data) => r.report ? `${r.report.verdict} · ${r.report.headline}` : r.state === 'repaired' ? `已修复，由 ${repairLabel(r.repairedBy, r.govRevision?.rev)} 重跑`
     : ({ evaluating: r.runs.some((u: Data) => u.state === 'failed') ? '运行失败，交给评估' : '跑完，等结论', repairing: '运行失败，正在修', interrupted: '被插件重启打断' } as Data)[r.state] || '还在跑';
   // The decision that stopped the objective is told under 现在, not counted as 照旧.
   const same = night.decided.filter((r: Data) => r.decision.pick === 'same' && r.n !== d.objective.stopReason?.cycle).length;
@@ -1039,10 +1126,10 @@ export function nightDigest(state: RsiState, d: Experiment, now: number) {
     .map((r: Data) => `按规则采纳「${r.report.directions.find((x: Data) => x.id === r.decision.directionId).title}」`)].filter(Boolean).join('；');
   const waiting = d.rounds.find((r: Data) => r.report && !r.decision && !r.analysis?.waiting.length), ask = d.versionRequest;
   const status = d.objective.state === 'done' ? `已结束（${d.objective.stopReason.text}）` : waiting ? `第 ${waiting.n} 周期的结论等你定`
-    : ask ? `等 ${d.members.find((m) => m.role === 'iterate')!.name} ${ask.repair ? `修第 ${ask.cycle} 周期的运行失败` : `按「${ask.title}」出版本`}` : '';
+    : ask ? `等 ${d.members.find((m) => m.role === 'iterate')!.name} ${ask.repair ? `修第 ${ask.cycle} 周期的运行失败` : `按「${ask.title}」出版本`}` : d.upcoming?.requiresExplicitPlan === 'variableDirection' ? '等实验准备提交下一周期计划' : '';
   const opened = new Date(night.start);
   message(state, d, now, `夜间总结 · ${opened.getMonth() + 1}月${opened.getDate()}日`, [night.cycles.map((r: Data) => `第 ${r.n} 周期（${r.version}）：${outcome(r)}`).join('\n'),
-    own && `夜里自己定的：${own}`, night.repairs.map((x: Data) => `${x.version} 修了「${x.signature}」`).join('\n'), status && `现在：${status}`].filter(Boolean).join('\n\n'), 'digest');
+    own && `夜里自己定的：${own}`, night.repairs.map((x: Data) => `${repairLabel(x.version, x.revision)} 修了「${x.signature}」`).join('\n'), status && `现在：${status}`].filter(Boolean).join('\n\n'), 'digest');
 }
 
 const evalUnclaimed = (r: Data, now: number) => r.state === 'evaluating' && !r.invocationId && !r.evalStalledNotified && !!(r.evalAskedAt || r.end) && now - (r.evalAskedAt || r.end) > UNCLAIMED_WAIT;

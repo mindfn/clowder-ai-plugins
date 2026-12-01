@@ -37,6 +37,10 @@
 .rsi-lin-grp:hover{color:var(--fg-strong)}
 .rsi-lin-tail{display:inline-flex;align-items:center;gap:var(--sp-s);color:var(--fg-muted);font-size:var(--fs-s)}
 
+[data-key="rsi-data-table"]{inline-size:100%;min-inline-size:0;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+[data-key="rsi-data-table"] > .vw-md{max-inline-size:none}
+[data-key="rsi-data-table"] .md :is(th,td){min-inline-size:7rem;max-inline-size:23rem}
+
 .rsi-trend-wrap{flex:none;width:100%;max-width:100%;overflow:hidden;border:0;border-radius:var(--r-l);background:var(--bg-group);padding:var(--sp-xs)}
 .rsi-trend-scroll{width:100%;overflow-x:auto}
 .rsi-trend{display:block;height:132px;min-height:132px;flex:none}

@@ -232,7 +232,7 @@ test('the discussion is its own stage, reachable while discussion members still 
   // Still proposing: the page opens on this cycle's discussion, the stepper says how many proposed, and there is no decision yet.
   let vm = x.view();
   assert.deepEqual([vm.step, vm.next.k, vm.next.go.endsWith('/v1>c1.discuss')], ['discuss', 'analyzing', true]);
-  assert.deepEqual(x.steps(vm).map((s) => s.k), ['apply', 'collect', 'eval', 'discuss', 'gov']);
+  assert.deepEqual(x.steps(vm).map((s) => s.k), ['cyclePrep', 'apply', 'collect', 'eval', 'discuss', 'gov']);
   assert.deepEqual((({ result, done, asked, missing }) => ({ result, done, asked, missing }))(x.steps(vm).find((s) => s.k === 'discuss')), { result: 'proposing', done: 1, asked: 4, missing: 0 });
   assert.equal(x.steps(vm).find((s) => s.k === 'gov').result, 'waiting');
   assert.deepEqual([vm.cycle.discussion.waiting.map((m) => m.name), vm.cycle.gov.ask], [['小狸', '乙', '丙'], '']);
@@ -278,8 +278,8 @@ test('governance names what you decide and records what was chosen, by whom and 
   assert.equal(x.view('gov').cycle.gov.ask, 'agree');
   assert.deepEqual(act(x.s, { op: 'expDecide', objective: x.id, n: 1, pick: 'direction', directionId: 'lr2' }, { project: P }, now), { ok: true });
   let vm = x.view('gov');
-  assert.deepEqual([vm.cycle.gov.ask, vm.cycle.gov.choices, vm.cycle.gov.adopted.title, vm.cycle.gov.adopted.by, vm.cycle.gov.led], ['', [], 'lr2', 'a2', { k: 'version', title: 'lr2' }]);
-  assert.deepEqual([vm.cycle.decision.by, x.steps(vm).at(-1).result, vm.cycle.discussion.members[1].items[0].picked], ['你', 'variable', true]);
+  assert.deepEqual([vm.cycle.gov.ask, vm.cycle.gov.choices, vm.cycle.gov.adopted.title, vm.cycle.gov.adopted.by, vm.cycle.gov.led], ['', [], 'lr2', 'a2', { k: 'preparation' }]);
+  assert.deepEqual([vm.cycle.decision.by, x.steps(vm).at(-1).result, vm.cycle.discussion.members[1].items[0].picked], ['你', 'skipped', true]);
   // Once the next cycle runs, that is what the decision led to.
   delete x.d.versionRequest;
   x.d.rounds.push({ n: 2, version: 'v1', start: now, end: null, state: 'running', plan: { groups: [GROUPS[0]], seeds: [24, 25] }, runs: [], report: null, decision: null, events: [] });
@@ -513,9 +513,9 @@ test('dual-tab console supports inline role switching, step history snapshots, e
   assert.equal(finalVm.policy.schedule.maxRunsValue, '3');
   assert.equal(finalVm.policy.autoKey, 'execution');
   assert.equal(finalVm.policy.repairValue, '3');
-  assert.deepEqual(finalVm.execFlow.nodes.map((n) => n.k), ['apply', 'collect', 'evaluate', 'discuss', 'iterate']);
+  assert.deepEqual(finalVm.execFlow.nodes.map((n) => n.k), ['prep', 'apply', 'collect', 'evaluate', 'discuss', 'iterate']);
   assert.equal(finalVm.execFlow.rows.length, 1);
-  assert.equal(finalVm.execFlow.rows[0].steps.length, 5);
+  assert.equal(finalVm.execFlow.rows[0].steps.length, 6);
   assert.equal(finalVm.execFlow.selected.isDiscuss, true);
   assert.equal(finalVm.execFlow.selected.discussionIds.includes('codex'), true);
   const scopeFinal = finalVm.prep.steps.find((s) => s.k === 'scope');
@@ -557,8 +557,8 @@ test('repaired and repairing cycles expose governance step and repair decision w
   const v1Gov = viewModel(state, 'exp', { project, pick: `obj:${id}`, selO: `${id}/v1>c1.gov` });
   const v1Row = v1Gov.versions.find((v) => v.id === 'v1');
   const v2Row = v1Gov.versions.find((v) => v.id === 'v2');
-  assert.deepEqual(v1Row.steps.map((s) => [s.k, s.result]), [['apply', 'failed'], ['collect', undefined], ['eval', 'skipped'], ['discuss', 'skipped'], ['gov', 'execution']]);
-  assert.deepEqual(v2Row.steps.map((s) => [s.k, s.result]), [['apply', 'failed'], ['collect', undefined], ['eval', 'skipped'], ['discuss', 'skipped'], ['gov', 'repairing']]);
+  assert.deepEqual(v1Row.steps.map((s) => [s.k, s.result]), [['cyclePrep', 'done'], ['apply', 'failed'], ['collect', undefined], ['eval', 'skipped'], ['discuss', 'skipped'], ['gov', 'execution']]);
+  assert.deepEqual(v2Row.steps.map((s) => [s.k, s.result]), [['cyclePrep', 'done'], ['apply', 'failed'], ['collect', undefined], ['eval', 'skipped'], ['discuss', 'skipped'], ['gov', 'repairing']]);
   assert.equal(v1Gov.cycle.decision.pick, 'repair');
   assert.match(v1Gov.cycle.decision.note, /v1 版本运行失败.*修复为 v2：修复 NPU 绑定逻辑/);
   assert.equal(v1Gov.cycle.gov.led.k, 'cycle');
@@ -602,7 +602,7 @@ test('repaired and repairing cycles expose governance step and repair decision w
   const runningRow = runningVm.versions.find((v) => v.id === 'v2');
   assert.equal(runningVm.step, 'collect');
   assert.equal(runningVm.cycle.stage, null);
-  assert.deepEqual(runningRow.steps.map((s) => [s.k, s.result]), [['apply', 'failed'], ['collect', undefined], ['eval', 'waiting'], ['discuss', 'skipped'], ['gov', 'waiting']]);
+  assert.deepEqual(runningRow.steps.map((s) => [s.k, s.result]), [['cyclePrep', 'done'], ['apply', 'failed'], ['collect', undefined], ['eval', 'waiting'], ['discuss', 'skipped'], ['gov', 'waiting']]);
 });
 
 test('rsiLineage auto-folds older linear chains into expandable [v1~vN] bundles while keeping latest 5 and branches open', async () => {

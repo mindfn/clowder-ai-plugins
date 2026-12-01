@@ -36,6 +36,8 @@ Updated after Job F implementation on 0.1.0-alpha.7. Paths are relative to `pack
 
 ## Console
 
+- **Native table component.** RSI renders experiment plans, measurements, hypothesis matrices and structured attachments through PDL Markdown `<table>` support in the current Host. A design-library table should accept ordered columns, typed cells, units and alignment, with horizontal scrolling and an optional sticky first column. The native Markdown renderer splits raw ASCII pipes and lines even inside cells. RSI displays these as `｜` and `↵` and retains the original data.
+
 Host round 4 (fork `fix/pdl-console-round4`, upstream #1982) closed the console gaps below; alpha.17 uses it and needs that Host (it is not installed on a Host without round 4). The running page (develop_base `3071e45b93`) still has the three Host problems at the end of this list.
 
 - **Reread flash and narrow loading (Host fixed).** A source that already has a value keeps it while it is reread, so a write or a selection no longer redraws the page as a skeleton; `.page` fills a column flex, so the loading state of a page view is full width in the panel.

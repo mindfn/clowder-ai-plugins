@@ -33,12 +33,13 @@ tab:
   collect: Collection
 step:
   prep: Prepare · {0}
-  apply: Apply · {0}
-  collect: Collect
-  collectLive: Collect · In progress
-  eval: Evaluate · {1}
-  discuss: Discuss · {1}
-  gov: Govern · {0}
+  cyclePrep: Experiment preparation · {0}
+  apply: Deployment validation · {0}
+  collect: Collection report
+  collectLive: Collection report · Running
+  eval: Evaluation · {1}
+  discuss: Discussion · {1}
+  gov: Governance · {0}
   cycles: "{0} cycles"
   doneOf: "{0}/{1}"
   missingOf: "{0} missing"
@@ -63,6 +64,7 @@ discussResult:
   skipped: Skipped
   waiting: Pending
 govResult:
+  skipped: Skipped
   stalled: No result submitted
   evolve: Evolve
   rollback: Roll back
@@ -86,17 +88,19 @@ prepResult:
   queued: Queued
   _: "{0}"
 applyResult:
+  waiting: Waiting for deployment
+  skipped: Skipped
   done: Deployed
   concluded: Run failed · concluded
   failed: Environment failures
   _: "{0}"
 stepName:
-  prep: Prepare
-  apply: Apply
-  collect: Collect
-  eval: Evaluate
-  discuss: Discuss
-  gov: Govern
+  prep: Experiment preparation
+  apply: Deployment validation
+  collect: Collection report
+  eval: Evaluation
+  discuss: Discussion
+  gov: Governance
 detail:
   node: "{0}"
   prep: "{0} · Prepare"
@@ -987,14 +991,16 @@ exp:
   execStatusRoundsOf: "{0} cycles"
   goExecute: Open Governance & Execution
   execStageTitle:
-    node: Version
-    apply: Apply
-    collect: Collect
-    evaluate: Evaluate
-    discuss: Discuss
-    iterate: Govern
+    node: Current version
+    prep: Experiment preparation
+    apply: Deployment validation
+    collect: Collection report
+    evaluate: Evaluation
+    discuss: Discussion
+    iterate: Governance
     _: "{0}"
   execStageDesc:
+    prep: Declare the control, experiment groups and parameters. Quick checks establish whether each group can run.
     node: Active baseline version node; each adopted direction derives the next version from here.
     apply: Deploys the version and group parameters to the target runner automatically via the registered executor.
     collect: Runs control and experiment groups inside the schedule window and collects per-seed metrics and logs automatically.
@@ -1422,3 +1428,28 @@ baseline:
   roleBaseline: Long-term baseline
   markBaseline: Mark as baseline
   unmarkBaseline: Unmark baseline
+
+tables:
+  localized: "{1}"
+  nextPreparation: Prepare next cycle
+  prepState:
+    running: Checking groups
+    failed: Some checks failed
+    blocked: Sent to governance
+    done: Plan ready
+  collectSkipped: Collection report · Skipped
+  collectWaiting: Collection report · Waiting for deployment
+  quickTimeout: Quick check limit per group (seconds)
+  reservedSeeds: Reserved seeds
+  skippedGroup: "{0} skipped · {1}"
+  skipNamedGroup: "Skip {0}"
+  routeGovernance: Send to governance
+  routeHelp: Stop preparation and the formal run queue. Governance starts after quick checks are cleaned up.
+  fixKind: Fix type
+  fixExecution: Execution or environment fix (record a revision)
+  fixCode: Experiment code change (register a new version)
+  fixReason: What is blocking preparation?
+  variableOnly: Governance skipped. The selected direction changes variables and the next cycle uses an existing version.
+  guardrails: Guardrail metrics
+  executionRevisions: Execution revisions
+  revisionCycle: "Cycle {0}"

@@ -33,12 +33,13 @@ tab:
   collect: 采集
 step:
   prep: 准备 · {0}
-  apply: 应用 · {0}
-  collect: 采集
-  collectLive: 采集 · 进行中
-  eval: 评估 · {1}
-  discuss: 讨论 · {1}
-  gov: 治理 · {0}
+  cyclePrep: 实验准备 · {0}
+  apply: 部署验证 · {0}
+  collect: 采集报告
+  collectLive: 采集报告 · 进行中
+  eval: 评估分析 · {1}
+  discuss: 方案讨论 · {1}
+  gov: 治理迭代 · {0}
   cycles: "{0} 个周期"
   doneOf: "{0}/{1}"
   missingOf: 缺 {0} 人
@@ -63,6 +64,7 @@ discussResult:
   skipped: 跳过
   waiting: 待执行
 govResult:
+  skipped: 已跳过
   stalled: 没回写
   evolve: 演进
   rollback: 回退
@@ -86,17 +88,19 @@ prepResult:
   queued: 待运行
   _: "{0}"
 applyResult:
+  waiting: 待部署
+  skipped: 未部署
   done: 已部署
   concluded: 运行失败·已有结论
   failed: 有环境失败
   _: "{0}"
 stepName:
-  prep: 准备
-  apply: 应用
-  collect: 采集
-  eval: 评估
-  discuss: 讨论
-  gov: 治理
+  prep: 实验准备
+  apply: 部署验证
+  collect: 采集报告
+  eval: 评估分析
+  discuss: 方案讨论
+  gov: 治理迭代
 detail:
   node: "{0}"
   prep: "{0} · 准备"
@@ -988,13 +992,15 @@ exp:
   goExecute: 查看治理与执行
   execStageTitle:
     node: 当前版本
-    apply: 应用
-    collect: 采集
-    evaluate: 评估
-    discuss: 讨论
-    iterate: 治理
+    prep: 实验准备
+    apply: 部署验证
+    collect: 采集报告
+    evaluate: 评估分析
+    discuss: 方案讨论
+    iterate: 治理迭代
     _: "{0}"
   execStageDesc:
+    prep: 声明本周期的对照组、实验组和变量。快测先确认各组可运行。
     node: 当前正在演进的基准版本节点，每次采纳新方向后由此派生下一版本。
     apply: 按本周期实验计划将版本与参数部署到目标执行环境（由执行器自动完成）。
     collect: 在执行时段内运行对照组与改动组，采集每组与每个种子的指标和日志（由执行器自动完成）。
@@ -1422,3 +1428,28 @@ baseline:
   roleBaseline: 长期对比基线
   markBaseline: 设为对比基线
   unmarkBaseline: 取消对比基线
+
+tables:
+  localized: "{0}"
+  nextPreparation: 下一周期实验准备
+  prepState:
+    running: 快测中
+    failed: 有组未通过
+    blocked: 转治理迭代
+    done: 计划就绪
+  collectSkipped: 采集报告 · 未执行
+  collectWaiting: 采集报告 · 待部署
+  quickTimeout: 单组快测上限（秒）
+  reservedSeeds: 预留种子
+  skippedGroup: "{0}已跳过 · {1}"
+  skipNamedGroup: "跳过 {0}"
+  routeGovernance: 转治理迭代
+  routeHelp: 停止本轮准备与正式运行队列。快测作业清理完成后，治理成员接手处理阻塞。
+  fixKind: 修复类型
+  fixExecution: 执行或环境修复（记录执行修订）
+  fixCode: 业务代码改动（登记新版本）
+  fixReason: 阻塞原因
+  variableOnly: 已跳过治理迭代。所选方向只调变量，下一周期沿用已有版本。
+  guardrails: 护栏指标
+  executionRevisions: 执行修订记录
+  revisionCycle: "周期 {0}"

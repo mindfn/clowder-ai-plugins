@@ -186,14 +186,17 @@
 | 对话选择与首周期前空闲改绑 | **已上线** | `alpha.143` | — |
 | 组级跳过 `skipGroup` / 补跑 `rerunSkipped` + 快测底座 `plan.quick` | **已上线** | `alpha.143` | 独立「实验准备」首节点与快进治理随 `alpha.144-a` 补齐 |
 | 通用 `dataBlocks` 存储与读取协议 | **已上线** | `alpha.143` | 表格渲染替换 `each → kv` 随 `alpha.144-a` 补齐 |
-| **周期六步骨架（`prep` 首节点 + 快进治理 + `variable` 跳过治理）** | **开发中** | `alpha.144-a` (`feat/rsi-alpha144-cycle-skeleton`) | worktree `/Users/lang/workspace/github-lab/clowder-ai-plugins-rsi-alpha144` 已完成初版 18 文件改动，待按本文档验收收口 |
-| **仪器/脚手架修复不涨主版本号 `vN`（`version.revisions[]`）** | **开发中** | `alpha.144-a` | 同上 |
-| **周期自动结构化投影 + 真二维表格渲染 + 谱系节点结果摘要** | **开发中** | `alpha.144-a` | 同上（Markdown `<table>` 立即生效） |
+| **周期六步骨架（`prep` 首节点 + 快进治理 + `variable` 跳过治理）** | **待跨家族复审** | `alpha.144-a` (`feat/rsi-alpha144-cycle-skeleton`) | 隔离 Host Console 用业务线 `obj-a265b731` 的只读快照核对六个显式节点；原话 `0001796045027407-000323-3240f0df` |
+| **仪器/脚手架修复不涨主版本号 `vN`（`version.revisions[]`）** | **待跨家族复审** | `alpha.144-a` | 晋级核对当前执行修订，显式采用历史结果沿用该轮锁定的修订，原 run 提交保留 |
+| **谱系节点结果摘要** | **待跨家族复审** | `alpha.144-a` | 隔离 Console 核对关键指标读数、对照差值和结论 |
+| **假设池方向 × 验证状态矩阵** | **待跨家族复审** | `alpha.144-a` | 矩阵显示方法短句和未测标识，完整信息见假设明细 |
+| **周期自动结构化投影 + 二维表格渲染** | **待跨家族复审** | `alpha.144-a` | 隔离 Console 核对计划、采集、通用数据块和移动端横向滚动 |
 | **多卡槽动态并发 worker 池 + A/A 干扰门槛（`policy.slots`）** | **待开发** | `alpha.144-b` | 设计已在第 7.2 节定稿，紧接 `alpha.144-a` 过审热装后开工 |
 | **设计库通用原生 PDL `table` 组件** | **待开发** | `clowder-ai-design` | 补齐原生交互表格（首列固定/横滚），替代 Markdown 表格过渡 |
+| **业务线控制台终验** | **待热装** | `obj-a265b731` | 已完成候选版隔离回放，热装后在在线插件核对实际业务入口 |
 
 ### 8.2 插件仓库闭环开发流程
 1. **目录与真相源**：插件研发对话直接绑定仓库根目录 `/Users/lang/workspace/github-lab/clowder-ai-plugins`，以本文件（`packages/rsi/DESIGN.md`）为唯一设计与验收基线；修改设计先改本文档。
 2. **隔离开发与自检**：基于 `feat/rsi-plugin` 切独立 worktree 开发，完成 `pnpm --filter @clowder-ai/rsi typecheck`、`build`、全量 `npm test`、现网真实数据只读回放与隔离浏览器截图核验。
 3. **跨家族独立复审**：推送分支并附精确 HEAD SHA 与验证证据，交非作者家族成员独立复审通过。
-4. **合入、升版与无感热装**：fast-forward 合入 `feat/rsi-plugin`、独立升版提交并同步更新本文件第 8.1 节台账 → 确认全网无运行中周期与远端无活跃作业后无感热装并验活。
+4. **合入、升版与无感热装**：fast-forward 合入 `feat/rsi-plugin`、独立升版提交并同步更新本文件第 8.1 节台账。热装前核对全网 `runningCycle === null`、远端无活跃 RSI NPU 作业、业务线程当前回合未调用 `rsi_*`。复审通过后若错过一轮巡检窗口，在下一周期边界留出热装和验活时间。热装后同步更新本节与本线程的持久化 Task。

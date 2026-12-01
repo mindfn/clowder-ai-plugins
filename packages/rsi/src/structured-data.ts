@@ -42,15 +42,28 @@ export function parseDataBlocks(input: unknown): { data?: DataBlocks; error?: st
   return { data: structuredClone(input) };
 }
 
+// PDL's native Markdown renderer splits every ASCII pipe and reads a table one line at a time.
+function markdownCell(value: Scalar | undefined): string {
+  return String(value ?? '—')
+    .replaceAll('|', '｜').replace(/\r\n?|\n/g, ' ↵ ')
+    .replaceAll('](', '] (').replaceAll('`', '｀').replaceAll('\0', '')
+    .replace(/^(:?)-(?=-)/, '$1−');
+}
+
+export function markdownTable(columns: Column[], rows: Record<string, Scalar>[]): string {
+  if (!columns.length || !rows.length) return '';
+  const row = (cells: string[]) => `| ${cells.join(' | ')} |`;
+  return [
+    row(columns.map(c => markdownCell(c.unit ? `${c.label} (${c.unit})` : c.label))),
+    row(columns.map(c => c.align === 'end' ? '---:' : ':---')),
+    ...rows.map(r => row(columns.map(c => markdownCell(Object.hasOwn(r, c.key) ? r[c.key] : undefined)))),
+  ].join('\n');
+}
+
 export function dataBlockViews(data: DataBlocks | undefined, cyclePick: (cycle: number) => string) {
   if (!data || !data.tables?.length && !data.kv?.length && !data.refs?.length) return null;
   return {
-    tables: (data.tables || []).map(table => ({
-      title: table.title,
-      rows: table.rows.map(row => ({ cells: table.columns.filter(col => Object.hasOwn(row, col.key)).map(col => ({
-        label: col.unit ? `${col.label} (${col.unit})` : col.label, value: row[col.key] === null ? '—' : String(row[col.key]),
-      })) })),
-    })),
+    tables: (data.tables || []).map(table => ({ title: table.title, markdown: markdownTable(table.columns, table.rows) })).filter(table => table.markdown),
     kv: (data.kv || []).map(item => ({ ...item, value: item.value === null ? '—' : String(item.value), warn: item.tone === 'warn' || item.tone === 'danger' })),
     refs: (data.refs || []).map(ref => {
       if ('url' in ref) {
@@ -66,15 +79,17 @@ export function dataBlockViews(data: DataBlocks | undefined, cyclePick: (cycle: 
 
 export function cycleDataNodes(versions: Data[], round: Data) {
   const version = versions.find(v => v.id === round.govDataVersion);
+  const revision = versions.find(v => v.id === round.govRevision?.version)?.revisions?.find((r: Data) => r.rev === round.govRevision.rev);
   const plan = round.plan?.dataBlocks;
   const evaluation = round.report?.dataBlocks;
   return {
-    apply: plan ? [{ data: plan }] : [],
+    prep: plan ? [{ data: plan }] : [],
+    apply: [],
     collect: (round.runs || []).filter((run: Data) => run.dataBlocks || run.dataBlocksIssue).map((run: Data) => ({
       group: run.group, seed: run.seed, data: run.dataBlocks, issue: run.dataBlocksIssue,
     })),
     eval: evaluation ? [{ data: evaluation }] : [],
     discuss: Object.entries(round.report?.directionData || {}).map(([member, data]) => ({ member, data })),
-    gov: version?.dataBlocks ? [{ version: version.id, data: version.dataBlocks }] : [],
+    gov: revision?.dataBlocks ? [{ version: round.govRevision.version, data: revision.dataBlocks }] : version?.dataBlocks ? [{ version: version.id, data: version.dataBlocks }] : [],
   };
 }

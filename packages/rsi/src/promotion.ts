@@ -1,9 +1,11 @@
 import { activeGroups, activeRuns, controlSkipped } from './groups.js';
 import { fingerprint, plannedParameters, parametersMatch } from './parameters.js';
+import { executionVersion } from './versions.js';
 import type { Data, Experiment } from './types.js';
 
 export interface ManualAdoption {
   vars: Data;
+  executionRevision: number;
   source: { version: string; cycle: number; group: string; evidence: 'plan' | 'parameters' };
 }
 
@@ -36,8 +38,9 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
   const vars = { ...version.vars, ...group.vars };
   // A one-cycle override must not silently replace the treatment being adopted.
   if (Object.entries(round.plan.cycleVars || {}).some(([key,value]) => key in vars && fingerprint(value) !== fingerprint(vars[key]))) return null;
-  const expected = plannedParameters({ ...version, vars }, { ...group, vars: {} }, round.plan);
+  const executionRevision = round.executionRevisions?.[versionId] ?? 0;
+  const expected = plannedParameters({ ...executionVersion(version, executionRevision), vars }, { ...group, vars: {} }, round.plan);
   if (runs.some((run: Data) => run.parameters !== undefined && !parametersMatch(run.parameters, expected))) return null;
-  return { vars: structuredClone(vars), source: { version: versionId, cycle: round.n, group: group.id,
+  return { vars: structuredClone(vars), executionRevision, source: { version: versionId, cycle: round.n, group: group.id,
     evidence: runs.every((run: Data) => run.parameters !== undefined) ? 'parameters' : 'plan' } };
 }

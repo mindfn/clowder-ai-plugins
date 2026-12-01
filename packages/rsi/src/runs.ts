@@ -13,7 +13,7 @@ import { normalizeSlicesInput, roundMetrics } from './compare.js';
 import { message, recordInitExecution, submitInitStep, syncObjective } from './init.js';
 import { insideWindow } from './schedule.js';
 import { clip, listOwners, LOG_KEEP, record, retain, readState, isState } from './store.js';
-import { projectCommit, projectRevision, removeVersionWorktrees, versionDirectory } from './versions.js';
+import { executionVersion, projectCommit, projectRevision, rememberWorktree, removeVersionWorktrees, versionDirectory, versionWorktrees } from './versions.js';
 import type { Data, RsiHost, RsiState } from './types.js';
 
 // A registered command runs in the host system's shell, like any spawned command: sh, or cmd on Windows. What it does is the members' business.
@@ -169,10 +169,13 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         continue;
       }
       const retired = owners.flatMap(([key, entry]) => Object.values(entry.value.experiments)
-        .filter((d) => d.objective.projectPath && ['done', 'retired'].includes(d.objective.state) && d.versions.some((v: Data) => v.worktree)).map((d) => ({ key, d })))[0];
+        .filter((d) => d.objective.projectPath && ['done', 'retired'].includes(d.objective.state) && versionWorktrees(d).length > 0).map((d) => ({ key, d })))[0];
       if (retired) {
         await removeVersionWorktrees(retired.d);
-        await retain(host.storage, retired.key, (state) => { for (const v of state.experiments[retired.d.objective.id]?.versions || []) delete v.worktree; });
+        await retain(host.storage, retired.key, (state) => { for (const v of state.experiments[retired.d.objective.id]?.versions || []) {
+          delete v.worktree;
+          for (const revision of v.revisions || []) delete revision.worktree;
+        } });
         continue;
       }
       const probe = owners.flatMap(([key, entry]) => Object.values((entry.value as import('./types.js').RsiState).experiments)
@@ -181,9 +184,10 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (probe) {
         const { key, d } = probe, executionId = d.exec!.run!.id;
         busy = d.objective.id;
-        const probeVersion = d.versions.find((v: Data) => v.id === d.objective.currentVersion && v.commit);
+        const executable = d.versions.map((v: Data) => executionVersion(v));
+        const probeVersion = executable.find((v: Data) => v.id === d.objective.currentVersion && v.commit);
         const probeCwd = probeVersion ? (await versionDirectory(host, key, d, probeVersion)).cwd : d.objective.projectPath;
-        const latestVersion = [...d.versions].reverse().find((v: Data) => v.commit);
+        const latestVersion = [...executable].reverse().find((v: Data) => v.commit);
         const harnessDir = latestVersion
           ? (latestVersion.id === probeVersion?.id ? probeCwd : (await versionDirectory(host, key, d, latestVersion)).cwd)
           : probeCwd;
@@ -196,8 +200,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         await retain(host.storage, key, (state) => {
           const current = state.experiments[d.objective.id];
           if (current?.exec?.run?.id !== executionId || current.executor.state !== 'probing') return;
-          if (probeVersion?.commit) { const pv = current.versions.find((v: Data) => v.id === probeVersion.id); if (pv) pv.worktree = probeCwd; }
-          if (latestVersion?.commit) { const lv = current.versions.find((v: Data) => v.id === latestVersion.id); if (lv) lv.worktree = harnessDir; }
+          if (probeVersion?.commit) { const pv = current.versions.find((v: Data) => v.id === probeVersion.id); if (pv) rememberWorktree(pv, probeVersion, probeCwd); }
+          if (latestVersion?.commit) { const lv = current.versions.find((v: Data) => v.id === latestVersion.id); if (lv) rememberWorktree(lv, latestVersion, harnessDir); }
           current.executor.state = result.code === 0 ? 'passed' : 'failed';
           current.executor.probe = { at: Date.now(), error: result.code === 0 ? null : clip(result.log || `exit ${result.code}`), log: result.log.slice(-LOG_KEEP) };
           const initial = current.versions.find((v: Data) => v.snapshot);
@@ -221,7 +225,9 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       const quick = run.stage === 'quick' ? round.plan.quick : undefined;
       const entryOf = (state: RsiState) => findRun(state.experiments[d.objective.id]?.rounds.find((r: Data) => r.n === round.n), run.id);
       let executor = structuredClone(d.executor), execution = run.execution;
-      const group = round.plan.groups.find((g: Data) => g.id === run.group), version = d.versions.find((v: Data) => v.id === group.version);
+      const group = round.plan.groups.find((g: Data) => g.id === run.group);
+      const v = d.versions.find((v: Data) => v.id === group.version);
+      const version = executionVersion(v, round.executionRevisions?.[v.id] ?? 0);
       const cycleDir = join(d.objective.projectPath, 'runs', d.objective.id, String(round.n));
       const directory = quick ? join(cycleDir, 'quick', group.id) : join(cycleDir, `${group.id}-s${run.seed}`);
       // A persisted async job keeps the start of the attempt that submitted it: its {start} and timeout count from there.
@@ -285,19 +291,22 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         } else {
           const located = await versionDirectory(host, key, d, version);
           cwd = located.cwd; const commit = located.commit;
-          const harnessVersion = d.versions.find((v: Data) => v.id === round.version && v.commit) || version;
+          const target = d.versions.find((v: Data) => v.id === round.version);
+          const harness = target && executionVersion(target, round.executionRevisions?.[target.id] ?? 0);
+          const harnessVersion = harness?.commit ? harness : version;
           const harnessRes = harnessVersion && harnessVersion.id !== version.id
             ? await versionDirectory(host, key, d, harnessVersion)
             : { cwd, commit };
           const harnessDir = harnessRes.cwd;
           env.commit = commit;
-          env.harness = { version: harnessVersion.id, commit: harnessRes.commit || null };
+          if (version.executionRev) env.executionRev = version.executionRev;
+          env.harness = { version: harnessVersion.id, commit: harnessRes.commit || null, ...(harnessVersion.executionRev ? { revision: harnessVersion.executionRev } : {}) };
           env.hw = `${env.hardware.os} / ${env.hardware.arch} / ${env.hardware.chip}`;
           await retain(host.storage, key, (state) => {
             const current = state.experiments[d.objective.id];
             if (!current) return;
-            if (version.commit) current.versions.find((v: Data) => v.id === version.id).worktree = cwd;
-            if (harnessVersion?.commit && harnessVersion.id !== version.id) current.versions.find((v: Data) => v.id === harnessVersion.id).worktree = harnessDir;
+            if (version.commit) rememberWorktree(current.versions.find((v: Data) => v.id === version.id), version, cwd);
+            if (harnessVersion.commit && harnessVersion.id !== version.id) rememberWorktree(current.versions.find((v: Data) => v.id === harnessVersion.id), harnessVersion, harnessDir);
             const entry = entryOf(state);
             if (entry) Object.assign(entry, { cwd, env });
           });

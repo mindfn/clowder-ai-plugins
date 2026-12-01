@@ -77,7 +77,12 @@ export function stepMemberOf(d: Data, section: Section): Data | undefined {
 }
 
 export function rsiExpKick(experiment: Experiment, now: number): { experiment: Experiment; outbox: OutboxEntry[] } {
-  const d = structuredClone(experiment), outbox: OutboxEntry[] = [];
+  const copy = structuredClone(experiment);
+  return { experiment: copy, outbox: queueInitSteps(copy, now) };
+}
+
+function queueInitSteps(d: Experiment, now: number): OutboxEntry[] {
+  const outbox: OutboxEntry[] = [];
   d.steps ||= {}; d.exec ||= {};
   for (const plan of d.plan) {
     const old = d.steps[plan.k], member = stepMemberOf(d, plan.k);
@@ -96,13 +101,12 @@ export function rsiExpKick(experiment: Experiment, now: number): { experiment: E
     outbox.push({ id, kind: 'agent', objective: d.objective.id, thread: d.objective.thread || null, member: member.catId, section: plan.k, executionId: id, base, message: m });
     if (rewrite) delete d.rewrites[plan.k];
   }
-  return { experiment: d, outbox };
+  return outbox;
 }
 
 export function kick(state: RsiState, id: string, now: number) {
-  const result = rsiExpKick(state.experiments[id], now);
-  const d = state.experiments[id] = result.experiment;
-  state.outbox.push(...result.outbox);
+  const d = state.experiments[id];
+  state.outbox.push(...queueInitSteps(d, now));
   const done = !Object.keys(d.exec!).length && d.plan.every((p) => d.steps![p.k] && !d.steps![p.k]!.stale);
   const waiting = d.prep.filter((p) => p.neededFrom === 'human' && p.state !== 'confirmed');
   if (done && waiting.length && !d.drafted) {
@@ -206,10 +210,11 @@ export function submitInitStep(state: RsiState, id: string, submission: InitSubm
   if (!moved && submission.hypotheses?.length) importHypotheses(d, submission.hypotheses, execution.by, now, 'initialization');
   if (submission.upcoming) {
     // A preparation plan cannot grant the owner's one-cycle runtime binding.
-    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, rerunOf: _dropRerunOf, ...plan } = submission.upcoming;
+    const { cycleVars: _dropCycleVars, tierRule: _dropTierRule, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, ...plan } = submission.upcoming;
     d.prep = d.prep.filter(p => p.id !== `${d.objective.id}-rerun-skipped`);
     const inherited = d.upcoming?.hypothesisIds ?? d.rounds.at(-1)?.decision?.hypothesisIds;
-    d.upcoming = structuredClone(plan);
+    const variablePrediction = d.upcoming?.requiresExplicitPlan === 'variableDirection' ? d.rounds.at(-1)?.variablePrediction : null;
+    d.upcoming = { ...structuredClone(plan), ...(variablePrediction ? { variablePrediction: structuredClone(variablePrediction) } : {}) };
     if (plan.hypothesisIds === undefined && inherited?.length) {
       d.upcoming.hypothesisIds = inherited.filter((id: string) => d.hypotheses?.some((h: Data) => h.id === id && !h.archived));
     }

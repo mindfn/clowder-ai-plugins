@@ -447,6 +447,12 @@ views:
                 when: "!$.exp.hypotheses"
                 text: t:rsi.hypothesis.empty
                 tone: info
+              - type: view
+                id: rsi.dataTable
+                when:
+                  - "!$.exp.hypothesis"
+                  - $.exp.hypothesisMatrix
+                data: $.exp.hypothesisMatrix
               - type: each
                 from: $.exp.hypothesisCategoryGroups
                 when:
@@ -2160,6 +2166,31 @@ views:
                 act: plugSet
                 args:
                   k: tab
+      - type: section
+        title: t:rsi.tables.nextPreparation
+        when:
+          - $.exp.nextPreparation
+          - of: $.exp.section
+            map:
+              execute: true
+              _: false
+          - of: $.exp.tab
+            map:
+              version: true
+              _: false
+        blocks:
+          - type: view
+            id: rsi.dataTable
+            data: $.exp.nextPreparation.table
+          - type: kv
+            from:
+              - k: t:rsi.ov.ckSeeds
+                v: $.exp.nextPreparation.seeds
+              - k: t:rsi.tables.quickTimeout
+                v:
+                  of: $.exp.nextPreparation.quick
+                  fmt: num
+                when: $.exp.nextPreparation.quick
       - type: each
         from:
           - {}
@@ -2227,6 +2258,12 @@ views:
                             - t: rsi.prepResult
                               args:
                                 - "@result"
+                        cyclePrep:
+                          t: rsi.step.cyclePrep
+                          args:
+                            - t: rsi.tables.prepState
+                              args:
+                                - "@result"
                         apply:
                           t: rsi.step.apply
                           args:
@@ -2234,16 +2271,15 @@ views:
                               args:
                                 - "@result"
                         collect:
-                          of: "@live"
+                          of: "@result"
                           map:
-                            "true":
-                              t: rsi.step.collectLive
-                              args:
-                                - "@n"
+                            skipped: t:rsi.tables.collectSkipped
+                            waiting: t:rsi.tables.collectWaiting
                             _:
-                              t: rsi.step.collect
-                              args:
-                                - "@n"
+                              of: "@live"
+                              map:
+                                "true": t:rsi.step.collectLive
+                                _: t:rsi.step.collect
                         eval:
                           t: rsi.step.eval
                           args:
@@ -2332,12 +2368,21 @@ views:
                     args:
                       k: selO
                       v: "@pick"
+              tail:
+                sep: " · "
+                parts:
+                  - text: "@cycleResult.readings"
+                    when: "@cycleResult.readings"
+                  - text: "@cycleResult.delta"
+                    when: "@cycleResult.delta"
+                  - text: "@cycleResult.headline"
+                    when: "@cycleResult.headline"
           - type: section
             title:
-              of: $.exp.step
+              of: $.exp.detailStage
               map:
                 node: $.exp.ver.id
-                prep:
+                versionPrep:
                   t: rsi.detail.prep
                   args:
                     - $.exp.ver.id
@@ -2540,6 +2585,15 @@ views:
                       role: null
                     disabled: $.pending
               - type: view
+                id: rsi.executionRevisions
+                when:
+                  - $.exp.versionRevisions
+                  - of: $.exp.step
+                    map:
+                      node: true
+                      _: false
+                data: $.exp.versionRevisionView
+              - type: view
                 id: rsi.nodeData
                 data: $.exp
                 when: $.exp.nodeData
@@ -2600,6 +2654,110 @@ views:
                             "true": t:rsi.exp.stageOwnerArchived
                             _: t:rsi.exp.stageOwnerUpcoming
                         - $.exp.cycle.stage.ownerNames
+              - type: each
+                from:
+                  - {}
+                when:
+                  of: $.exp.detailStage
+                  map:
+                    prep: true
+                    _: false
+                blocks:
+                  - type: view
+                    id: rsi.dataTable
+                    data: $.exp.cycle.preparation.table
+                    when: $.exp.cycle.preparation.table
+                  - type: kv
+                    from:
+                      - k: t:rsi.ov.ckTier
+                        v: $.exp.cycle.preparation.tier
+                      - k: t:rsi.ov.ckSeeds
+                        v: $.exp.cycle.preparation.seeds
+                      - k: t:rsi.tables.reservedSeeds
+                        v: $.exp.cycle.preparation.reserved
+                        when: $.exp.cycle.preparation.reserved
+                      - k: t:rsi.tables.quickTimeout
+                        v:
+                          of: $.exp.cycle.preparation.timeoutSec
+                          fmt: num
+                        when: $.exp.cycle.preparation.timeoutSec
+                  - type: notice
+                    when: $.exp.cycle.preparation.governance
+                    tone: warn
+                    text: $.exp.cycle.preparation.governance.note
+                  - type: list
+                    id: rsi-exp-quick
+                    label: t:rsi.exp.quick.title
+                    when: $.exp.cycle.quickRows
+                    from: $.exp.cycle.quickRows
+                    row:
+                      layout: two
+                      title: "@label"
+                      sub: "@error"
+                      cols:
+                        - v:
+                            status:
+                              of: "@state"
+                              map:
+                                queued: { text: t:rsi.exp.quick.queued }
+                                running: { text: t:rsi.exp.quick.running, tone: info }
+                                done: { text: t:rsi.exp.quick.done, tone: ok }
+                                failed: { text: t:rsi.exp.quick.failed, tone: warn }
+                                cancelled: { text: t:rsi.exp.quick.cancelled }
+                                skipped: { text: t:rsi.exp.groupSkip.state }
+                          w: state
+                  - type: each
+                    from: $.exp.cycle.groups
+                    blocks:
+                      - type: text
+                        when: "@skipped"
+                        text:
+                          t: rsi.tables.skippedGroup
+                          args:
+                            - "@label"
+                            - "@skipped.reason"
+                      - type: toolbar
+                        when: "@canSkip"
+                        right:
+                          - type: button
+                            label:
+                              t: rsi.tables.skipNamedGroup
+                              args:
+                                - "@label"
+                            act: dialog
+                            args:
+                              kind: rsiSkipGroup
+                              objective: $.exp.id
+                              n: $.exp.cycle.n
+                              group: "@id"
+                  - type: toolbar
+                    when: $.exp.cycle.preparation.canGovern
+                    right:
+                      - type: button
+                        label: t:rsi.tables.routeGovernance
+                        act: dialog
+                        args:
+                          kind: rsiGovernPreparation
+                          objective: $.exp.id
+                          n: $.exp.cycle.n
+              - type: notice
+                when:
+                  - $.exp.cycle.governanceSkipped
+                  - of: $.exp.step
+                    map:
+                      gov: true
+                      _: false
+                tone: info
+                text: t:rsi.tables.variableOnly
+              - type: view
+                id: rsi.executionRevisions
+                when:
+                  - $.exp.cycle.revision
+                  - of: $.exp.step
+                    map:
+                      gov: true
+                      _: false
+                data: $.exp.cycle.revisionView
               - type: each
                 from:
                   - {}
@@ -2729,6 +2887,19 @@ views:
                     _: false
                     collect: true
                 blocks:
+                  - type: view
+                    id: rsi.dataTable
+                    data: $.exp.cycle.measurements.primary
+                    when: $.exp.cycle.measurements.primary
+                  - type: disclosure
+                    when: $.exp.cycle.measurements.guards
+                    key: rsi-collect-guardrails
+                    title: t:rsi.tables.guardrails
+                    open: $.exp.cycle.measurements.guardFailed
+                    blocks:
+                      - type: view
+                        id: rsi.dataTable
+                        data: $.exp.cycle.measurements.guards
                   - type: notice
                     tone: info
                     when: $.exp.cycle.collectSummary.concludedHeadline
@@ -2760,27 +2931,6 @@ views:
                           of: $.exp.cycle.collectSummary.skipped
                           fmt: num
                         when: $.exp.cycle.collectSummary.skipped
-                  - type: list
-                    id: rsi-exp-quick
-                    label: t:rsi.exp.quick.title
-                    when: $.exp.cycle.quickRows
-                    from: $.exp.cycle.quickRows
-                    row:
-                      layout: two
-                      title: "@label"
-                      sub: "@error"
-                      cols:
-                        - v:
-                            status:
-                              of: "@state"
-                              map:
-                                queued: { text: t:rsi.exp.quick.queued }
-                                running: { text: t:rsi.exp.quick.running, tone: info }
-                                done: { text: t:rsi.exp.quick.done, tone: ok }
-                                failed: { text: t:rsi.exp.quick.failed, tone: warn }
-                                cancelled: { text: t:rsi.exp.quick.cancelled }
-                                skipped: { text: t:rsi.exp.groupSkip.state }
-                          w: state
                   - type: list
                     id: rsi-exp-events
                     label: t:rsi.exp.events
@@ -3913,6 +4063,13 @@ views:
                       - k: t:rsi.exp.note
                         v: $.exp.cycle.decision.note
                       - k: t:rsi.exp.gov.led
+                        v: t:rsi.tables.nextPreparation
+                        when:
+                          of: $.exp.cycle.gov.led.k
+                          map:
+                            preparation: true
+                            _: false
+                      - k: t:rsi.exp.gov.led
                         v:
                           t: rsi.exp.gov.ledCycle
                           args:
@@ -4310,6 +4467,10 @@ views:
                       args:
                         - "@state"
                     when: "@state"
+          - type: view
+            id: rsi.executionRevisions
+            when: $.exp.executorRevisions
+            data: $.exp.executorRevisionView
           - type: text
             variant: meta
             text: $.exp.cSel.note
@@ -4341,6 +4502,37 @@ views:
       members: host:members
     loading: t:rsi.console.loading
     error: t:rsi.console.error
+  rsi.executionRevisions:
+    blocks:
+      - type: list
+        label: t:rsi.tables.executionRevisions
+        from: $.revisions
+        row:
+          layout: two
+          title: "@label"
+          sub: "@change"
+          cols:
+            - v:
+                text: "@commit"
+                mono: true
+              w: id
+            - v:
+                text:
+                  t: rsi.tables.revisionCycle
+                  args:
+                    - "@cycle"
+              w: label
+            - v:
+                text: "@by"
+              w: label
+  rsi.dataTable:
+    bare: true
+    blocks:
+      - type: box
+        key: rsi-data-table
+        blocks:
+          - type: markdown
+            text: "@"
   rsi.nodeData:
     blocks:
       - type: section
@@ -4373,11 +4565,9 @@ views:
                 blocks:
                   - type: label
                     text: "@title"
-                  - type: each
-                    from: "@rows"
-                    blocks:
-                      - type: kv
-                        from: "@cells"
+                  - type: view
+                    id: rsi.dataTable
+                    data: "@markdown"
               - type: each
                 from: "@blocks.refs"
                 blocks:
@@ -7352,6 +7542,32 @@ views:
     okArgs:
       request: brief
       objective: $.objective
+  dlg.rsiGovernPreparation:
+    title: t:rsi.tables.routeGovernance
+    help: t:rsi.tables.routeHelp
+    fields:
+      - id: dlg-prep-governance-kind
+        label: t:rsi.tables.fixKind
+        req: true
+        arg: fixKind
+        options:
+          - v: execution
+            label: t:rsi.tables.fixExecution
+          - v: code
+            label: t:rsi.tables.fixCode
+      - id: dlg-prep-governance-note
+        label: t:rsi.tables.fixReason
+        req: true
+        max: '240'
+        area: true
+        rows: 3
+        arg: note
+    ok: t:rsi.tables.routeGovernance
+    okAct: plugin
+    okArgs:
+      request: governPreparation
+      objective: $.objective
+      n: $.n
   dlg.rsiSkipGroup:
     title: t:rsi.exp.groupSkip.action
     fields:
@@ -9161,6 +9377,15 @@ requests:
       objective: "@objective"
       hypothesisId: "@hypothesisId"
       archived: "@archived"
+  governPreparation:
+    path: rsi/act
+    method: POST
+    body:
+      op: governPreparation
+      objective: "@objective"
+      n: "@n"
+      fixKind: "@fixKind"
+      note: "@note"
   skipGroup:
     path: rsi/act
     method: POST

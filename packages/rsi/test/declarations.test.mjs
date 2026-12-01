@@ -70,7 +70,7 @@ test('all thread navigation buttons use host act: thread with id, never legacy a
   assert.equal(threadButtons,10);
 });
 
-test('i18n yaml packs parse cleanly and rsi.exp dual-tab removes trailing lineage tail clutter',()=>{
+test('i18n yaml packs parse cleanly and rsi.exp dual-tab shows only the latest measured cycle summary in the lineage tail',()=>{
   const zh=load('console/i18n/zh.yaml');
   const en=load('console/i18n/en.yaml');
   assert.equal(zh.exp.sec.manage,'分析与管理');
@@ -83,7 +83,7 @@ test('i18n yaml packs parse cleanly and rsi.exp dual-tab removes trailing lineag
   walk(pdl.views['rsi.exp'],(node)=>{
     if(node.use==='plugin:official.rsi/rsiLineage'&&node.props?.from==='$.exp.versions'){
       expLineages++;
-      assert.equal(node.props.tail,undefined,'rsi.exp version lineage should not render redundant trailing conclusion text');
+      assert.deepEqual(node.props.tail.parts.map(part => part.text), ['@cycleResult.readings', '@cycleResult.delta', '@cycleResult.headline']);
     }
   });
   assert.equal(expLineages,1);
@@ -221,9 +221,12 @@ test('hypothesis refresh requests the active objective and cycle node evidence u
   assert.equal(button.args.objective, '$.exp.id');
   assert.equal(button.disabled.map.pending, true);
   assert.equal(exp.find(node => node.id === 'rsi.nodeData').data, '$.exp');
+  const preparation = exp.find(node => node.blocks?.some(block => block.data === '$.exp.cycle.preparation.table'));
+  assert.deepEqual(preparation.when, { of: '$.exp.detailStage', map: { prep: true, _: false } });
   const nodes = [...walk(doc.views['rsi.nodeData'])];
-  assert.ok(nodes.some(node => node.type === 'kv' && node.from === '@cells'));
-  assert.ok(nodes.some(node => node.type === 'markdown' && node.text === '@markdown'));
+  assert.ok(nodes.every(node => node.from !== '@cells'));
+  assert.ok(nodes.some(node => node.id === 'rsi.dataTable' && node.data === '@markdown'));
+  assert.ok([...walk(doc.views['rsi.dataTable'])].some(node => node.type === 'markdown' && node.text === '@'));
   assert.ok(nodes.some(node => node.args?.v === '@pick'));
 });
 

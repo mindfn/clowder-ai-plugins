@@ -6,11 +6,12 @@ import { manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
-import { analystsOf, askEvaluation, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup } from './cycles.js';
+import { analystsOf, askEvaluation, beginCycleAbort, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, governPreparation, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
 import { bindObjectiveThread, clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stepMemberOf, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
 import { record } from './store.js';
+import { inheritExecutionRevision } from './versions.js';
 import type { Data, Experiment, RsiState, Section } from './types.js';
 
 function selected(state: RsiState, body: Data, query: Data) {
@@ -37,7 +38,7 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
     // A same decision accepts the already prepared successor. It cannot replace the
     // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
     if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, ...basePlan } = round.plan;
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
@@ -951,6 +952,10 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       syncObjective(state, d);
       return { ok: true, cycle: round.n, runId: run.id, cleanup: run.cancelResult };
     }
+    case 'governPreparation': {
+      if (!d) return { error: 'Experiment not found', status: 404 };
+      return governPreparation(state, d, { ...body, kind: body.fixKind ?? body.kind }, actor, now);
+    }
     case 'abortCycle': {
       if (!d || !d.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
       if (!['budget', 'env', 'eliminated', 'manual'].includes(body.reason)) return { error: 'reason must be budget, env, eliminated or manual', status: 400 };
@@ -959,17 +964,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (note.length > 240) return { error: '中止说明请控制在 240 字以内', status: 400 };
       const round = d.rounds.find((r: Data) => r.state === 'running');
       if (!round) return { error: 'No running cycle to abort', status: 409 };
-      round.aborted = { reason: body.reason, ...(note ? { note } : {}), by: actor, at: now };
-      round.state = 'aborting';
-      for (const run of executionRuns(round)) {
-        if (run.state === 'running' || run.jobId) run.cancelResult = { status: 'pending' };
-        if (['running', 'queued', 'waitingQuick'].includes(run.state)) Object.assign(run, { state: 'cancelled', retryable: false, end: now });
-      }
-      // Persist intent before touching processes. Restart only completes cleanup, never resumes these runs.
-      d.objective.state = 'paused';
-      d.objective.resumeTo = 'ready';
-      if (d.upcoming) delete d.upcoming.cycleVars;
-      syncObjective(state, d);
+      beginCycleAbort(state, d, round, { reason: body.reason, ...(note ? { note } : {}), by: actor, at: now }, now);
       return { ok: true, cycle: round.n, state: 'aborting' };
     }
     case 'cycleVars': {
@@ -1050,6 +1045,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const next = Math.max(0, ...d.versions.map((v: Data) => /^v\d+$/.test(v.id) ? Number(v.id.slice(1)) : 0)) + 1;
         version = { ...version, id: `v${next}`, parent: version.id, current: false, at: now, vars: manual.vars, promotedFrom: manual.source };
         delete version.worktree;
+        inheritExecutionRevision(version, manual.executionRevision);
         delete version.role;
         d.versions.push(version);
       }
@@ -1057,6 +1053,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         if (!isCandidatePromote) return { error: `Version ${version.id} is already the current version`, status: 409 };
         version = { ...version, id: `v${d.versions.length + 1}`, parent: version.id, current: false, change: candidate.label || version.change, at: now };
         delete version.worktree;
+        inheritExecutionRevision(version);
         delete version.role;
         d.versions.push(version);
       }

@@ -14,6 +14,7 @@ import { record, text } from './store.js';
 import type { Data, Experiment, PrepItem, RsiState, Section, ToolContext } from './types.js';
 import { cycleDataNodes, parseDataBlocks } from './structured-data.js';
 import { platform } from 'node:os';
+import { executionVersion } from './versions.js';
 
 const fields = ['preflight', 'submit', 'get', 'cancel', 'collect', 'analyze'];
 export function executorInput(input: Data): boolean {
@@ -90,7 +91,7 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       ...(p.k === 'rules' ? { metrics: { version: 'E1', items: [{ id: 'score', name: '得分', how: 'metrics.json 的 score', dir: 'up', unit: '分', locked: true, guard: false }], slices: '可选分档量尺数组：[{ id, name, axis, axisUnit?, stats: [{ id, name, unit?, dir: up|down, threshold?, primary? }] }]；collect 对应输出 slices: { "<id>": [{ at, values: { "<stat>": number }, pass? }] }' } } : {}),
       ...(p.k === 'design' ? { specification: d.policy.tiers ? { tiers: d.policy.tiers, scenarios: d.policy.scenarios || [] } : null, hypothesisIds: (d.hypotheses || []).filter((h: Data) => !h.archived).map((h: Data) => ({ id: h.id, title: h.title })),
         baselineInstruction: '长期基线组可标 role: baseline；它独立于本轮 control。为总览对齐，填 upcoming.comparison: {dataset, spec}；同轮不同规格可在组内覆盖 comparison。' } : {}),
-      ...(p.k === 'design' ? { quickInstruction: '可选 upcoming.quick = {vars,timeoutSec}。每组用首个种子快测一次，timeoutSec 为 30–900 秒。快测结果不参与证据，失败组不会进入正式运行。' } : {}),
+      ...(p.k === 'design' ? { quickInstruction: '在 Step 5 声明实验组和对应对照，并用 upcoming.quick = {vars,timeoutSec} 声明小规模快测（建议每组 60–120 秒，系统允许 30–900 秒）。同一执行器应读取快测覆盖参数；快测只取首个种子，结果不参与证据，失败组不会进入正式运行。' } : {}),
       ...(p.k === 'design' || p.k === 'baseline' ? { upcoming: { groups: [{ id: 'control', label: '对照', vars: {}, control: true }, { id: 'change', label: '一个改动', vars: { '<配置里的键>': '<新取值>' } }], seeds: [11, 23] } } : {}) };
   });
   const evaluate = d.members.find((m) => m.role === 'evaluate')?.catId === ctx.catId && d.rounds.find((r: Data) => r.state === 'evaluating');
@@ -108,6 +109,9 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
   if (analyze) (analyze.analysis.turns ||= {})[ctx.catId] = ctx.invocationId;
   if (version) version.invocationId = ctx.invocationId;
   if (refresh) refresh.invocationId = ctx.invocationId;
+  const requestedRound = version && d.rounds.find((r: Data) => r.n === version.cycle);
+  const requestedBase = version && d.versions.find((v: Data) => v.id === resolveRsiParent(d, requestedRound || undefined, undefined, version.direct));
+  const executableBase = requestedBase && executionVersion(requestedBase);
   const evalSlices = evaluate ? sliceMatrix(d, evaluate) : [];
   const analyzeSlices = analyze ? (Array.isArray(analyze.report?.slices) && analyze.report.slices.length ? analyze.report.slices : sliceMatrix(d, analyze)) : [];
   return { hypotheses: hypothesisViews(d), specification: { tiers: tiersOf(d), scenarios: d.policy.scenarios || [] }, objective: d.objective, progress: progressView(d, Date.now()), projectPath: d.objective.projectPath, steps, versions: d.versions,
@@ -124,13 +128,20 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
     ...(analyze ? { analyze: { cycle: analyze.n, report: { verdict: analyze.report.verdict, findings: analyze.report.summary, confirmation: analyze.confirmation }, plan: analyze.plan, runs: analyze.runs,
       metrics: roundMetrics(d, analyze), comparison: comparison(d, analyze), ...(analyzeSlices.length ? { slices: analyzeSlices } : {}), library: cycleLibrary(state, d),
       next: '调用原生 MCP 工具 rsi_propose({cycle,options:[{k,title,why,kind?,target?,cites?}]}) 交你的方向。target 写这个方向要改的对象（例如 lr、group_size、train.py 的奖励），几个分析成员的第一方向种类和对象都相同就算意见一致。' } } : {}),
-    ...(version ? { version: { ...version, next: version.standalone
+    ...(version ? { version: { ...version, ...(executableBase ? { executionBase: { version: executableBase.id, commit: executableBase.commit, revision: executableBase.executionRev } } : {}), next: version.standalone
       ? '这是独立候选登记。调用 rsi_version({change,commit,config}) 绑定提交，随后用第 5 步另行提交计划。无法登记时传 cannot。'
-      : version.repair ? '修好让它跑不起来的问题并提交 git，调用原生 MCP 工具 rsi_version({change,commit,config})，插件用修好的版本重跑这一周期的计划；修不了就调 rsi_version({cannot:"原因"})。' : '按方向修改项目并提交 git；调用原生 MCP 工具 rsi_version({change,commit,config})。config 是 JSON 对象或项目内 JSON 文件路径（也可用 configPath）。若所选方向契约冲突或无法满足，可调 rsi_version({cannot:"原因"}) 退回重新选方向。' } } : {}) };
+      : version.repair ? '修好阻塞并提交 git，调用 rsi_version({change,commit,config})；执行修复登记在目标版本的执行修订中，准备期业务代码修复登记正式新版本。修不了就提交 cannot。' : '按方向修改项目并提交 git；调用原生 MCP 工具 rsi_version({change,commit,config})。config 是 JSON 对象或项目内 JSON 文件路径（也可用 configPath）。若所选方向契约冲突或无法满足，可调 rsi_version({cannot:"原因"}) 退回重新选方向。' } } : {}) };
 }
 
 // Some member runtimes hand nested arguments over as JSON text ("items": "[{…}]"); read them as the structures they describe.
 // Text that is not JSON (a shell command such as "[ -f train.py ]") stays as it is.
+function stampGovernance(round: Data, d: Experiment, catId: string, changes: Data | null) {
+  if (changes) round.govChanges = structuredClone(changes);
+  const member = d.members.find(m => m.role === 'iterate');
+  round.stageMembers ||= {};
+  round.stageMembers.gov = { catId, name: member?.name || catId };
+}
+
 const structured = (v: unknown) => { if (typeof v !== 'string' || !/^\s*[[{]/.test(v)) return v; try { return JSON.parse(v); } catch { return v; } };
 
 export function toolAction(state: RsiState, method: string, raw: Data, ctx: ToolContext, now: number): Data {
@@ -182,7 +193,11 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     if (text(input.cannot)) {
       const who = d.members.find((m) => m.role === 'iterate')?.name || ctx.catId;
       // A repair the member cannot make goes to the evaluator instead.
-      if (d.versionRequest.repair) { abandonRepair(state, d, `${who} 说修不了：${input.cannot}`, now); return { ok: true, evaluating: true }; }
+      if (d.versionRequest.repair) {
+        const preparation = d.versionRequest.repair.preparation;
+        abandonRepair(state, d, `${who} 说修不了：${input.cannot}`, now);
+        return preparation ? { ok: true, returned: true } : { ok: true, evaluating: true };
+      }
       // A non-repair direction request that cannot be satisfied returns cleanly to pending decision without mutating versions or unpausing.
       const req = d.versionRequest;
       const round = d.rounds.find((r: Data) => r.n === req.cycle);
@@ -244,13 +259,44 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     const versionBlocks = parseDataBlocks(input.dataBlocks);
     if (versionBlocks.error) return { error: versionBlocks.error };
     if (input.role !== undefined && input.role !== 'baseline') return { error: 'Version role must be baseline' };
-    const previous = d.objective.currentVersion, id = `v${d.versions.length + 1}`;
+    const request = d.versionRequest;
+    const id = `v${d.versions.length + 1}`;
     const derivedParent = resolveRsiParent(d, last, baseVersion, !!d.versionRequest.direct);
     const changes = record(input.changes) ? {
       ...(record(input.changes.pr) && text(input.changes.pr.id) ? { pr: { id: input.changes.pr.id, ...(text(input.changes.pr.url) ? { url: input.changes.pr.url } : {}), ...(text(input.changes.pr.title) ? { title: input.changes.pr.title } : {}), ...(text(input.changes.pr.state) ? { state: input.changes.pr.state } : {}) } } : {}),
       ...(Array.isArray(input.changes.files) ? { files: input.changes.files.filter((f: unknown) => record(f) && text(f.path)).map((f: Data) => ({ path: f.path, op: ['modify', 'add', 'delete', 'rename'].includes(f.op) ? f.op : 'modify', ...(typeof f.added === 'number' ? { added: f.added } : {}), ...(typeof f.removed === 'number' ? { removed: f.removed } : {}), ...(Array.isArray(f.hunks) ? { hunks: f.hunks } : {}) })) } : {}),
       ...(Array.isArray(input.changes.items) ? { items: input.changes.items.filter((it: unknown) => record(it) && text(it.name)).map((it: Data) => ({ op: ['set', 'add', 'del'].includes(it.op) ? it.op : 'set', name: it.name, ...(it.from !== undefined ? { from: String(it.from) } : {}), ...(it.to !== undefined ? { to: String(it.to) } : {}) })) } : {}),
     } : null;
+    if (request.repair?.preparation && !input.commit) return { error: 'Preparation governance requires the git commit of the fix' };
+    if (request.direct) {
+      const target = d.versions.find((v: Data) => v.id === derivedParent);
+      const revisions = (target.revisions ||= []);
+      const revision = {
+        rev: revisions.length + 1, commit: input.commit ?? executionVersion(target).commit ?? null, change: input.change,
+        cycle: last.n, by: ctx.catId, at: now, executorRev: d.steps?.run?.rev, kind: request.repair ? 'repair' : 'execution',
+        ...(changes ? { changes } : {}), ...(versionBlocks.data ? { dataBlocks: versionBlocks.data } : {}),
+      };
+      revisions.push(revision);
+      last.govRevision = { version: target.id, rev: revision.rev };
+      stampGovernance(last, d, ctx.catId, changes);
+      const { reservedSeeds: _reserved, explicitSeeds: _explicit, requiresExplicitPlan: _required, cycleVars: _vars,
+        dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, ...plan } = last.plan;
+      const order = (input.order ?? plan.order) as (RunOrder | undefined);
+      d.upcoming = { ...plan, ...(order ? { order } : {}), baseline: false };
+      if (request.repair) {
+        Object.assign(last, { state: 'repaired', repairedBy: target.id });
+        (d.repairs ||= []).push({ at: now, cycle: last.n, version: target.id, revision: revision.rev, signature: request.repair.signature });
+        message(state, d, now, `执行修订 ${target.id} r${revision.rev}：重跑第 ${last.n} 周期的计划`, input.change, 'plan');
+      } else {
+        Object.assign(d.upcoming, { seeds: freshSeeds(d, last.plan.seeds.length), groups: [controlGroup(d)] });
+        message(state, d, now, `已登记执行修订 ${target.id} r${revision.rev}`, input.change, 'plan');
+      }
+      if (last.plan.explicitSeeds) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
+      delete d.versionRequest;
+      notifyAwaitingCycleVars(state, d, now, `执行修订 ${target.id} r${revision.rev} 已登记`);
+      syncObjective(state, d);
+      return { ok: true, version: target.id, revision: revision.rev };
+    }
     const versionRecord: Data = { id, parent: derivedParent, change: input.change, commit: input.commit || null, config: configVal, at: now, current: false, status: 'proposed',
       ...(hypothesisId ? { hypothesisId } : {}),
       ...(input.role ? { role: input.role } : {}),
@@ -272,47 +318,25 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       return { ok: true, version: id };
     }
     if (last) {
-      if (changes) last.govChanges = structuredClone(changes);
+      stampGovernance(last, d, ctx.catId, changes);
       last.govDataVersion = id;
-      const iterMember = d.members.find((m) => m.role === 'iterate');
-      last.stageMembers ||= {};
-      last.stageMembers.gov = { catId: ctx.catId, name: iterMember?.name || ctx.catId };
+      if (request.repair?.preparation) Object.assign(last, { state: 'repaired', repairedBy: id });
     }
-    if (d.versionRequest.direct) {
-      // An execution fix becomes the default at once and keeps the default's configuration and variables, so only its code
-      // changes what runs; the next cycle runs it as the control.
-      const version = d.versions.find((v: Data) => v.id === id), before = d.versions.find((v: Data) => v.id === previous);
-      Object.assign(version, { status: 'confirmed', direct: true, config: before.config, vars: before.vars || {} });
-      for (const v of d.versions) v.current = v.id === id;
-      d.objective.currentVersion = id;
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, ...cleanLastPlan } = last.plan;
-      const directOrder = (input.order ?? cleanLastPlan.order) as (RunOrder | undefined);
-      if (d.versionRequest.repair) {
-        // A repair reruns the failed cycle's plan on the fixed version; the failed cycle stays as it ran, marked repaired, and is not evaluated.
-        Object.assign(last, { state: 'repaired', repairedBy: id });
-        (d.repairs ||= []).push({ at: now, cycle: last.n, version: id, signature: d.versionRequest.repair.signature });
-        d.upcoming = { ...cleanLastPlan, ...(directOrder ? { order: directOrder } : {}), baseline: false, groups: last.plan.groups.map((g: Data) => (g.version || previous) === previous ? { ...g, version: id } : g) };
-        message(state, d, now, `执行修复 ${id}：重跑第 ${last.n} 周期的计划`, `${input.change}\n\n修的是：${d.versionRequest.repair.signature}`, 'plan');
-      } else {
-        d.upcoming = { ...cleanLastPlan, ...(directOrder ? { order: directOrder } : {}), baseline: false, seeds: freshSeeds(d, last.plan.seeds.length), groups: [controlGroup(d)] };
-        message(state, d, now, `执行修复 ${id} 直接作为默认版本`, `${input.change}\n\n执行修复不和旧版本对比；下一周期用它跑当前版本对照，确认没有跑坏。`, 'plan');
-      }
-    } else {
-      const changeGroup = { id: 'change', label: input.change, version: id, vars: {}, control: false, confirm: false };
-      const reservedSeeds = Array.isArray(input.reservedSeeds) && input.reservedSeeds.length ? [...(input.reservedSeeds as number[])] : undefined;
-      const order = (input.order ?? last?.plan?.order) as (RunOrder | undefined);
-      d.upcoming = {
-        baseline: false,
-        ...(hypothesisId ? { hypothesisIds: [hypothesisId] } : {}),
-        ...(input.scenario ? { scenario: input.scenario } : {}),
-        skipControl,
-        ...(tier ? { tier } : {}),
-        ...(order ? { order } : {}),
-        ...(reservedSeeds ? { reservedSeeds } : {}),
-        seeds: scheduledSeeds,
-        groups: skipControl ? [changeGroup] : [controlGroup(d), changeGroup],
-      };
-    }
+    const changeGroup = { id: 'change', label: input.change, version: id, vars: {}, control: false, confirm: false };
+    const reservedSeeds = Array.isArray(input.reservedSeeds) && input.reservedSeeds.length ? [...(input.reservedSeeds as number[])] : undefined;
+    const order = (input.order ?? last?.plan?.order) as (RunOrder | undefined);
+    d.upcoming = {
+      baseline: false,
+      ...(hypothesisId ? { hypothesisIds: [hypothesisId] } : {}),
+      ...(input.scenario ? { scenario: input.scenario } : {}),
+      skipControl,
+      ...(tier ? { tier } : {}),
+      ...(order ? { order } : {}),
+      ...(reservedSeeds ? { reservedSeeds } : {}),
+      seeds: scheduledSeeds,
+      groups: skipControl ? [changeGroup] : [controlGroup(d), changeGroup],
+    };
+    if (request.repair?.preparation && last.plan.quick) d.upcoming.quick = structuredClone(last.plan.quick);
     if (last?.plan.explicitSeeds) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
     delete d.versionRequest;
     notifyAwaitingCycleVars(state, d, now, `新版本 ${id} 已登记并生成下一周期计划`);
@@ -568,6 +592,7 @@ function projectStatus(d: Experiment, input: Data): Data {
       ...(tag ? { tag } : {}),
       ...(v.annotatedBy ? { annotatedBy: v.annotatedBy } : {}),
       ...(v.registration ? { registration: v.registration } : {}),
+      ...(v.revisions?.length ? (brief ? { revision: v.revisions.at(-1).rev, executionCommit: v.revisions.at(-1).commit } : { revisions: v.revisions }) : {}),
       change: brief ? clipTitle(v.change || '', 80, v.id) : (v.change || ''),
     };
   };
@@ -671,7 +696,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
+  'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -776,6 +801,7 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
   if (op === 'refreshHypotheses') return act(state, { op, objective: d.objective.id }, query, now, actor);
   if (op === 'hypothesis') return act(state, { ...input, op, objective: d.objective.id }, query, now, actor);
   if (op === 'confirmCleanup') return act(state, { op, objective: d.objective.id, n: input.n, runId: input.runId, jobId: input.jobId, note: input.note }, query, now, actor);
+  if (op === 'governPreparation') return act(state, { op, objective: d.objective.id, n: input.n, kind: input.kind, note: input.note }, query, now, actor);
   if (op === 'skipGroup') return act(state, { op, objective: d.objective.id, n: input.n, group: input.group, reason: input.reason }, query, now, actor);
   if (op === 'abortCycle') return act(state, { op, objective: d.objective.id, reason: input.reason, note: input.note }, query, now, actor);
 

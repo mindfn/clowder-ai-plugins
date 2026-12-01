@@ -1,4 +1,5 @@
-import { quickRuns } from './quick.js';
+import { hypothesisMatrix, measurementTables, preparationTable } from './cycle-tables.js';
+import { executionRuns, pendingRun, quickRuns } from './quick.js';
 import { canSkipGroup, controlSkipped, groupSkip } from './groups.js';
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
@@ -9,7 +10,7 @@ import { AUTO, autoKey, clipTitle, REPAIR_DEFAULT, repairText, stepMemberOf, sto
 import type { Data, RsiState } from './types.js';
 import { projectOf, todoOf, cardsOf, libraryOf, tracesOf, runsOf, objectiveData, memberIds } from './data.js';
 import { formatPolicy, maxRunsText, nextScheduledRuns, policiesOf, scheduleForm, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
-import { analystsOf, buildCloseoutReport, canStageSkippedRerun, resolveRsiParent, short, signed, testedVersion } from './cycles.js';
+import { analystsOf, buildCloseoutReport, canGovernPreparation, canStageSkippedRerun, resolveRsiParent, short, signed, testedVersion } from './cycles.js';
 import { buildComparisonTable, roundMetrics, roundMetricVersion } from './compare.js';
 
 const tc = (key: string, ...args: unknown[]) => ({ t: key, args });
@@ -204,12 +205,13 @@ function home(): any {
 function rsiTree(tree: any, rows: any, def: any): any {
   const parts = String(S[tree] || '').split('>'), has = rows.some(function (r: any): any { return r.key === parts[0]; });
   const rowKey = has ? parts[0] : def.row, m = /^c(\d+)\./.exec(parts[1] || '');
-  const stepOf = function (c: any): any { return 'c' + c.n + '.' + (c.eval && c.eval !== 'waiting' && c.eval !== 'skipped' ? 'eval' : 'collect'); };
+  const stepOf = function (c: any): any { return 'c' + c.n + '.' + (c.eval && c.eval !== 'waiting' && c.eval !== 'skipped' ? 'eval' : c.prep && (c.prep === 'running' || c.collect === 'skipped') ? 'prep' : 'collect'); };
   const out = rows.map(function (r: any, i: any): any {
     const sel = r.key === rowKey, vis = (sel && m && r.cycles.find(function (c: any): any { return c.n === +m[1]; })) || r.cycles[r.cycles.length - 1], steps: Data[] = [];
     if (r.prep) steps.push(Object.assign({ k: 'prep', step: 'prep' }, r.prep));
+    if (vis?.prep) steps.push({ k: 'cyclePrep', n: vis.n, result: vis.prep, step: 'c' + vis.n + '.prep' });
     if (vis && vis.apply) steps.push({ k: 'apply', n: vis.n, result: vis.apply, step: 'c' + vis.n + '.apply' });
-    if (vis && vis.collect) steps.push({ k: 'collect', n: vis.n, live: vis.live, done: vis.done, total: vis.total, step: 'c' + vis.n + '.collect' });
+    if (vis && vis.collect) steps.push({ k: 'collect', n: vis.n, result: typeof vis.collect === 'string' ? vis.collect : undefined, live: vis.live, done: vis.done, total: vis.total, step: 'c' + vis.n + '.collect' });
     if (vis && vis.eval) steps.push({ k: 'eval', n: vis.n, result: vis.eval, delta: vis.delta, step: 'c' + vis.n + '.eval' });
     if (vis && vis.discuss) steps.push(Object.assign({ k: 'discuss', n: vis.n, step: 'c' + vis.n + '.discuss' }, vis.discuss));
     if (vis && vis.gov) steps.push({ k: 'gov', result: vis.gov, step: 'c' + vis.n + '.gov' });
@@ -320,21 +322,40 @@ function exp(): any {
   const rounds = tested.filter(function (r: any): any { return r.state !== 'planned'; }).map(function (r: any): any { return Object.assign({}, r, { k: tested.filter(function (x: any): any { return x.version === r.version && x.n <= r.n; }).length }); });
   const dirOf = function (r: any): any { return r.decision && r.decision.directionId && r.report && r.report.directions.find(function (x: any): any { return x.id === r.decision.directionId; }); };
   const govOf = function (r: any): any {
+    if (r.govSkipped) return 'skipped';
     if (r.state === 'repairing') return 'repairing';
     if (r.state === 'repaired') return 'execution';
     const x = dirOf(r);
     return waiting(r) ? 'pending' : !r.decision ? null : x ? (x.kind === 'code' ? (r.report.verdict === 'rollback' ? 'rollback' : 'evolve') : x.kind) : r.decision.pick;
+  };
+  const revisionFor = (r: Data) => {
+    const v = d.versions.find((v: Data) => v.id === r.govRevision?.version);
+    const revision = v?.revisions?.find((item: Data) => item.rev === r.govRevision.rev);
+    return revision && { ...revision, version: v.id };
+  };
+  const versionRevisions = (v: Data) => (v.revisions || []).map((revision: Data) => ({
+    rev: revision.rev, version: v.id, label: `${v.id} r${revision.rev}`, change: revision.change, cycle: revision.cycle,
+    by: nameOf(revision.by), at: revision.at, commit: revision.commit?.slice(0, 7), kind: revision.kind, executorRev: revision.executorRev,
+  }));
+  const bypassFormal = (r: Data) => !!(r.prepGovernance || r.aborted?.allSkipped);
+  const preparationState = (r: Data) => {
+    if (r.prepGovernance) return 'blocked';
+    const tries = quickRuns(r);
+    if (tries.some(pendingRun)) return 'running';
+    if (tries.some(run => run.state === 'failed')) return 'failed';
+    return 'done';
   };
   const repairDecisionOf = function (r: Data) {
     if (r.decision || (r.state !== 'repaired' && r.state !== 'repairing')) return r.decision || null;
     const ask = d.versionRequest && d.versionRequest.cycle === r.n ? d.versionRequest : null;
     const rec = (d.repairs || []).find((x: Data) => x.cycle === r.n);
     const nextVer = r.repairedBy ? d.versions.find((v: Data) => v.id === r.repairedBy) : null;
-    const firstErr = r.runs.find((u: Data) => u.error)?.error?.raw;
+    const revision = revisionFor(r);
+    const firstErr = executionRuns(r).find((u: Data) => u.error)?.error?.raw;
     const sig = rec?.signature || ask?.repair?.signature || (firstErr ? String(firstErr).trim().split('\n')[0] : '');
     const note = [
       sig ? `${r.version} 版本运行失败：${sig}` : `${r.version} 版本运行失败`,
-      nextVer?.change ? `修复为 ${nextVer.id}：${nextVer.change}` : '',
+      revision ? `执行修订 ${revision.version} r${revision.rev}：${revision.change}` : nextVer?.change ? `修复为 ${nextVer.id}：${nextVer.change}` : '',
     ].filter(Boolean).join('；');
     return { pick: r.state === 'repaired' ? 'repair' : 'repairing', by: 'RSI', at: rec?.at || nextVer?.at || ask?.since || r.end || null, note };
   };
@@ -524,15 +545,15 @@ function exp(): any {
       discuss: disc && sel(r, 'discuss'), adopted: dirOf(r) || null,
       pr, changeItems, diffFiles, selectedFile, diffMode: S.rsiGovDiffMode, hasDetails,
       led: !decision ? null : ask ? { k: 'version', title: ask.title } : later ? { k: 'cycle', n: later.k, version: later.version, go: sel(later, later.report ? 'eval' : 'collect') }
-        : o.stopReason && o.stopReason.cycle === r.n ? { k: 'stop', text: o.stopReason.text } : { k: 'later' } };
+        : r.govSkipped ? { k: 'preparation' } : o.stopReason && o.stopReason.cycle === r.n ? { k: 'stop', text: o.stopReason.text } : { k: 'later' } };
   };
   const focus = o.projectPath && rounds.find((r: Data) => waiting(r) || r.analysis?.waiting.length || ['running', 'evaluating', 'repairing'].includes(r.state));
   const hasAnalysts = d.members.some((m: Data) => m.role === 'analyze' && m.catId);
-  const evalStateOf = (r: Data) => r.report ? 'done' : r.state === 'evaluating' ? 'pending' : (r.state === 'repaired' || r.state === 'repairing') ? 'skipped' : 'waiting';
+  const evalStateOf = (r: Data) => r.report ? 'done' : r.state === 'evaluating' ? 'pending' : (bypassFormal(r) || r.state === 'repaired' || r.state === 'repairing') ? 'skipped' : 'waiting';
   const discussStateOf = (r: Data) => {
     const disc = r.report ? discussionOf(r) : null;
     if (disc) return disc.status;
-    return (!hasAnalysts || r.state === 'repaired' || r.state === 'repairing') ? 'skipped' : 'waiting';
+    return (bypassFormal(r) || !hasAnalysts || r.state === 'repaired' || r.state === 'repairing') ? 'skipped' : 'waiting';
   };
   const evalMetricsOf = (r: Data) => {
     const m = roundMetrics(d, r);
@@ -631,7 +652,7 @@ function exp(): any {
   };
   // Single source of truth for versions across the version tree and overview map:
   // when a versionRequest is in flight, project the pending version once and share it everywhere.
-  const prepVer: Data | null = d.versionRequest ? (() => {
+  const prepVer: Data | null = d.versionRequest && !d.versionRequest.direct ? (() => {
     const req = d.versionRequest;
     const prepId = `v${d.versions.length + 1}`;
     const trigRound = d.rounds.find((x: Data) => x.n === req.cycle);
@@ -686,6 +707,28 @@ function exp(): any {
       isRunningVer,
     };
   });
+  const latestVersionResult = (id: string) => {
+    for (const round of [...rounds].reverse()) {
+      if (!round.report || round.aborted || round.report.verdict === 'insufficient') continue;
+      const metrics = roundMetrics(d, round).items.filter((metric: Data) => !metric.guard);
+      const lead = metrics[0];
+      if (!lead) continue;
+      const groups = round.plan.groups.filter((group: Data) => group.version === id && !groupSkip(round, group.id));
+      const cell = (group: string, metric: string) => round.report.matrix?.find((row: Data) => row.group === group && row.metric === metric);
+      const best = groups.map((g: Data) => cell(g.id, lead.id)).filter((c: Data) => c && typeof c.mean === 'number' && c.n === round.plan.seeds.length)
+        .sort((a: Data, b: Data) => lead.dir === 'up' ? b.mean - a.mean : a.mean - b.mean)[0];
+      if (!best) continue;
+      const control = round.plan.groups.find((g: Data) => g.control);
+      const ref = control && cell(control.id, lead.id);
+      const delta = round.report.compare?.comparable && control?.id !== best.group && typeof ref?.mean === 'number' ? signed(best.mean - ref.mean) : '';
+      const readings = metrics.slice(0, 3).map((m: Data) => {
+        const value = cell(best.group, m.id)?.mean;
+        return typeof value === 'number' ? `${m.name || m.id} ${short(value)}${m.unit ? ` ${m.unit}` : ''}` : '';
+      }).filter(Boolean);
+      return { readings: readings.join(' · '), delta, headline: clipTitle(round.report.headline || '', 95, ''), cycle: round.n };
+    }
+    return null;
+  };
   const tree = rsiTree('rsiSelO', allVersions.map(function (v: any): any {
     const meta = versionMetaById[v.id];
     const verRounds = meta.verRounds;
@@ -698,15 +741,16 @@ function exp(): any {
       cycles: verRounds.map(function (r: any): any {
         const live = r.state === 'running', disc = r.report && discussionOf(r), bypassed = r.state === 'repaired' || r.state === 'repairing';
         const hasEnvFail = r.runs.some((u: Data) => u.error && u.error.kind === 'env');
-        const applyState = hasEnvFail ? (o.projectPath && r.report && r.report.verdict !== 'insufficient' ? 'concluded' : 'failed') : 'done';
-        return { n: r.k, apply: applyState, collect: true, live: live,
+        const applyState = bypassFormal(r) ? 'skipped' : quickRuns(r).some(pendingRun) ? 'waiting' : hasEnvFail ? (o.projectPath && r.report && r.report.verdict !== 'insufficient' ? 'concluded' : 'failed') : 'done';
+        return { n: r.k, prep: o.projectPath ? preparationState(r) : undefined, apply: applyState, collect: bypassFormal(r) ? 'skipped' : applyState === 'waiting' ? 'waiting' : true, live: live && applyState !== 'waiting',
           done: live ? r.runs.filter((u: Data) => u.state === 'done' || u.state === 'failed').length : null, total: r.runs.length,
           eval: r.report ? r.report.verdict : evalStateOf(r), delta: r.report && leadDeltaOf(r),
-          discuss: disc ? { result: disc.status, resolved: !!r.decision, count: disc.count, done: disc.done, asked: disc.asked, missing: disc.missing.length } : (o.projectPath ? { result: (!hasAnalysts || bypassed) ? 'skipped' : 'waiting', resolved: false, count: 0 } : null),
+          discuss: disc ? { result: disc.status, resolved: !!r.decision, count: disc.count, done: disc.done, asked: disc.asked, missing: disc.missing.length } : (o.projectPath ? { result: (!hasAnalysts || bypassed || bypassFormal(r)) ? 'skipped' : 'waiting', resolved: false, count: 0 } : null),
           gov: govOf(r) || 'waiting' };
       }),
       data: Object.assign({}, v, {
         hypothesisTitle: d.hypotheses?.find((h: Data) => h.id === v.hypothesisId)?.title || null,
+        cycleResult: latestVersionResult(v.id),
         nodeState: meta.nodeState,
         outcome: meta.outcome,
         aspectKind: meta.aspectKind,
@@ -1005,9 +1049,10 @@ function exp(): any {
   // Execution/governance stage members apply to upcoming & not-yet-reached cycle stages (separate from per-step analysis members).
   const execStages = [stageMember('evaluate'), stageMember('iterate')];
   const discussionList = d.members.filter((m: Data) => m.role === 'analyze' && m.catId).map((m: Data) => ({ id: m.catId, name: m.name }));
-  const activeExecStage = ['node', 'apply', 'collect', 'evaluate', 'discuss', 'iterate'].includes(S.rsiExecStage) ? S.rsiExecStage : 'evaluate';
+  const activeExecStage = ['node', 'prep', 'apply', 'collect', 'evaluate', 'discuss', 'iterate'].includes(S.rsiExecStage) ? S.rsiExecStage : 'evaluate';
   const execFlowNodes = [
-    { k: 'apply', depKeys: [], owner: d.executor.state === 'passed' ? '自动' : '待接通', selected: activeExecStage === 'apply' },
+    { k: 'prep', depKeys: [], owner: memberName('prepare') || '未指定', selected: activeExecStage === 'prep' },
+    { k: 'apply', depKeys: ['prep'], owner: d.executor.state === 'passed' ? '自动' : '待接通', selected: activeExecStage === 'apply' },
     { k: 'collect', depKeys: ['apply'], owner: d.executor.state === 'passed' ? '执行器' : '待接通', selected: activeExecStage === 'collect' },
     { k: 'evaluate', depKeys: ['collect'], owner: memberName('evaluate') || '未指定', selected: activeExecStage === 'evaluate' },
     { k: 'discuss', depKeys: ['evaluate'], owner: discussionList.length ? `${discussionList.length} 人` : '未指定', selected: activeExecStage === 'discuss' },
@@ -1079,7 +1124,7 @@ function exp(): any {
   };
   const latestRoundN = rounds.length ? rounds[rounds.length - 1].n : null;
   const stageOfCycle = (r: Data, step: string) => {
-    if (!['apply', 'eval', 'discuss', 'gov'].includes(step)) return null;
+    if (!['prep', 'apply', 'eval', 'discuss', 'gov'].includes(step)) return null;
     const isLatest = r.n === latestRoundN;
     const ownersByRole = (role: string): { id: string; name: string }[] => d.members.filter((m: Data) => m.role === role && m.catId).map((m: Data) => ({ id: m.catId, name: m.name }));
     const archivedDiscuss = Array.isArray(r.stageMembers?.discuss) ? r.stageMembers.discuss.map((m: Data) => ({ id: m.catId, name: m.name })) : [];
@@ -1087,9 +1132,15 @@ function exp(): any {
     const discussDone = !!r.report && !(r.analysis?.waiting?.length);
     const govDone = !!(r.stageMembers?.gov || ((r.decision || r.state === 'repaired') && !d.versionRequest));
     const defs: Record<string, { role: string; multi: boolean; state: string; archived: boolean; owners: { id: string; name: string }[] }> = {
+      prep: {
+        role: 'prepare', multi: false,
+        state: preparationState(r),
+        archived: !isLatest && !!r.stageMembers?.prep,
+        owners: !isLatest && r.stageMembers?.prep ? [{ id: r.stageMembers.prep.catId, name: r.stageMembers.prep.name }] : ownersByRole('prepare'),
+      },
       apply: {
         role: 'prepare', multi: false,
-        state: r.runs.some((u: Data) => u.error?.kind === 'env') ? 'failed' : 'done',
+        state: bypassFormal(r) ? 'skipped' : quickRuns(r).some(pendingRun) ? 'waiting' : r.runs.some((u: Data) => u.error?.kind === 'env') ? 'failed' : 'done',
         archived: !isLatest,
         owners: r.stageMembers?.apply ? [{ id: r.stageMembers.apply.catId, name: r.stageMembers.apply.name }] : ownersByRole('prepare'),
       },
@@ -1415,7 +1466,7 @@ function exp(): any {
       concludedHeadline: failedN > 0 && r.report && r.report.verdict !== 'insufficient' && r.report.headline ? clipLine(r.report.headline, 180) : '',
     };
   })() : null;
-  const prepStage = ver && currentStep === 'prep' ? {
+  const prepStage = ver && !r && currentStep === 'prep' ? {
     version: ver.id,
     status: ver.preparing ? (ver.claimed ? 'claimed' : 'unclaimed') : 'queued',
     ownerName: ver.ownerName || memberName('iterate') || '',
@@ -1449,8 +1500,19 @@ function exp(): any {
       seed: entry.seed, member: d.members.find((m: Data) => m.catId === entry.member)?.name || entry.member,
       version: entry.version, issue: entry.issue, blocks: dataBlockViews(entry.data, roundEvalPick),
     })).filter((entry: Data) => entry.blocks || entry.issue);
+    const revision = revisionFor(r) ? versionRevisions(d.versions.find((v: Data) => v.id === r.govRevision.version)).find((item: Data) => item.rev === r.govRevision.rev) : null;
     return Object.assign({}, rRest, {
       stageData,
+      preparation: {
+        table: currentStep === 'prep' ? preparationTable(d, r.plan) : '',
+        seeds: (r.plan.seeds || []).join(', '), reserved: (r.plan.reservedSeeds || []).join(', '),
+        tier: r.plan.tierRule?.label || r.tier || r.plan.tier || (r.plan.baseline ? 'baseline' : 'confirm'),
+        timeoutSec: r.plan.quick?.timeoutSec,
+        canGovern: canGovernPreparation(d, r), governance: r.prepGovernance,
+      },
+      measurements: currentStep === 'collect' ? measurementTables(d, r) : null,
+      governanceSkipped: r.govSkipped,
+      revision, revisionView: revision && { revisions: [revision] },
       report: cycleReportSlim,
       versionRound: `${r.version}-${r.k}`,
       canReeval: !!o.projectPath && ['done', 'evaluating'].includes(r.state),
@@ -1858,8 +1920,12 @@ function exp(): any {
     }));
   const linkedHypothesisIds = r ? r.hypothesisIds || [] : ver?.hypothesisId ? [ver.hypothesisId] : [];
   const abortedRound = [...d.rounds].reverse().find((r: Data) => r.aborted);
+  const revisions = ver ? versionRevisions(ver) : [];
+  const executorRevisions = d.versions.flatMap((v: Data) => versionRevisions(v))
+    .filter((revision: Data) => !revision.executorRev || revision.executorRev === cSel?.rev)
+    .sort((a: Data, b: Data) => b.at - a.at);
   const lastAbort = abortedRound && (abortedRound === d.rounds.at(-1) || o.state === 'paused') ? { ...abortedRound.aborted, cycle: abortedRound.n, note: abortedRound.aborted.note || '',
-    cleanup: abortedRound.runs.filter((r: Data) => r.cancelResult).map((r: Data) => ({ run: r.id, jobId: r.jobId || null, ...r.cancelResult })) } : null;
+    cleanup: executionRuns(abortedRound).filter((r: Data) => r.cancelResult).map((r: Data) => ({ run: r.id, jobId: r.jobId || null, ...r.cancelResult })) } : null;
   return { id: o.id, name: clipTitle(o.name, 64, o.id),
     brief, briefItems, hasBrief: briefItems.length > 0,
     championSummary,
@@ -1869,7 +1935,7 @@ function exp(): any {
     hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),
     hypView: S.rsiHypView,
     hypothesisGroups: ['active','queued','closed','parked'].map(id => ({ id, items: hypotheses.filter((h: Data) => h.group === id) })),
-    hypothesisCategoryGroups,
+    hypothesisCategoryGroups, hypothesisMatrix: S.rsiHypView === 'category' ? hypothesisMatrix(hypothesisCategoryGroups) : '',
     linkedHypotheses: hypotheses.filter((h: Data) => linkedHypothesisIds.includes(h.id)).map((h: Data) => ({ id: h.id, title: h.title })),
     tiers: tiersOf(d), scenarios: d.policy.scenarios || [],
     hypothesisVersions: d.versions.map((v: Data) => ({ id: v.id, hypothesisId: v.hypothesisId || null })),
@@ -1886,8 +1952,10 @@ function exp(): any {
     overviewLens: S.rsiOverviewLens,
     overviewMap,
     hitRate: { hit: preds.filter(function (p: any): any { return p.result === 'hit'; }).length, all: preds.filter(function (p: any): any { return p.result !== 'unresolved'; }).length },
-    versions: tree.rows, ver: ver, step: currentStep, prepStage, candidate: d.candidate ? d.candidate.version : null,
+    versions: tree.rows, ver: ver, step: currentStep, detailStage: prepStage ? 'versionPrep' : currentStep, prepStage, candidate: d.candidate ? d.candidate.version : null,
     cycle: cycleView,
+    nextPreparation: readiness && !readiness.runningCycle && !readiness.abortingCycle && !d.upcoming?.requiresExplicitPlan && d.upcoming?.groups?.length ? { table: preparationTable(d, d.upcoming), seeds: d.upcoming.seeds.join(', '), quick: d.upcoming.quick?.timeoutSec } : null,
+    executorRevisions, executorRevisionView: { revisions: executorRevisions }, versionRevisions: revisions, versionRevisionView: { revisions },
     nodeData: selectedVersionData ? [{ blocks: selectedVersionData }] : cycleView?.stageData || [],
     prep: { needYou: needYou, steps: slimPrepSteps, dagNodes: dagNodes, visibleSteps: slimPrepSteps.filter((s: Data) => s.visible), ready: readyInfo, activeKey: activeKey, showAll: showAll }, executor: d.executor && Object.assign({}, d.executor, { ops: executorOpsOf(d.executor) }), members: o.projectPath ? d.members.filter(function (m: any): any { return m.catId; }) : d.members, roleMembers: o.projectPath ? d.members.filter(function (m: any): any { return m.catId && m.role !== 'analyze'; }) : d.members, execStages, discussion: d.members.filter(function (m: any): any { return m.role === 'analyze' && m.catId; }).map(function (m: any): any { return { id: m.catId, name: m.name }; }), memberIds: { prepare: (d.members.find(function (m: any): any { return m.role === 'prepare'; }) || {}).catId, evaluate: (d.members.find(function (m: any): any { return m.role === 'evaluate'; }) || {}).catId, iterate: (d.members.find(function (m: any): any { return m.role === 'iterate'; }) || {}).catId }, policy: policyOf(d, o, schedNow), policyEditor: policyEditorOf(d, schedNow), metrics: d.metrics,
     eTree: eTreeObj.rows, eSel, cTree: cTreeObj.rows, cSel };

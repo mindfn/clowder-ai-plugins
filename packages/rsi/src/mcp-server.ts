@@ -291,11 +291,11 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       properties: {
         op: {
           type: 'string',
-          enum: ['expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped'],
+          enum: ['governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped'],
           description: '要执行的受托管理操作。',
         },
         objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程代操作时传入）。' },
-        n: { type: 'integer', minimum: 1, description: '周期号（expDecide / confirmCleanup / skipGroup / rerunSkipped 必填，evalAgain 可选）。' },
+        n: { type: 'integer', minimum: 1, description: '周期号（governPreparation / expDecide / confirmCleanup / skipGroup / rerunSkipped 必填，evalAgain 可选）。' },
         runId: { type: 'string', minLength: 1, description: 'confirmCleanup 必填：已停止运行的精确 run ID。' },
         jobId: { type: 'string', minLength: 1, description: 'confirmCleanup 必填：已在外部确认结束/清理的原 jobId，必须与状态一致。' },
         pick: { type: 'string', enum: ['direction', 'same', 'info', 'addVar', 'metric', 'goal'], description: 'expDecide 的决策类型。' },
@@ -303,6 +303,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         note: { type: 'string', description: 'expDecide（info/addVar/metric/goal 必填）或 promote（非候选 proposed 版本必填晋升依据，最多 240 字）/ abortCycle（可选，最多 240 字）、hypothesis（最多 2000 字）的说明；requestVersion 必填登记依据，confirmCleanup 必填清理回执或核查依据，1–240 字。' },
         version: { type: 'string', minLength: 1, description: 'promote 要晋升为当前默认版本的版本号（省略时默认晋升当前 candidate）。' },
         cycle: { type: 'integer', minimum: 1, description: 'promote 手动采用的实测周期；省略时取该版本最近一轮。' },
+        kind: { type: 'string', enum: ['execution', 'code'], description: 'governPreparation：执行脚手架修复或需要新版本的业务代码改动。须同时提供本周期号与 note。' },
         group: { type: 'string', minLength: 1, description: 'skipGroup 必填的目标组 ID；或 promote 手动采用的实测组 ID；只有唯一候选组时可省略。采用后派生带该组变量的新默认版本。' },
         brief: BRIEF_SCHEMA,
         role: { enum: ['baseline', null], description: 'baselineRole：将已有版本设为基线或清除标记。' },
