@@ -1875,7 +1875,9 @@ function exp(): any {
     const refLinks = (h.referenceViews || []).map((rv: Data) => {
       if (rv.kind === 'external') return { kind: 'external', label: rv.label || rv.url, url: rv.url };
       const c = rv.conclusion;
-      const metrics = Array.isArray(c?.metrics) ? c.metrics : [];
+      const metrics: Data[] = Array.isArray(c?.metrics)
+        ? c.metrics.filter((metric: Data) => Number.isFinite(metric?.mean))
+        : [];
       const leadMetrics = [...metrics.filter((m: Data) => !metricMetaById.get(m.id)?.guard), ...metrics.filter((m: Data) => metricMetaById.get(m.id)?.guard)].slice(0, 2);
       const metricsText = leadMetrics.map((m: Data) => {
         const meta = metricMetaById.get(m.id);

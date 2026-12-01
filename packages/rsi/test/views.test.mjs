@@ -2289,7 +2289,7 @@ test('alpha.142 console viewModel projects brief, champion vs baseline with guar
     ]},runs:[
       {id:'r1',group:'va',seed:101,state:'done',metrics:{qps:450,p99:24}},
       {id:'r2',group:'cand',seed:101,state:'done',metrics:{qps:695,p99:27.5}},
-    ],report:{verdict:'keep',headline:'v2 beats VA',summary:'v2 beats VA',matrix:[{group:'cand',metric:'qps',mean:695,spread:null}],compare:{comparable:true,groups:[{group:'cand',eligible:true,beatsControl:true,guardrails:[{metric:'p99',pass:true,seed:101}]}]},directions:[{id:'d1',kind:'code',by:'codex',title:'动态合批',category:'调度',method:'max_batch_seqs=32',source:'A5 论文 §3',why:'降低尾延迟',cites:[]}],predictions:[],attribution:{assessedLayers:[]}}},
+    ],report:{verdict:'keep',headline:'v2 beats VA',summary:'v2 beats VA',matrix:[{group:'cand',metric:'unmeasured',mean:null,spread:null},{group:'cand',metric:'qps',mean:695,spread:null}],compare:{comparable:true,groups:[{group:'cand',eligible:true,beatsControl:true,guardrails:[{metric:'p99',pass:true,seed:101}]}]},directions:[{id:'d1',kind:'code',by:'codex',title:'动态合批',category:'调度',method:'max_batch_seqs=32',source:'A5 论文 §3',why:'降低尾延迟',cites:[]}],predictions:[],attribution:{assessedLayers:[]}}},
   ];
   d.hypotheses=[
     {id:'h1',title:'零拷贝分词',category:'Host 预处理',method:'Rust zero-copy tokenizer',methodSource:'serve_bge profiling',summary:'减少 Python GIL 争抢',source:{kind:'manual',by:'lang'},refs:[{kind:'external',url:'https://example.com/tok',label:'Profile'},{kind:'experiment',cycle:1,group:'cand'}],createdAt:1},
@@ -2328,9 +2328,13 @@ test('alpha.142 console viewModel projects brief, champion vs baseline with guar
   assert.equal(h1.refLinks[0].kind,'external');
   assert.equal(h1.refLinks[1].kind,'experiment');
   assert.match(h1.refLinks[1].metricsText,/695/);
+  assert.doesNotMatch(h1.refLinks[1].metricsText,/unmeasured/);
   assert.ok(h1.refLinks[1].pick.includes('>c1.eval'));
   const vmStatus=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'hypotheses',hypView:'status'});
   assert.equal(vmStatus.hypView,'status');
   const vmDiscuss=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'execute',selO:`${id}/v2>c1.discuss`});
   assert.equal(vmDiscuss.cycle.discussion.members[0].items[0].methodLine,'max_batch_seqs=32 [A5 论文 §3]');
+  d.rounds[0].report.matrix[1].mean=null;
+  const vmWithoutMetrics=viewModel(state,'exp',{project:'cartpole',pick:`obj:${id}`,expSec:'hypotheses'});
+  assert.equal(vmWithoutMetrics.hypothesisCategoryGroups[0].items[0].refLinks[1].metricsText,'v2');
 });
