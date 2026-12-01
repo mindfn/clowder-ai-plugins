@@ -497,9 +497,11 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           revision: await projectRevision(cwd),
           harnessRevision: Object.values(executor.commands).some((command) => typeof command === 'string' && command.includes('{harness}'))
             ? await projectRevision(values.harness) : null };
-        const parameters = !quick && round.plan.tierRule && d.policy.tiers
+        // Tier evidence and A/A calibration both compare what actually ran, so both record its fingerprint.
+        const tiered = !quick && !!round.plan.tierRule && !!d.policy.tiers, calibrating = !quick && !!round.plan.slotPolicy?.calibration;
+        const parameters = tiered || calibrating
           ? executionParameters(version, group, round.plan, JSON.parse(submittedConfig), context.revision, fingerprint({ harness: context.harnessRevision, commands: executor.commands, resultMap: executor.resultMap, failureField: executor.failureField })) : undefined;
-        if (parameters && !group.control && group.id !== 'control') {
+        if (tiered && parameters && !group.control && group.id !== 'control') {
           const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] }, actual = [{ group: group.id, parameters }];
           if (rule.promoteFrom && tierEvidence(d, plan, rule.promoteFrom, rule.promotion, actual).length < (rule.promotion?.minCycles || 1)) {
             throw new EvidenceBlocked('Actual execution config or checkout differs from qualifying lower-tier evidence; submit was not started');

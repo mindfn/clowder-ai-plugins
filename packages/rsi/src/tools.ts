@@ -282,7 +282,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       last.govRevision = { version: target.id, rev: revision.rev };
       stampGovernance(last, d, ctx.catId, changes);
       const { reservedSeeds: _reserved, explicitSeeds: _explicit, requiresExplicitPlan: _required, cycleVars: _vars,
-        dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, ...plan } = last.plan;
+        dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, slotsAA: _slotsAA, slotPolicy: _slotPolicy, ...plan } = last.plan;
       const order = (input.order ?? plan.order) as (RunOrder | undefined);
       d.upcoming = { ...plan, ...(order ? { order } : {}), baseline: false };
       if (request.repair) {

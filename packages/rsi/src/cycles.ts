@@ -275,7 +275,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   if (blocked) {
     round.state = 'aborted'; round.aborted = { reason: 'env', note: blocked.error.raw, by: 'system', at: now };
     d.objective.state = 'paused';
-    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars;
+    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy;
     message(state, d, now, '证据不匹配，本周期已暂停', `${blocked.error.raw}\n未派发自动修复或晋升。请在第 5 步提交重新筛选的计划、完成准备确认，再绑定必要参数并恢复。`, 'failed');
     syncObjective(state, d); return;
   }
@@ -905,7 +905,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0], candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -1056,6 +1056,8 @@ export function requestVersion(state: RsiState, d: Experiment, round: Data, now 
 
     d.upcoming = { ...(d.upcoming || round.plan), requiresExplicitPlan: 'variableDirection', hypothesisIds };
     delete d.upcoming.cycleVars;
+    delete d.upcoming.slotsAA;
+    delete d.upcoming.slotPolicy;
     d.objective.state = 'running';
     if (d.steps?.design) Object.assign(d.steps.design, { stale: true, redo: true });
     d.rewrites ||= {};

@@ -5799,3 +5799,120 @@ test('a probe of another objective runs between the lanes of a running cycle ins
   assert.ok(spans.every((span) => span.end <= probe.at || span.start >= probe.at), 'the probe shared the machine with a lane');
   assert.ok(spans.some((span) => span.start >= probe.at), 'the probe waited for the whole cycle');
 });
+
+test('lanes that need the same cold checkout create it once, including a shared measurement harness', async (t) => {
+  for (const layout of ['pinned', 'harness']) for (let trial = 1; trial <= 3; trial++) await t.test(`${layout} ${trial}`, async (t) => {
+    const f = await fixture(t), o = await f.create();
+    await laneCommands(f);
+    await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\nstarts\nactive-run/\ntimeline.ndjson\nattempts-*\n');
+    git(f.project, 'init', '-b', 'main');
+    git(f.project, 'config', 'user.name', 'Fixture');
+    git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+    git(f.project, 'add', '.'); git(f.project, 'commit', '-m', 'Pinned baseline');
+    const baseline = git(f.project, 'rev-parse', 'HEAD');
+    let candidate;
+    if (layout === 'harness') {
+      await writeFile(join(f.project, 'candidate.txt'), 'candidate');
+      git(f.project, 'add', 'candidate.txt'); git(f.project, 'commit', '-m', 'Candidate');
+      candidate = git(f.project, 'rev-parse', 'HEAD');
+    }
+    await f.initialize(o, { groups: [
+      { id: 'control', label: 'Control', vars: { delta: 0 }, control: true },
+      { id: 'first', label: 'First', vars: { delta: 1 } },
+      { id: 'second', label: 'Second', vars: { delta: 2 } },
+    ], seeds: [11], quick: { vars: { holdMs: 300 }, timeoutSec: 30 } }, { specification: { slots: { key: 'card', pool: [4, 5] } } });
+    await retain(f.storage, ownerKey('owner'), (state) => {
+      const d = state.experiments[o.id];
+      d.versions[0].commit = baseline;
+      if (!candidate) return;
+      // The candidate version is the cycle's tested version, so every lane also needs its checkout as the harness.
+      d.versions.push({ ...structuredClone(d.versions[0]), id: 'v2', parent: 'v1', commit: candidate, current: false, status: 'proposed', change: 'Candidate' });
+      d.upcoming.groups = d.upcoming.groups.map((group) => group.control || group.id === 'control' ? group : { ...group, version: 'v2' });
+    });
+    const round = await execute(f, o);
+    assert.deepEqual(round.skipped || {}, {}, JSON.stringify(Object.values(round.quick).map((run) => run.error?.raw)));
+    assert.ok(Object.values(round.quick).every((run) => run.state === 'done'));
+    assert.ok(round.runs.every((run) => run.state === 'done'));
+    if (candidate) assert.equal(round.version, 'v2');
+  });
+});
+
+test('the A/A record accepts only same-machine, same-fingerprint calibration cycles with one device per measurement', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await laneCommands(f);
+  const champion = { base: 100, holdMs: 400 };
+  const copies = { groups: [{ id: 'control', label: 'Champion', vars: champion, control: true }, { id: 'copy', label: 'Champion copy', vars: champion }] };
+  await f.initialize(o, { ...copies, seeds: [11], slotsAA: 'solo' }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel', machine: 'A' } } });
+  await execute(f, o);
+  await report(f, o, 'keep');
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+  assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+  await f.prepare(o, { ...copies, seeds: [23], slotsAA: 'parallel' });
+  await execute(f, o);
+  await report(f, o, 'keep');
+  const { recordAA, slotPlanIssue } = await import('../dist/slots.js');
+  const base = (await f.read()).experiments[o.id];
+  assert.ok([...base.rounds[0].runs, ...base.rounds[1].runs].every((run) => run.parameters?.format === 3), 'calibration runs record what ran');
+  assert.deepEqual(base.rounds.map((round) => round.plan.slotPolicy.machine), ['A', 'A']);
+  const attempt = (change) => { const d = structuredClone(base); change(d); return recordAA(d, { soloCycle: 1, parallelCycle: 2 }, 'manager', Date.now()); };
+  assert.equal(attempt(() => {}).aa.pass, true);
+  assert.equal(attempt(() => {}).aa.machine, 'A');
+  assert.match(attempt((d) => { d.policy.slots.machine = 'B'; }).error, /another machine/);
+  assert.match(attempt((d) => { d.policy.slots.key = 'device'; }).error, /resource key/);
+  assert.match(attempt((d) => { d.rounds[1].runs[0].parameters.effective = 'another config'; }).error, /same recorded configuration/);
+  assert.match(attempt((d) => { d.rounds[0].runs[0].parameters.revision = 'another checkout'; }).error, /same recorded configuration/);
+  assert.match(attempt((d) => { d.rounds[1].runs[0].parameters.measurement = 'another harness'; }).error, /same recorded configuration/);
+  assert.match(attempt((d) => { const [only] = d.rounds[1].runs; only.slot = [4, 5]; d.rounds[1].runs = [only]; }).error, /exactly one device/);
+  assert.match(attempt((d) => { d.rounds[1].runs = d.rounds[1].runs.filter((run) => run.slot[0] === 4); }).error, /Every device of the pool/);
+  assert.match(attempt((d) => { const [a, b] = d.rounds[1].runs; b.start = a.end + 1; b.end = a.end + 1000; }).error, /at once/);
+  assert.match(attempt((d) => { d.rounds[0].runs[0].slot = [4, 5]; }).error, /one run at a time on one device/);
+  assert.match(attempt((d) => { d.rounds[0].runs[1].slot = [5]; }).error, /one run at a time on one device/);
+  assert.equal(slotPlanIssue(base, { slotsAA: 'parallel', groups: [{ id: 'control', version: 'v1', vars: champion }, { id: 'wide', version: 'v1', vars: champion, slots: 2 }] }), 'Each A/A group uses exactly one device');
+  // The same two cycles cannot certify another machine.
+  assert.equal((await f.http('POST', { op: 'slots', objective: o.id, slots: { key: 'card', pool: [4, 5], formal: 'parallel', machine: 'B' } })).ok, true);
+  const relabeled = await f.http('POST', { op: 'slotsAA', objective: o.id, soloCycle: 1, parallelCycle: 2 });
+  assert.equal(relabeled.status, 409);
+  assert.match(relabeled.error, /another machine/);
+  assert.equal((await f.read()).experiments[o.id].policy.slots.aa, undefined);
+});
+
+test('an A/A calibration applies to its own cycle only: the following cycle runs as an ordinary cycle', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await laneCommands(f);
+  const vars = { base: 100, holdMs: 250 };
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Champion', vars, control: true }, { id: 'copy', label: 'Champion copy', vars }], seeds: [11], slotsAA: 'parallel' },
+    { specification: { slots: { key: 'card', pool: [4, 5], formal: 'serial' } } });
+  const calibration = await execute(f, o);
+  assert.equal(calibration.plan.slotPolicy.calibration, 'parallel');
+  await report(f, o, 'keep');
+  let d = (await f.read()).experiments[o.id];
+  assert.equal(d.upcoming.slotsAA, undefined);
+  assert.equal(d.upcoming.slotPolicy, undefined);
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+  d = (await f.read()).experiments[o.id];
+  assert.equal(d.upcoming.slotsAA, undefined);
+  const next = await execute(f, o);
+  assert.equal(next.plan.slotPolicy.calibration, undefined);
+  assert.equal(next.plan.slotPolicy.formal, 'serial');
+  assert.ok(next.runs.every((run) => run.state === 'done'));
+});
+
+test('simultaneous requests for cold checkouts of one repository create each worktree once', async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.project, '.gitignore'), 'runs/\nplugin-data/\n');
+  git(f.project, 'init', '-b', 'main');
+  git(f.project, 'config', 'user.name', 'Fixture');
+  git(f.project, 'config', 'user.email', 'fixture@example.invalid');
+  git(f.project, 'add', '.'); git(f.project, 'commit', '-m', 'Pinned baseline');
+  const pinned = { id: 'v1', commit: git(f.project, 'rev-parse', 'HEAD') };
+  await writeFile(join(f.project, 'harness.txt'), 'measurement harness');
+  git(f.project, 'add', 'harness.txt'); git(f.project, 'commit', '-m', 'Harness');
+  const harness = { id: 'v2', commit: git(f.project, 'rev-parse', 'HEAD') };
+  const { versionDirectory } = await import('../dist/versions.js');
+  const host = { dataPath: await mkdtemp(join(tmpdir(), 'rsi-worktrees-')) }, d = { objective: { id: 'obj-worktrees', projectPath: f.project } };
+  t.after(() => rm(host.dataPath, { recursive: true, force: true }));
+  const results = await Promise.allSettled(Array.from({ length: 6 }, (_, i) => versionDirectory(host, 'owner', d, i % 2 ? harness : pinned)));
+  assert.deepEqual(results.filter((result) => result.status === 'rejected').map((result) => String(result.reason).split('\n')[0]), []);
+  assert.equal(new Set(results.map((result) => result.value.cwd)).size, 2);
+  assert.ok(await access(join(results[1].value.cwd, 'harness.txt')).then(() => true, () => false));
+});

@@ -61,8 +61,8 @@ export function slotPolicy(d: Experiment, plan: Data): Data | undefined {
   const calibration = ['solo', 'parallel'].includes(plan.slotsAA) ? plan.slotsAA : undefined;
   const paired = PAIRED_ORDERS.includes(plan.order);
   const parallel = !paired && (calibration ? calibration === 'parallel' : slots.formal === 'parallel' && aaValid(slots));
-  return { key: slots.key, pool: [...slots.pool], formal: parallel ? 'parallel' : 'serial', declared: slots.formal || 'serial',
-    aa: aaValid(slots), ...(paired ? { paired: true } : {}), ...(calibration ? { calibration } : {}) };
+  return { key: slots.key, pool: [...slots.pool], ...(slots.machine ? { machine: slots.machine } : {}), formal: parallel ? 'parallel' : 'serial',
+    declared: slots.formal || 'serial', aa: aaValid(slots), ...(paired ? { paired: true } : {}), ...(calibration ? { calibration } : {}) };
 }
 
 export function slotPlanIssue(d: Experiment, plan: Data): string | null {
@@ -73,6 +73,7 @@ export function slotPlanIssue(d: Experiment, plan: Data): string | null {
     if (PAIRED_ORDERS.includes(plan.order)) return 'An A/A cycle cannot use a paired run order';
     const versions = new Set(plan.groups.map((group: Data) => group.version)), configs = new Set(plan.groups.map((group: Data) => effectiveVars(d, group)));
     if (versions.size !== 1 || configs.size !== 1 || !versions.has(d.objective.currentVersion)) return 'Every A/A group must run the current version with the same variables';
+    if (plan.groups.some((group: Data) => groupNeed(group) !== 1)) return 'Each A/A group uses exactly one device';
     if (plan.slotsAA === 'parallel' && plan.groups.length < 2) return 'The parallel A/A cycle needs one group per card';
   }
   if (slots) {
@@ -101,21 +102,25 @@ const sd = (values: number[]) => {
   return Math.sqrt(values.reduce((sum, v) => sum + (v - m) ** 2, 0) / (values.length - 1));
 };
 
-// The A/A verdict is computed from the two recorded cycles, never entered by hand.
+// The A/A verdict is computed from the two recorded cycles, never entered by hand. Both cycles ran on the
+// current machine and pool, one device per measurement, with one recorded execution fingerprint throughout.
 export function recordAA(d: Experiment, input: Data, by: string, now: number): Data {
   const slots = d.policy.slots;
   if (!slots) return { error: 'Declare policy.slots before recording A/A', status: 409 };
   const solo = d.rounds.find((r: Data) => r.n === Number(input.soloCycle)), parallel = d.rounds.find((r: Data) => r.n === Number(input.parallelCycle));
   if (!solo || !parallel || solo === parallel) return { error: 'Provide two different cycles: soloCycle and parallelCycle', status: 404 };
   for (const [round, mode] of [[solo, 'solo'], [parallel, 'parallel']] as [Data, string][]) {
-    if (round.plan?.slotPolicy?.calibration !== mode) return { error: `Cycle ${round.n} did not run as the ${mode} A/A cycle`, status: 409 };
+    const frozen = round.plan?.slotPolicy;
+    if (frozen?.calibration !== mode) return { error: `Cycle ${round.n} did not run as the ${mode} A/A cycle`, status: 409 };
     if (round.state !== 'done' || round.aborted) return { error: `Cycle ${round.n} has not finished`, status: 409 };
+    if (frozen.key !== slots.key || !sameCards(frozen.pool, slots.pool) || (frozen.machine ?? null) !== (slots.machine ?? null)) {
+      return { error: `Cycle ${round.n} ran with another machine, pool or resource key than the current pool`, status: 409 };
+    }
   }
   const groups = [...activeGroups(solo), ...activeGroups(parallel)];
   if (new Set(groups.map(group => group.version)).size !== 1 || new Set(groups.map(group => effectiveVars(d, group))).size !== 1) {
     return { error: 'Both A/A cycles must measure the same version with the same variables', status: 409 };
   }
-  if (parallel.plan.slotPolicy.key !== slots.key || !sameCards(parallel.plan.slotPolicy.pool, slots.pool)) return { error: 'The parallel A/A cycle must use the current pool', status: 409 };
   const scale = roundMetrics(d, parallel), lead = scale.items.find((metric: Data) => !metric.guard);
   if (!lead) return { error: 'The scale has no main metric', status: 409 };
   if (roundMetrics(d, solo).version !== scale.version) return { error: 'Both A/A cycles must use the same scale', status: 409 };
@@ -124,19 +129,26 @@ export function recordAA(d: Experiment, input: Data, by: string, now: number): D
   const soloRuns = activeRuns(solo), parallelRuns = activeRuns(parallel);
   if (soloRuns.filter(measured).length < 2 || !soloRuns.every(measured)) return { error: 'The solo A/A cycle needs at least two completed measurements', status: 409 };
   if (!parallelRuns.length || !parallelRuns.every(measured)) return { error: 'Every run of the parallel A/A cycle must complete', status: 409 };
-  const soloSlots = new Set(soloRuns.map(run => JSON.stringify(run.slot || null)));
-  if (soloSlots.size !== 1 || !Array.isArray(soloRuns[0].slot) || maxConcurrency(soloRuns) !== 1) return { error: 'The solo A/A cycle must run one at a time on one resource', status: 409 };
-  const used = parallelRuns.flatMap(run => Array.isArray(run.slot) ? run.slot : []);
-  if (!sameCards([...new Map(used.map(card => [cardKey(card), card])).values()], slots.pool)) return { error: 'The parallel A/A cycle must use every resource of the pool', status: 409 };
-  const together = maxConcurrency(parallelRuns), lanes = new Set(parallelRuns.map(run => JSON.stringify(run.slot))).size;
-  if (together < lanes) return { error: `The parallel A/A cycle ran at most ${together} of ${lanes} resource sets at once`, status: 409 };
+  // What actually ran, not what was planned: config with one-cycle values, checkout and measurement chain.
+  const identity = (run: Data) => run.parameters?.format === 3 && run.parameters.revision !== undefined
+    ? JSON.stringify(['definition', 'resources', 'effective', 'revision', 'measurement'].map(field => run.parameters[field])) : null;
+  const identities = new Set([...soloRuns, ...parallelRuns].map(identity));
+  if (identities.has(null) || identities.size !== 1) return { error: 'Both A/A cycles must run the same recorded configuration, checkout and measurement', status: 409 };
+  const single = (run: Data) => Array.isArray(run.slot) && run.slot.length === 1;
+  if (!soloRuns.every(single) || new Set(soloRuns.map(run => cardKey(run.slot[0]))).size !== 1 || maxConcurrency(soloRuns) !== 1) {
+    return { error: 'The solo A/A cycle must measure one run at a time on one device', status: 409 };
+  }
+  if (!parallelRuns.every(single)) return { error: 'Each parallel A/A measurement must use exactly one device', status: 409 };
+  const byCard = new Map<string, number[]>();
+  for (const run of parallelRuns) byCard.set(cardKey(run.slot[0]), [...(byCard.get(cardKey(run.slot[0])) || []), value(run)]);
+  if (!sameCards([...byCard.keys()].map(card => JSON.parse(card)), slots.pool)) return { error: 'Every device of the pool needs its own parallel A/A measurement', status: 409 };
+  const together = maxConcurrency(parallelRuns);
+  if (together < slots.pool.length) return { error: `The parallel A/A cycle measured at most ${together} of ${slots.pool.length} devices at once`, status: 409 };
   const baseline = soloRuns.map(value), soloMean = mean(baseline), soloSd = sd(baseline);
   const threshold = Math.max(0.03 * Math.abs(soloMean), 2 * soloSd);
-  const byLane = new Map<string, number[]>();
-  for (const run of parallelRuns) byLane.set(JSON.stringify(run.slot), [...(byLane.get(JSON.stringify(run.slot)) || []), value(run)]);
-  const cards = [...byLane].map(([slot, values]) => {
+  const cards = [...byCard].map(([card, values]) => {
     const average = mean(values), deviation = average - soloMean;
-    return { slot: JSON.parse(slot), mean: average, deviation, within: Math.abs(deviation) <= threshold };
+    return { slot: [JSON.parse(card)], mean: average, deviation, within: Math.abs(deviation) <= threshold };
   });
   const guards = scale.items.filter((metric: Data) => metric.guard && typeof metric.threshold === 'number');
   const guardsPass = parallelRuns.every(run => guards.every((metric: Data) => {
@@ -144,7 +156,8 @@ export function recordAA(d: Experiment, input: Data, by: string, now: number): D
     return typeof v === 'number' && Number.isFinite(v) && (metric.dir === 'up' ? v >= metric.threshold : v <= metric.threshold);
   })) && sliceGuardsPass(scale, parallel);
   const pass = cards.every(card => card.within) && guardsPass;
-  slots.aa = { soloCycle: solo.n, parallelCycle: parallel.n, pass, pool: [...slots.pool], ...(slots.machine ? { machine: slots.machine } : {}),
+  const machine = parallel.plan.slotPolicy.machine;
+  slots.aa = { soloCycle: solo.n, parallelCycle: parallel.n, pass, pool: [...slots.pool], key: slots.key, ...(machine ? { machine } : {}),
     metric: lead.id, soloMean, soloSd, threshold, cards, guards: guardsPass, at: now, by };
   return { ok: true, aa: slots.aa };
 }
