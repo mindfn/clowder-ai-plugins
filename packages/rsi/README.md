@@ -95,7 +95,7 @@ cd packages/rsi
 npm test
 ```
 
-未完成范围和实机走查记录见 [GAPS.md](GAPS.md)，夜间连续推进的设计见 [PHASE3.md](PHASE3.md)。
+完整产品设计与演进台账见 [DESIGN.md](DESIGN.md)（单一真相源），未完成范围和实机走查记录见 [GAPS.md](GAPS.md)，夜间连续推进的设计见 [PHASE3.md](PHASE3.md)。
 
 
 ### alpha.138: hypotheses and experiment tiers
