@@ -5575,12 +5575,14 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises';
 const [configFile, run, seed] = process.argv.slice(2);
 const config = JSON.parse(await readFile(configFile, 'utf8'));
 await writeFile(run + '/pid', String(process.pid));
-await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'start', at: Date.now() }) + '\\n');
+const measuredFrom = Date.now();
+await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'start', at: measuredFrom }) + '\\n');
 await new Promise(done => setTimeout(done, config.holdMs ?? 300));
-await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'end', at: Date.now() }) + '\\n');
+const measuredTo = Date.now();
+await appendFile('timeline.ndjson', JSON.stringify({ run, card: config.card ?? null, event: 'end', at: measuredTo }) + '\\n');
 if (config.fail === 'always') process.exit(7);
 const penalty = config.slowCard === config.card ? 10 : 0;
-await writeFile(run + '/metrics.json', JSON.stringify({ metrics: { score: (config.base ?? Number(seed)) + (config.delta || 0) - penalty } }));
+await writeFile(run + '/metrics.json', JSON.stringify({ metrics: { score: (config.base ?? Number(seed)) + (config.delta || 0) - penalty }, window: { start: measuredFrom, end: measuredTo } }));
 `;
 async function laneCommands(f) {
   await writeFile(join(f.project, 'lane-executor.mjs'), laneExecutor);
@@ -5600,7 +5602,7 @@ const busiest = (spans) => {
   for (const [, step] of marks) { current += step; most = Math.max(most, current); }
   return most;
 };
-const passedAA = (f, o) => retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].policy.slots.aa = { pass: true, pool: [4, 5] }; });
+const passedAA = (f, o) => retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].policy.slots.aa = { pass: true, key: 'card', pool: [4, 5] }; });
 
 test('a resource pool runs quick checks side by side, skips a failing group and keeps formal runs one at a time until A/A passes', async (t) => {
   const f = await fixture(t), o = await f.create();
@@ -5700,10 +5702,11 @@ test('the pool status names the formal mode and whether the A/A record still app
   const text = (slots) => poolStatusText(slots).args[0];
   const pool = { key: 'card', pool: [4, 5], formal: 'parallel' };
   assert.equal(text(pool), 'card ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 未登记');
-  assert.equal(text({ ...pool, aa: { pass: true, pool: [5, 4], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 · 正式运行并发 · A/A 通过（第 1、2 周期）');
-  assert.equal(text({ ...pool, pool: [4, 5, 6], aa: { pass: true, pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5, 6 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池或机器已变');
-  assert.equal(text({ ...pool, machine: 'A5-200', aa: { pass: true, pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 @ A5-200 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池或机器已变');
-  assert.equal(text({ ...pool, aa: { pass: false, pool: [4, 5], soloCycle: 3, parallelCycle: 4 } }), 'card ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 未通过（第 3、4 周期）');
+  assert.equal(text({ ...pool, aa: { pass: true, key: 'card', pool: [5, 4], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 · 正式运行并发 · A/A 通过（第 1、2 周期）');
+  assert.equal(text({ ...pool, key: 'device', aa: { pass: true, key: 'card', pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'device ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池、资源键或机器已变');
+  assert.equal(text({ ...pool, pool: [4, 5, 6], aa: { pass: true, key: 'card', pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5, 6 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池、资源键或机器已变');
+  assert.equal(text({ ...pool, machine: 'A5-200', aa: { pass: true, key: 'card', pool: [4, 5], soloCycle: 1, parallelCycle: 2 } }), 'card ← 4, 5 @ A5-200 · 正式运行逐个，待 A/A 通过 · A/A 已失效：资源池、资源键或机器已变');
+  assert.equal(text({ ...pool, aa: { pass: false, key: 'card', pool: [4, 5], soloCycle: 3, parallelCycle: 4 } }), 'card ← 4, 5 · 正式运行逐个，待 A/A 通过 · A/A 未通过（第 3、4 周期）');
   assert.equal(poolStatusText(undefined), null);
 });
 
@@ -5864,7 +5867,9 @@ test('the A/A record accepts only same-machine, same-fingerprint calibration cyc
   assert.match(attempt((d) => { d.rounds[1].runs[0].parameters.measurement = 'another harness'; }).error, /same recorded configuration/);
   assert.match(attempt((d) => { const [only] = d.rounds[1].runs; only.slot = [4, 5]; d.rounds[1].runs = [only]; }).error, /exactly one device/);
   assert.match(attempt((d) => { d.rounds[1].runs = d.rounds[1].runs.filter((run) => run.slot[0] === 4); }).error, /Every device of the pool/);
-  assert.match(attempt((d) => { const [a, b] = d.rounds[1].runs; b.start = a.end + 1; b.end = a.end + 1000; }).error, /at once/);
+  assert.match(attempt((d) => { const [a, b] = d.rounds[1].runs; b.window = { start: a.window.end + 1, end: a.window.end + 1000 }; }).error, /half of its window/);
+  assert.match(attempt((d) => { delete d.rounds[1].runs[0].window; }).error, /measurement window/);
+  assert.match(attempt((d) => { d.rounds[0].runs[1].window = { ...d.rounds[0].runs[0].window }; }).error, /one run at a time on one device/);
   assert.match(attempt((d) => { d.rounds[0].runs[0].slot = [4, 5]; }).error, /one run at a time on one device/);
   assert.match(attempt((d) => { d.rounds[0].runs[1].slot = [5]; }).error, /one run at a time on one device/);
   assert.equal(slotPlanIssue(base, { slotsAA: 'parallel', groups: [{ id: 'control', version: 'v1', vars: champion }, { id: 'wide', version: 'v1', vars: champion, slots: 2 }] }), 'Each A/A group uses exactly one device');
@@ -5915,4 +5920,67 @@ test('simultaneous requests for cold checkouts of one repository create each wor
   assert.deepEqual(results.filter((result) => result.status === 'rejected').map((result) => String(result.reason).split('\n')[0]), []);
   assert.equal(new Set(results.map((result) => result.value.cwd)).size, 2);
   assert.ok(await access(join(results[1].value.cwd, 'harness.txt')).then(() => true, () => false));
+});
+
+test('A/A judges simultaneity by the windows the executor measured, not by overlapping lanes', async (t) => {
+  for (const reports of [false, true]) await t.test(reports ? 'serial measurements reported' : 'no measurement windows', async (t) => {
+    const f = await fixture(t), o = await f.create();
+    // Lanes overlap, but the executor measures one run at a time behind a lock, as a shared instrument would.
+    await writeFile(join(f.project, 'serial-measurement.mjs'), `
+import { mkdir, rmdir, readFile, writeFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+const [configFile, run] = process.argv.slice(2);
+JSON.parse(await readFile(configFile, 'utf8'));
+for (;;) { try { await mkdir('measure.lock'); break; } catch (error) { if (error.code !== 'EEXIST') throw error; await delay(30); } }
+try {
+  const start = Date.now();
+  await delay(300);
+  await writeFile(run + '/metrics.json', JSON.stringify({ metrics: { score: 100 }, ${reports ? 'window: { start, end: Date.now() }' : ''} }));
+} finally { await rmdir('measure.lock'); }
+`);
+    f.commands.submit = `'${process.execPath}' serial-measurement.mjs {config} {run}`;
+    const copies = { groups: [{ id: 'control', label: 'Champion', vars: {}, control: true }, { id: 'copy', label: 'Copy', vars: {} }] };
+    await f.initialize(o, { ...copies, seeds: [11], slotsAA: 'solo' }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel', machine: 'A' } } });
+    await execute(f, o);
+    await report(f, o, 'keep');
+    assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+    assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+    await f.prepare(o, { ...copies, seeds: [23], slotsAA: 'parallel' });
+    const parallel = await execute(f, o);
+    await report(f, o, 'keep');
+    const { maxConcurrency } = await import('../dist/slots.js');
+    assert.equal(maxConcurrency(parallel.runs), 2, 'the lanes did overlap');
+    if (reports) assert.equal(maxConcurrency(parallel.runs.map((run) => run.window)), 1, 'the measurements did not');
+    const recorded = await f.http('POST', { op: 'slotsAA', objective: o.id, soloCycle: 1, parallelCycle: 2 });
+    assert.equal(recorded.status, 409);
+    assert.match(recorded.error, reports ? /half of its window/ : /measurement window/);
+    const d = (await f.read()).experiments[o.id];
+    assert.equal(d.policy.slots.aa, undefined);
+    assert.equal((await import('../dist/slots.js')).slotPolicy(d, {}).formal, 'serial');
+  });
+});
+
+test('a passed A/A record stops applying when the injected resource key changes, and the next cycle runs one at a time', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await laneCommands(f);
+  const champion = { base: 100, holdMs: 300 };
+  const copies = { groups: [{ id: 'control', label: 'Champion', vars: champion, control: true }, { id: 'copy', label: 'Champion copy', vars: champion }] };
+  await f.initialize(o, { ...copies, seeds: [11], slotsAA: 'solo' }, { specification: { slots: { key: 'card', pool: [4, 5], formal: 'parallel' } } });
+  await execute(f, o);
+  await report(f, o, 'keep');
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 1, pick: 'same' })).status, 200);
+  assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+  await f.prepare(o, { ...copies, seeds: [23], slotsAA: 'parallel' });
+  await execute(f, o);
+  await report(f, o, 'keep');
+  const recorded = await f.http('POST', { op: 'slotsAA', objective: o.id, soloCycle: 1, parallelCycle: 2 });
+  assert.equal(recorded.aa?.pass, true, JSON.stringify(recorded));
+  assert.equal(recorded.aa.key, 'card');
+  assert.equal((await f.http('POST', { op: 'slots', objective: o.id, slots: { key: 'device', pool: [4, 5], formal: 'parallel' } })).ok, true);
+  assert.equal((await f.http('POST', { op: 'expDecide', objective: o.id, n: 2, pick: 'same' })).status, 200);
+  const next = await execute(f, o);
+  assert.equal(next.plan.slotPolicy.key, 'device');
+  assert.equal(next.plan.slotPolicy.aa, false);
+  assert.equal(next.plan.slotPolicy.formal, 'serial');
+  assert.ok(next.runs.every((run) => run.state === 'done' && JSON.stringify(run.slot) === '[4]'));
 });

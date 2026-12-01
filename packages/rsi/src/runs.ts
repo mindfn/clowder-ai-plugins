@@ -15,7 +15,7 @@ import { insideWindow } from './schedule.js';
 import { clip, listOwners, LOG_KEEP, record, retain, readState, isState } from './store.js';
 import { executionVersion, projectCommit, projectRevision, rememberWorktree, removeVersionWorktrees, versionDirectory, versionWorktrees } from './versions.js';
 import type { Data, RsiHost, RsiState } from './types.js';
-import { cardKey, groupNeed, slotValue, type Card } from './slots.js';
+import { cardKey, groupNeed, measurementWindow, slotValue, type Card } from './slots.js';
 
 // A registered command runs in the host system's shell, like any spawned command: sh, or cmd on Windows. What it does is the members' business.
 class EvidenceBlocked extends Error {}
@@ -334,6 +334,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
     const priorEnv = run.jobId ? (run.attempts?.slice().reverse().find((a: Data) => a.jobId === run.jobId && record(a.env))?.env || (record(run.env) ? run.env : null)) : null;
     let collectedBlocks: ReturnType<typeof parseDataBlocks> = {};
     let metrics: Data = {}, slices: Data | undefined, env: Data = { ...(priorEnv || {}), seed: run.seed, ...(w.slot ? { slot: w.slot } : {}), hardware: { os: `${platform()} ${release()}`, arch: arch(), chip: cpus()[0]?.model || 'unknown' } };
+    let window: { start: number; end: number } | undefined;
     let log = '', error: string | undefined, kind = 'env', step = 'prepare', jobId = run.jobId, timedOut = false, pollLost = false, pollLostRetryable = false, collectRetryable = false, remoteEnded = false, submitted = !!jobId;
     // The foreground submit's limit: the registered timeout, else three times this objective's longest successful attempt (at least 10 minutes); none before one has succeeded.
     const succeeded = d.rounds.flatMap((r: Data) => r.runs.flatMap((x: Data) => (x.attempts || []).filter((a: Data) => !a.error).map((a: Data) => a.end - a.start)));
@@ -624,6 +625,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       if (!record(output)) throw new Error('Collected metrics must be a JSON object');
       if (!quick) collectedBlocks = parseDataBlocks(output.dataBlocks);
       if (output.dataVersion !== undefined) env.data = output.dataVersion;
+      if (!quick) window = measurementWindow(output.window);
       const roundScale = roundMetrics(d, round);
       if (!quick) slices = normalizeSlicesInput(output.slices, roundScale.slices);
       const source = record(output.metrics) ? output.metrics : output, invalid: string[] = [];
@@ -720,6 +722,9 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       Object.assign(entry, { end, metrics, ...(slices ? { slices } : {}), env, log: keptLog, error: failure, evidence: !error || kind === 'real' });
       delete entry.dataBlocks;
       delete entry.dataBlocksIssue;
+      // A retry that reports no window must not keep the previous attempt's.
+      delete entry.window;
+      if (window) entry.window = window;
       if (collectedBlocks.data) {
         const size = Buffer.byteLength(JSON.stringify(collectedBlocks.data));
         const stored = cycle.runs.reduce((sum: number, current: Data) => sum
@@ -729,7 +734,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
       }
       if (collectedBlocks.error) entry.dataBlocksIssue = collectedBlocks.error;
       entry.attempts ||= [];
-      entry.attempts.push({ start, end, env, metrics, ...(slices ? { slices } : {}), error: failure, jobId: jobId || null });
+      entry.attempts.push({ start, end, env, metrics, ...(slices ? { slices } : {}), ...(window ? { window } : {}), error: failure, jobId: jobId || null });
       if (cleanup) entry.cancelResult = cleanup;
       if (!keepJob) delete entry.jobId;
       if (error && kind === 'env' && entry.retries < maxRetries) {

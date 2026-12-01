@@ -45,7 +45,13 @@ export function storeSlots(d: Experiment, value: Data | null) {
 
 export function aaValid(slots: Data | undefined): boolean {
   const aa = slots?.aa;
-  return !!aa?.pass && sameCards(aa.pool, slots!.pool) && (aa.machine ?? null) === (slots!.machine ?? null);
+  return !!aa?.pass && aa.key === slots!.key && sameCards(aa.pool, slots!.pool) && (aa.machine ?? null) === (slots!.machine ?? null);
+}
+
+// The executor reports when it measured, in milliseconds of the measuring machine, beside the result it measured.
+export function measurementWindow(value: unknown): { start: number; end: number } | undefined {
+  return record(value) && Number.isFinite(value.start) && Number.isFinite(value.end) && value.end > value.start
+    ? { start: value.start, end: value.end } : undefined;
 }
 
 // A group runs its version's variables with its own on top, as the executor's config does.
@@ -134,16 +140,23 @@ export function recordAA(d: Experiment, input: Data, by: string, now: number): D
     ? JSON.stringify(['definition', 'resources', 'effective', 'revision', 'measurement'].map(field => run.parameters[field])) : null;
   const identities = new Set([...soloRuns, ...parallelRuns].map(identity));
   if (identities.has(null) || identities.size !== 1) return { error: 'Both A/A cycles must run the same recorded configuration, checkout and measurement', status: 409 };
+  // Lane lifetimes include preparation, queueing and collection; only the executor's own windows show when it measured.
+  if (![...soloRuns, ...parallelRuns].every(run => measurementWindow(run.window))) {
+    return { error: 'A/A needs the measurement window the executor reports with every result (window: {start, end} in milliseconds of the measuring machine)', status: 409 };
+  }
   const single = (run: Data) => Array.isArray(run.slot) && run.slot.length === 1;
-  if (!soloRuns.every(single) || new Set(soloRuns.map(run => cardKey(run.slot[0]))).size !== 1 || maxConcurrency(soloRuns) !== 1) {
+  if (!soloRuns.every(single) || new Set(soloRuns.map(run => cardKey(run.slot[0]))).size !== 1 || maxConcurrency(soloRuns.map(run => run.window)) !== 1) {
     return { error: 'The solo A/A cycle must measure one run at a time on one device', status: 409 };
   }
   if (!parallelRuns.every(single)) return { error: 'Each parallel A/A measurement must use exactly one device', status: 409 };
   const byCard = new Map<string, number[]>();
   for (const run of parallelRuns) byCard.set(cardKey(run.slot[0]), [...(byCard.get(cardKey(run.slot[0])) || []), value(run)]);
   if (!sameCards([...byCard.keys()].map(card => JSON.parse(card)), slots.pool)) return { error: 'Every device of the pool needs its own parallel A/A measurement', status: 409 };
-  const together = maxConcurrency(parallelRuns);
-  if (together < slots.pool.length) return { error: `The parallel A/A cycle measured at most ${together} of ${slots.pool.length} devices at once`, status: 409 };
+  const windows = parallelRuns.map(run => ({ card: cardKey(run.slot[0]), start: run.window.start, end: run.window.end }));
+  const shared = (a: Data, b: Data) => Math.max(0, Math.min(a.end, b.end) - Math.max(a.start, b.start));
+  const apart = windows.find(own => slots.pool.some((card: Card) => cardKey(card) !== own.card
+    && windows.filter(other => other.card === cardKey(card)).reduce((sum, other) => sum + shared(own, other), 0) < 0.5 * (own.end - own.start)));
+  if (apart) return { error: 'Each parallel A/A measurement must spend at least half of its window alongside measurements on every other device', status: 409 };
   const baseline = soloRuns.map(value), soloMean = mean(baseline), soloSd = sd(baseline);
   const threshold = Math.max(0.03 * Math.abs(soloMean), 2 * soloSd);
   const cards = [...byCard].map(([card, values]) => {
@@ -181,7 +194,7 @@ export function poolStatusText(slots: Data | undefined) {
   const aa = slots.aa, valid = aaValid(slots);
   const cycles = aa ? `${aa.soloCycle}、${aa.parallelCycle}` : '', cyclesEn = aa ? `${aa.soloCycle}, ${aa.parallelCycle}` : '';
   const state = !aa ? ['A/A 未登记', 'A/A not recorded'] : valid ? [`A/A 通过（第 ${cycles} 周期）`, `A/A passed (cycles ${cyclesEn})`]
-    : aa.pass ? ['A/A 已失效：资源池或机器已变', 'A/A lapsed: the pool or machine changed'] : [`A/A 未通过（第 ${cycles} 周期）`, `A/A failed (cycles ${cyclesEn})`];
+    : aa.pass ? ['A/A 已失效：资源池、资源键或机器已变', 'A/A lapsed: the pool, resource key or machine changed'] : [`A/A 未通过（第 ${cycles} 周期）`, `A/A failed (cycles ${cyclesEn})`];
   const formal = slots.formal !== 'parallel' ? ['正式运行逐个', 'Formal runs one at a time']
     : valid ? ['正式运行并发', 'Formal runs in parallel'] : ['正式运行逐个，待 A/A 通过', 'Formal runs one at a time until A/A passes'];
   const where = `${slots.key} ← ${slots.pool.join(', ')}${slots.machine ? ` @ ${slots.machine}` : ''}`;
