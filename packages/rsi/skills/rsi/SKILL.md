@@ -35,6 +35,26 @@ The installed `official.rsi` plugin registers a native MCP server (`rsi-native`)
    - **Evaluation (`rsi_conclude`)**: when a candidate branch is clearly falsified / retired (even in an `explore` tier where `verdict` is `tune` or `insufficient`), pass `disposition: "dead_end"` and a concise `tag` (≤32 chars) so the lineage overview marks the dead branch explicitly without altering nightly policy state machines.
    - **Governance / Repair (`rsi_version`)**: edit and commit in an isolated git worktree/branch (never mutate the user's dirty working tree), pass `aspects` (`["object"]`, `["observability"]`, `["rubric"]`, or combinations) honestly, pass `config` (object) or `configPath` (project-relative JSON path), and optionally pass `baseVersion` if branching back from a non-current version without a git commit.
 
+## Writing experiment groups (read before Step 5, any `upcoming`, and any measurement)
+
+1. **Every measurement of this objective runs through RSI.** Do not benchmark the objective's workload in a chat turn or a held shell command and then report the numbers. Only readings of registered RSI runs may be cited in conclusions, discussions, reports or chat; quick debugging probes are fine but their numbers are not citable. If the executor cannot run a condition you need, extend the executor (Step 3) so it reads that condition from `{config}` — do not route around RSI.
+2. **A version is a code or default-config change.** `rsi_version.change` is one short sentence about what changed (e.g. "补齐 1024/2048 静态图桶"). Never list experiment conditions in `change`, and never register a version just to try another setting.
+3. **A group is a few conditions written as `vars` (key = value)**, e.g. `{ "instances": 4, "dtype": "fp16", "max_length": 2048 }`. Put the test set in `comparison.dataset` and the specification in `comparison.spec` (plan-level when all groups share it, group-level when one differs). The group `label` is a short name for people (about 24 characters, e.g. "v2 不截断"), not a description; the details live in `vars`.
+4. **Executor bookkeeping is not a condition.** Acquisition ids, repeat counts, durations, commit hashes and target names belong in the executor's own configuration or the version's defaults, not in every group's `vars`. The code under test comes from the version (`{version}`/`{commit}` placeholders); do not repeat it as group variables. Pages list every variable that differs between groups, so bookkeeping in `vars` buries the real conditions.
+5. **Different workloads are never compared.** Groups on a different test set or specification get absolute readings only — no difference, no win, no candidate (alpha.146). Compare settings on the same workload; to see one setting across workloads, run one group per workload and read the values side by side.
+6. **Report curves, not a single searched number.** When a group sweeps load points (concurrency, target QPS), the executor reports every point (`metrics.slices`) plus the key reading; thresholds such as "average latency ≤ 30 ms" are evaluation criteria, so a criterion change is re-evaluated from the recorded points instead of re-run.
+
+Example — three groups on one test set:
+
+```json
+{ "upcoming": { "comparison": { "dataset": "task_mix" }, "seeds": [1, 2, 3],
+  "groups": [
+    { "id": "plan-b", "label": "旧方案 B", "control": true, "vars": { "engine": "legacy", "profile": "trim14", "max_length": 512 } },
+    { "id": "v2-512", "label": "v2 截断 512", "version": "vN", "vars": { "engine": "v2", "profile": "full_opt46", "max_length": 512 } },
+    { "id": "v2-2048", "label": "v2 不截断", "version": "vN", "vars": { "engine": "v2", "profile": "full_opt52_2k", "max_length": 2048 } }
+  ] } }
+```
+
 ## Cycle progress and cancellation
 
 `rsi_status.active` and `rsi_task.progress` project the same readiness used by commands and scheduling: `phase`, `role`, `memberIds`, `canRunCycle`, `canSchedule`, `blockers`, and `nextAction`. Schedule-only blockers (window, window limit, explicit start, repeated automatic resume) do not prohibit an explicit manual run. Interrupted cycles resume their frozen plan rather than requesting new cycleVars. Preparation gaps distinguish `prepStale` (owner `initRedo` in Console), `prepInterrupted` (`initRetry` with `nextAction.section`), `prepConfirm` (`prepConfirm`), and `prepWorking` (wait); `prepPending` identifies a step that needs assignment or retry. An explicit decision releases the next cycle even if earlier analyst replies are still pending.
