@@ -2903,7 +2903,6 @@ views:
                     when: $.exp.cycle.measurements.guards
                     key: rsi-collect-guardrails
                     title: t:rsi.tables.guardrails
-                    open: $.exp.cycle.measurements.guardFailed
                     blocks:
                       - type: view
                         id: rsi.dataTable

@@ -40,27 +40,20 @@ export function preparationTable(d: Experiment, plan: Data | undefined) {
 
 export function measurementTables(d: Experiment, round: Data) {
   const groups: Data[] = round.plan.groups;
-  const cells: Data[] = round.report?.matrix || matrix(d, round);
+  const cells: Data[] = matrix(d, round);
   const readings = new Map(cells.map(cell => [JSON.stringify([cell.metric, cell.group]), cell]));
   const metrics: Data[] = roundMetrics(d, round).items;
-  const checks = new Map((round.report?.compare?.groups || []).map((group: Data) => [group.group, group.guardrails]));
-  let guardFailed = false;
   function table(selected: Data[], english: boolean) {
     return markdownTable([
       { key: 'metric', label: english ? 'Metric' : '指标' },
       ...groups.map((g, i) => ({ key: `g${i}`, label: g.label || g.id, align: 'end' as const })),
     ], selected.map(m => ({
-      metric: `${m.name || m.id}${m.unit ? ` (${m.unit})` : ''}${m.guard && m.threshold != null ? ` ${m.dir === 'up' ? '≥' : '≤'} ${m.threshold}` : ''}`,
+      metric: `${m.name || m.id}${m.unit ? ` (${m.unit})` : ''}`,
       ...Object.fromEntries(groups.map((g, i) => {
         if (groupSkip(round, g.id)) return [`g${i}`, english ? 'Skipped' : '未测'];
         const c = readings.get(JSON.stringify([m.id, g.id]));
         if (typeof c?.mean !== 'number' || !Number.isFinite(c.mean)) return [`g${i}`, null];
-        const judged = checks.get(g.id) as Data[] | undefined;
-        const failed = m.guard && (judged?.some(check => check.metric === m.id && check.pass === false)
-          || typeof m.threshold === 'number' && c.seeds?.some((seed: Data) => seed.state === 'done' && !seed.error && typeof seed.value === 'number'
-            && (m.dir === 'up' ? seed.value < m.threshold : seed.value > m.threshold)));
-        if (failed) guardFailed = true;
-        return [`g${i}`, `${short(c.mean)}${typeof c.sd === 'number' ? ` ± ${short(c.sd)}` : ''}${failed ? (english ? ' · Outside limit' : ' · 越线') : ''}`];
+        return [`g${i}`, `${short(c.mean)}${typeof c.sd === 'number' ? ` ± ${short(c.sd)}` : ''}`];
       })),
     })));
   }
@@ -68,7 +61,6 @@ export function measurementTables(d: Experiment, round: Data) {
   return {
     primary: primary.length ? localize(table(primary, false), table(primary, true)) : '',
     guards: guards.length ? localize(table(guards, false), table(guards, true)) : '',
-    guardFailed,
   };
 }
 

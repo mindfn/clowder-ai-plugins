@@ -5555,9 +5555,13 @@ test('historical plans, measured groups, guardrails and hypothesis categories pr
   assert.deepEqual(prep.cycle.quickRows, []);
   const collect = await page('collect');
   assert.match(collect.cycle.measurements.primary.args[1], /\| Score \| 0 \| 0 \|/);
-  assert.match(collect.cycle.measurements.guards.args[1], /Outside limit/);
-  assert.equal(collect.cycle.measurements.guardFailed, true);
-  await report(f, o, 'tune');
+  assert.match(collect.cycle.measurements.guards.args[1], /\| Cost \| 50 \| 50 \|/);
+  assert.doesNotMatch(collect.cycle.measurements.guards.args[0], /越线|≤ 10/);
+  assert.doesNotMatch(collect.cycle.measurements.guards.args[1], /Outside limit|≤ 10/);
+  const evaluation = await report(f, o, 'tune');
+  assert.deepEqual(evaluation.comparison.groups.map(g => g.guardrails.map(check => [check.value, check.threshold, check.pass])),
+    [[[50, 10, false]], [[50, 10, false]]]);
+  assert.deepEqual((await page('collect')).cycle.measurements, collect.cycle.measurements);
   const version = await page('eval');
   assert.match(version.versions[0].cycleResult.readings, /Score 0/);
   assert.match(version.versions[0].cycleResult.headline, /Measured/);
