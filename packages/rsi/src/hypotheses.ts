@@ -1,4 +1,5 @@
 import { groupSkip } from './groups.js';
+import { gatedCompare } from './workload.js';
 import { randomUUID } from 'node:crypto';
 import { record, text } from './store.js';
 import type { Data, Experiment } from './types.js';
@@ -44,7 +45,7 @@ function poolFields(input: Data): Data {
 export function experimentConclusion(round: Data, groupId?: string) {
   const group = groupId ? round.plan?.groups?.find((g: Data) => g.id === groupId) : null;
   const skipped = groupId ? groupSkip(round, groupId) : undefined;
-  const result = groupId && !skipped ? round.report?.compare?.groups?.find((g: Data) => g.group === groupId) : null;
+  const result = groupId && !skipped ? gatedCompare(round)?.groups?.find((g: Data) => g.group === groupId) : null;
   const matrix = groupId && !skipped ? (round.report?.matrix || []).filter((m: Data) => m.group === groupId) : [];
   return {
     cycle: round.n, group: groupId ?? null, label: group?.label ?? null, version: group?.version ?? round.version ?? null,
@@ -123,7 +124,7 @@ export function hypothesisViews(d: Experiment): Data[] {
       : latest.aborted?.reason === 'env' || latest.runs.some((r: Data) => r.error?.kind === 'env') ? 'blocked'
       : latest.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(latest.report?.verdict) ? 'negative'
       : latest.aborted || !latest.report || latest.report.verdict === 'insufficient' ? 'incomplete'
-      : latest.report.compare?.groups?.some((g: Data) => g.beatsControl) ? 'positive' : 'tested';
+      : gatedCompare(latest)?.groups?.some((g: Data) => g.beatsControl) ? 'positive' : 'tested';
     const refs: HypothesisRef[] = h.refs || [];
     const linked = refs.map(ref => {
       if (ref.kind === 'external') return ref;

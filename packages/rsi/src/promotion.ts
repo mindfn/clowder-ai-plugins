@@ -1,4 +1,5 @@
 import { activeGroups, activeRuns, controlSkipped } from './groups.js';
+import { gatedCompare, referenceOf, workloadMismatch } from './workload.js';
 import { fingerprint, plannedParameters, parametersMatch } from './parameters.js';
 import { executionVersion } from './versions.js';
 import type { Data, Experiment } from './types.js';
@@ -21,9 +22,11 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
   const arms = candidates(round);
   const group = groupId === undefined ? (arms.length === 1 ? arms[0] : undefined) : arms.find((g: Data) => g.id === groupId);
   if (!group || group.version !== versionId) return null;
+  // A single arm has no per-arm verdict, so the workload is checked here for every arm, not only through the stored comparison.
+  if (workloadMismatch(round, group, referenceOf(round))) return null;
   const veto = rounds.filter((r: Data) => r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict)).at(-1)?.n ?? -1;
   if (round.n <= veto || round.state !== 'done' || round.aborted || round.report?.verdict !== 'keep' || !round.plan.seeds?.length) return null;
-  if (arms.length !== 1 && !round.report.compare?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
+  if (arms.length !== 1 && !gatedCompare(round)?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
   const measured = activeRuns(round);
   if (!measured.length || measured.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return null;
   if (!activeGroups(round).every((g: Data) => round.plan.seeds.every((seed: number) => measured.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;

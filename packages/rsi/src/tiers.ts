@@ -1,4 +1,5 @@
 import { plannedParameters, parametersMatch } from './parameters.js';
+import { gatedCompare } from './workload.js';
 import { record, text } from './store.js';
 import { activeGroups, activeRuns, controlSkipped } from './groups.js';
 import { executionVersion } from './versions.js';
@@ -103,7 +104,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     // A whole-cycle verdict only identifies an arm in a single-arm screen. With
     // control, use the plugin's per-arm criterion; never borrow a control or peer's win.
     const qualified = candidates.filter((g: Data) => hasControl
-      ? r.report.compare?.groups?.some((c: Data) => c.group === g.id && c.eligible === true && c.beatsControl === true)
+      ? gatedCompare(r)?.groups?.some((c: Data) => c.group === g.id && c.eligible === true && c.beatsControl === true)
       : candidates.length === 1 && r.plan.tierRule.requireControl === false);
     return targets.every((g: Data) => qualified.some((old: Data) =>
       old.version === (g.version || d.objective.currentVersion) && sameParameters(d, plan, g, r, old, actualRuns)));

@@ -1,4 +1,5 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
+import { gateCompare } from './workload.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -446,18 +447,18 @@ export function comparison(d: Experiment, round: Data) {
       const cloned = structuredClone(prev);
       if (cloned.unrecomputable) {
         delete cloned.preservedFromReport;
-        return {
+        return gateCompare(round, {
           ...cloned,
           cycle: cloned.cycle ?? round.n,
           matrix: prevMatrix,
-        };
+        });
       }
-      return {
+      return gateCompare(round, {
         ...cloned,
         cycle: cloned.cycle ?? round.n,
         preservedFromReport: true,
         matrix: prevMatrix,
-      };
+      });
     }
     const cells = matrix(d, round), metrics = scale.items, main = metrics.find((m: Data) => !m.guard);
     const control = activeGroups(round).find((g: Data) => g.control), cell = (group: string) => cells.find((m: Data) => m.group === group && m.metric === main?.id);
@@ -467,7 +468,7 @@ export function comparison(d: Experiment, round: Data) {
       const delta = typeof result?.mean === 'number' && typeof reference?.mean === 'number' ? result.mean - reference.mean : null;
       return { group: g.id, version: g.version, control: !!g.control, ...(groupSkip(round, g.id) ? { skipped: groupSkip(round, g.id) } : {}), mean: result?.mean ?? null, delta, eligible: false, guardrails: [], beatsControl: false };
     });
-    return {
+    return gateCompare(round, {
       cycle: round.n,
       against: control?.id || null,
       metric: main?.id,
@@ -478,7 +479,7 @@ export function comparison(d: Experiment, round: Data) {
       unrecomputableReason: `历史量尺 ${scale.version} 快照缺失且无原报告实录，无法按现行 ${d.metrics?.version || ''} 规则复算同周期判定`,
       groups,
       matrix: cells,
-    };
+    });
   }
   const cells = matrix(d, round), metrics = scale.items, main = metrics.find((m: Data) => !m.guard);
   const control = activeGroups(round).find((g: Data) => g.control), cell = (group: string) => cells.find((m: Data) => m.group === group && m.metric === main?.id);
@@ -498,7 +499,7 @@ export function comparison(d: Experiment, round: Data) {
       // A margin asks whether the change is not meaningfully worse; otherwise a win must improve by minDelta.
       beatsControl: !g.control && g.role !== 'baseline' && eligible && passes };
   });
-  return { cycle: round.n, against: control?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), groups, matrix: cells };
+  return gateCompare(round, { cycle: round.n, against: control?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), groups, matrix: cells });
 }
 
 export function cycleLibrary(state: RsiState, d: Experiment) {

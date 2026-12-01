@@ -6008,3 +6008,71 @@ test('with three or more devices, A/A requires measuring while the whole pool me
   assert.equal(passed.aa?.pass, true, JSON.stringify(passed));
   assert.equal(slotPolicy(together, {}).formal, 'parallel');
 });
+
+// S1 (DESIGN §0.3 第 8 条): groups measured on different workloads are never compared. The shared
+// check gates the comparison, candidate election, stored reports, hypotheses and both adoption paths.
+const workloadPlan = (dataset) => ({
+  comparison: { dataset: 'LoCoMo' },
+  groups: [
+    { id: 'control', label: 'Control', control: true, vars: { delta: 0 } },
+    { id: 'change', label: 'Change', version: 'v2', vars: { delta: 8 }, comparison: { dataset } },
+  ],
+  seeds: [11, 23],
+});
+
+test('a group measured on another test set gets no difference, no win, no candidate and no adoption, even from a report written before the check', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, workloadPlan('64 token'));
+  await registerSkipTestVersion(f, o);
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  const { experimentConclusion, hypothesisViews } = await import('../dist/hypotheses.js');
+  await execute(f, o);
+  const outcome = await report(f, o, 'keep');
+  const change = outcome.comparison.groups.find(g => g.group === 'change');
+  assert.deepEqual([change.delta, change.eligible, change.beatsControl], [null, false, false]);
+  assert.equal(change.workload, '不同负载，不比较（测试集：64 token 对 LoCoMo）');
+  assert.equal(typeof change.mean, 'number', 'the absolute reading stays');
+  let d = (await f.read()).experiments[o.id];
+  assert.equal(d.candidate, undefined);
+  // The only arm of the cycle: before the check, a keep verdict alone made it adoptable.
+  assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change'), null);
+  assert.equal(manualPromotionEvidence(d, 'v2'), null);
+  const manual = await f.http('POST', { op: 'promote', objective: o.id, version: 'v2', cycle: 1, group: 'change', note: 'adopt the measured arm' });
+  assert.equal(manual.status, 409, JSON.stringify(manual));
+  // A report and candidate recorded before the check existed: the record stays, its evidence does not count.
+  await retain(f.host.storage, ownerKey('owner'), state => {
+    const x = state.experiments[o.id], round = x.rounds[0];
+    const entry = round.report.compare.groups.find(g => g.group === 'change');
+    Object.assign(entry, { delta: 8, eligible: true, beatsControl: true });
+    delete entry.workload;
+    round.hypothesisIds = ['h-workload'];
+    x.hypotheses = [...(x.hypotheses || []), { id: 'h-workload', key: 'workload', title: 'Shorter inputs', summary: 'Fixture' }];
+    x.candidate = { ...round.plan.groups.find(g => g.id === 'change'), cycle: 1, seeds: [...round.plan.seeds] };
+  });
+  d = (await f.read()).experiments[o.id];
+  assert.equal(d.rounds[0].report.compare.groups.find(g => g.group === 'change').beatsControl, true, 'the stored report is not rewritten');
+  assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change'), null);
+  assert.deepEqual(experimentConclusion(d.rounds[0], 'change').groupResult, { eligible: false, beatsControl: false });
+  assert.equal(hypothesisViews(d).find(h => h.id === 'h-workload').status, 'tested');
+  const candidate = await f.http('POST', { op: 'promote', objective: o.id, note: 'adopt the candidate' });
+  assert.equal(candidate.status, 409, JSON.stringify(candidate));
+  assert.match(candidate.error, /不同负载，不比较（测试集：64 token 对 LoCoMo）/);
+  assert.equal((await f.read()).experiments[o.id].objective.currentVersion, 'v1');
+});
+
+test('a group on the same test set, written out or inherited from the plan, is still compared, elected and adoptable', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, workloadPlan('LoCoMo'));
+  await registerSkipTestVersion(f, o);
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  await execute(f, o);
+  const outcome = await report(f, o, 'keep');
+  const change = outcome.comparison.groups.find(g => g.group === 'change');
+  assert.deepEqual([change.delta, change.eligible, change.beatsControl, change.workload], [8, true, true, undefined]);
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.candidate?.version, 'v2');
+  assert.equal(manualPromotionEvidence(d, 'v2', 1, 'change')?.source.group, 'change');
+  const promoted = await f.http('POST', { op: 'promote', objective: o.id, note: 'adopt the candidate' });
+  assert.equal(promoted.ok, true, JSON.stringify(promoted));
+  assert.equal((await f.read()).experiments[o.id].objective.currentVersion, 'v2');
+});
