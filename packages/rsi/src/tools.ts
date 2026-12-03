@@ -8,7 +8,7 @@ import { progressView } from './progress.js';
 import { RSI_CP_INIT, createFixtures } from './fixtures.js';
 import { act } from './actions.js';
 import { clipTitle, submitInitStep, enqueue, kick, mention, message, prepSettled, stepMemberOf, STOP_TARGET, syncObjective } from './init.js';
-import { abandonRepair, buildCloseoutReport, conclude, comparison, controlGroup, cycleLibrary, explicitSeedIssue, freshSeeds, notifyAwaitingCycleVars, propose, resolveRsiParent, RUN_ORDERS, type RunOrder, validOrder, validateReservedSeeds, validPlan } from './cycles.js';
+import { abandonRepair, buildCloseoutReport, conclude, comparison, controlGroup, cycleGroupReadouts, cycleLibrary, explicitSeedIssue, freshSeeds, notifyAwaitingCycleVars, propose, resolveRsiParent, RUN_ORDERS, type RunOrder, validOrder, validateReservedSeeds, validPlan } from './cycles.js';
 import { roundMetrics, sliceMatrix, validateSliceSpecs } from './compare.js';
 import { currentDeliveryJudgment, deliveryCriterionIssue } from './delivery.js';
 import { parseScheduleText } from './schedule.js';
@@ -78,7 +78,13 @@ function claimed(d: Experiment, section: Section, ctx: ToolContext) {
     && plan.deps.every((k) => d.steps?.[k] && !d.steps[k]!.stale && d.steps[k]!.rev === ex.base[k]);
 }
 
-function task(state: RsiState, d: Experiment, ctx: ToolContext) {
+function task(state: RsiState, d: Experiment, ctx: ToolContext, input: Data = {}) {
+  let targetCycle: number | undefined;
+  if (input.cycle !== undefined) {
+    const n = Number(input.cycle);
+    if (!Number.isInteger(n) || n < 1) return { error: 'cycle must be a positive integer', status: 400 };
+    targetCycle = n;
+  }
   const template = createFixtures().templates['cp-converge'];
   const steps = d.plan.filter((p) => d.exec?.[p.k]?.state === 'started' && d.exec[p.k]!.by === ctx.catId).map((p) => {
     const ex = d.exec![p.k]!;
@@ -101,12 +107,17 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       ...(p.k === 'design' ? { quickInstruction: '在 Step 5 声明实验组和对应对照，并用 upcoming.quick = {vars,timeoutSec} 声明小规模快测（建议每组 60–120 秒，系统允许 30–900 秒）。同一执行器应读取快测覆盖参数；快测只取首个种子，结果不参与证据，失败组不会进入正式运行。' } : {}),
       ...(p.k === 'design' || p.k === 'baseline' ? { upcoming: { groups: [{ id: 'control', label: '对照', vars: {}, control: true }, { id: 'change', label: '一个改动', vars: { '<配置里的键>': '<新取值>' } }], seeds: [11, 23] } } : {}) };
   });
-  const evaluate = d.members.find((m) => m.role === 'evaluate')?.catId === ctx.catId && d.rounds.find((r: Data) => r.state === 'evaluating');
+  const isEvaluator = d.members.find((m) => m.role === 'evaluate')?.catId === ctx.catId;
+  const evalPending = isEvaluator ? d.rounds.filter((r: Data) => r.state === 'evaluating') : [];
+  const evaluate = targetCycle !== undefined ? evalPending.find((r: Data) => r.n === targetCycle) : evalPending[0];
   const version = d.members.find((m) => m.role === 'iterate')?.catId === ctx.catId && d.versionRequest;
-  const analyze = d.rounds.find((r: Data) => r.analysis?.waiting.includes(ctx.catId));
+  const analyzePending = d.rounds.filter((r: Data) => r.analysis?.waiting.includes(ctx.catId));
+  const analyze = targetCycle !== undefined ? analyzePending.find((r: Data) => r.n === targetCycle) : analyzePending[0];
   const refresh = d.hypothesisRefresh?.state === 'pending' && d.hypothesisRefresh.member === ctx.catId ? d.hypothesisRefresh : null;
   if (!steps.length && !evaluate && !version && !analyze && !refresh) {
-    const latest = [...d.rounds].reverse().find((r: Data) => r.state !== 'planned');
+    const latest = targetCycle !== undefined
+      ? d.rounds.find((r: Data) => r.n === targetCycle)
+      : [...d.rounds].reverse().find((r: Data) => r.state !== 'planned');
     if (latest?.analysis?.missing?.includes(ctx.catId)) {
       return { error: `第 ${latest.n} 周期的方向讨论已超时收口（结论卡片已发出），本轮无需再提交方向。`, status: 409 };
     }
@@ -131,8 +142,8 @@ function task(state: RsiState, d: Experiment, ctx: ToolContext) {
       conclusions: d.rounds.filter((r: Data) => r.report).slice(-8).map((r: Data) => ({ ...experimentConclusion(r),
         groups: (r.plan?.groups || []).map((g: Data) => ({ id: g.id, label: g.label, version: g.version, ...(groupSkip(r, g.id) ? { skipped: groupSkip(r, g.id) } : {}) })) })),
       next: '用 rsi_submit({step:"hypotheses",refreshId,hypotheses:[{key,title,summary,category?,method?,source?,rejectionReason?,refs?}]}) 提交。沿用已有 key，复用真实周期/组引用；没有新增或补充时提交 []。',
-    } } : {}), ...(evaluate ? { evaluate: { cycle: evaluate.n, aborted: evaluate.aborted || null, ...(evaluate.skipped ? { skipped: evaluate.skipped } : {}), plan: evaluate.plan, runs: evaluate.runs, metrics: roundMetrics(d, evaluate), comparison: comparison(d, evaluate), ...(evalSlices.length ? { slices: evalSlices } : {}), library: cycleLibrary(state, d), next: (controlSkipped(evaluate) ? '对照组已跳过，仅评估绝对读数；本周期不能比较、采用或晋升。' : '') + '调用原生 MCP 工具 rsi_conclude 提交 verdict/findings/options；方向 cites 引用之前周期的资料库条目。' } } : {}),
-    ...(analyze ? { analyze: { cycle: analyze.n, report: { verdict: analyze.report.verdict, findings: analyze.report.summary, confirmation: analyze.confirmation }, plan: analyze.plan, runs: analyze.runs,
+    } } : {}), ...(evaluate ? { evaluate: { cycle: evaluate.n, aborted: evaluate.aborted || null, ...(evaluate.skipped ? { skipped: evaluate.skipped } : {}), ...(evalPending.length > 1 ? { pendingCycles: evalPending.map((r: Data) => r.n) } : {}), plan: evaluate.plan, runs: evaluate.runs, metrics: roundMetrics(d, evaluate), comparison: comparison(d, evaluate), readouts: cycleGroupReadouts(d, evaluate), ...(evalSlices.length ? { slices: evalSlices } : {}), library: cycleLibrary(state, d), next: (controlSkipped(evaluate) ? '对照组已跳过，仅评估绝对读数；本周期不能比较、采用或晋升。' : '') + '调用原生 MCP 工具 rsi_conclude 提交 verdict/findings/options；方向 cites 引用之前周期的资料库条目。' } } : {}),
+    ...(analyze ? { analyze: { cycle: analyze.n, ...(analyzePending.length > 1 ? { pendingCycles: analyzePending.map((r: Data) => r.n) } : {}), report: { verdict: analyze.report.verdict, findings: analyze.report.summary, confirmation: analyze.confirmation }, plan: analyze.plan, runs: analyze.runs,
       metrics: roundMetrics(d, analyze), comparison: comparison(d, analyze), ...(analyzeSlices.length ? { slices: analyzeSlices } : {}), library: cycleLibrary(state, d),
       next: '调用原生 MCP 工具 rsi_propose({cycle,options:[{k,title,why,kind?,target?,cites?}]}) 交你的方向。target 写这个方向要改的对象（例如 lr、group_size、train.py 的奖励），几个分析成员的第一方向种类和对象都相同就算意见一致。' } } : {}),
     ...(version ? { version: { ...version, ...(executableBase ? { executionBase: { version: executableBase.id, commit: executableBase.commit, revision: executableBase.executionRev } } : {}), next: version.standalone
@@ -174,10 +185,10 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
         delete d.exec![plan.k];
         if (d.steps?.[plan.k]) Object.assign(d.steps[plan.k]!, { stale: true, redo: true });
         kick(state, d.objective.id, now);
-        return task(state, state.experiments[d.objective.id], ctx);
+        return task(state, state.experiments[d.objective.id], ctx, input);
       }
     }
-    return task(state, d, ctx);
+    return task(state, d, ctx, input);
   }
   if (method === 'rsi.conclude') {
     // The cycle may arrive as text ("1"); a cycle that does not exist says so instead of asking for rsi.task.
@@ -648,6 +659,10 @@ function projectStatus(d: Experiment, input: Data): Data {
   }
   const delivery = targetRound && currentDeliveryJudgment(roundMetrics(d, targetRound), targetRound);
   const round = targetRound ? { ...summarizeRound(targetRound), dataNodes: cycleDataNodes(d.versions, targetRound), tier: targetRound.tier ?? null, scenario: targetRound.scenario ?? null, hypothesisIds: targetRound.hypothesisIds || [],
+    readouts: cycleGroupReadouts(d, targetRound),
+    ...(targetRound.supplementary ? { supplementary: true, ...(targetRound.supplementaryOf ? { supplementaryOf: targetRound.supplementaryOf } : {}) } : {}),
+    ...(typeof targetRound.cardHours === 'number' ? { cardHours: targetRound.cardHours } : {}),
+    ...(Array.isArray(targetRound.appends) && targetRound.appends.length ? { appends: targetRound.appends } : {}),
     ...(delivery ? { delivery, deliveryReviews: targetRound.deliveryReviews || [] } : {}) } : null;
   return {
     objective: {
@@ -711,7 +726,7 @@ function projectStatus(d: Experiment, input: Data): Data {
 }
 
 const DELEGATED_OPS = new Set([
-  'slots', 'slotsAA', 'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
+  'slots', 'slotsAA', 'governPreparation', 'expDecide', 'prepConfirm', 'initStepRefresh', 'initRetry', 'stepMember', 'life', 'runCycle', 'submitGroups', 'appendGroups', 'evalAgain', 'discussAgain', 'versionAgain', 'requestVersion', 'lineageFix', 'cycleVars', 'promote', 'requireCycleVars', 'abortCycle', 'hypothesis', 'confirmCleanup', 'brief', 'baselineRole', 'refreshHypotheses', 'skipGroup', 'rerunSkipped',
 ]);
 
 // Delegated operator control: strictly gated to the owner-designated policy.manager catId.
@@ -827,6 +842,9 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
   }
   if (op === 'requireCycleVars') {
     return act(state, { op: 'requireCycleVars', objective: d.objective.id, enabled: input.enabled }, query, now, actor);
+  }
+  if (op === 'submitGroups' || op === 'appendGroups') {
+    return act(state, { ...input, op, objective: d.objective.id, actorCatId: ctx.catId }, query, now, actor);
   }
   if (op === 'promote') {
     return act(state, { op: 'promote', objective: d.objective.id, version: input.version, cycle: input.cycle, group: input.group, note: input.note }, query, now, actor);

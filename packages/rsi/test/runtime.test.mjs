@@ -7003,3 +7003,268 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.deepEqual((await f.read()).experiments[o.id].rounds[0].runs, before.rounds[0].runs);
   assert.deepEqual((await f.read()).experiments[o.id].rounds[0].report, before.rounds[0].report);
 });
+
+test('S3: supplementary cycle runs while C1 awaits evaluation, late C1 conclude stays isolated, and completion notifies submitter and evaluator with one-line readouts', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  const git = (...args) => execFileSync('git', args, { cwd: f.project, encoding: 'utf8' }).trim();
+  git('init');
+  git('config', 'user.email', 'test@example.com');
+  git('config', 'user.name', 'Test');
+  await writeFile(join(f.project, '.gitignore'), 'runs/\n');
+  git('add', '.');
+  git('commit', '-m', 'init');
+  const syncDir = await mkdtemp(join(tmpdir(), 'rsi-s3-sync-'));
+  t.after(() => rm(syncDir, { recursive: true, force: true }));
+  const gate = join(syncDir, 'c2-gate');
+  const started = join(syncDir, 'c2-started');
+  f.commands.preflight = `printf '{"machine":"A2-sim","chip":"910B3","driver":"24.1","python":"3.12"}\\n'`;
+  f.commands.submit = `node -e '
+    const fs = require("fs");
+    const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const runDir = process.argv[2];
+    if (cfg.waitGate) {
+      fs.writeFileSync(${JSON.stringify(started)}, "1");
+      while (!fs.existsSync(${JSON.stringify(gate)})) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
+    }
+    fs.writeFileSync(runDir + "/metrics.json", JSON.stringify({ score: cfg.bs ? cfg.bs * 4 : 100 }));
+  ' {config} {run}`;
+  await f.initialize(o, {
+    groups: [
+      { id: 'control', label: 'Control', vars: { bs: 25 }, control: true },
+      { id: 'arm-a', label: 'BS=30', vars: { bs: 30 } },
+    ],
+    seeds: [11],
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    st.experiments[o.id].policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+  });
+
+  // 1) Run C1 to evaluating, do NOT evaluate C1 yet.
+  const r1 = await execute(f, o);
+  assert.equal(r1.n, 1);
+  assert.equal(r1.state, 'evaluating');
+  assert.equal((await f.read()).experiments[o.id].objective.budget.used, 1);
+
+  // 2) Start supplementary C2 in ONE call reusing C1's control and running a gated new arm.
+  const c2Start = await f.tool('operate', {
+    op: 'submitGroups',
+    objectiveId: o.id,
+    groups: [
+      { id: 'ref-c1', label: 'Ref C1 Control', version: 'v1', vars: { bs: 25 }, control: true, reuse: { cycle: 1, group: 'control' } },
+      { id: 'arm-b', label: 'BS=50', version: 'v1', vars: { bs: 50, waitGate: true } },
+    ],
+    seeds: [22],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(c2Start.ok, true, JSON.stringify(c2Start));
+  assert.equal(c2Start.cycle, 2);
+  assert.equal(c2Start.supplementary, true);
+  assert.equal(c2Start.supplementaryOf, 1);
+  assert.equal(c2Start.runsCount, 1);
+
+  // Wait until C2's run is actively executing on disk.
+  await until(async () => access(started).then(() => true, () => false), Boolean, 'C2 run started');
+
+  // 3) WHILE C2 IS RUNNING, evaluator claims C1 with cycle: 1 and submits C1 conclusion.
+  const beforeC2 = (await f.read()).experiments[o.id];
+  const evalTask1 = await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', o.thread, 'eval-c1');
+  assert.equal(evalTask1.evaluate.cycle, 1);
+  const c1Done = await f.tool('conclude', {
+    cycle: 1,
+    verdict: 'keep',
+    findings: ['C1 arm-a beats control'],
+    options: [{ k: 'o1', title: 'Next step', why: 'evidence from C1' }],
+  }, 'cat-b5ddoo9l', o.thread, 'eval-c1');
+  assert.equal(c1Done.ok, true, JSON.stringify(c1Done));
+  assert.equal(c1Done.isolated, true);
+
+  const mid = (await f.read()).experiments[o.id];
+  assert.equal(mid.rounds[0].state, 'done');
+  assert.equal(mid.rounds[0].report.isolated, true);
+  assert.equal(mid.rounds[1].state, 'running');
+  assert.equal(mid.objective.state, 'running');
+  assert.equal(mid.objective.budget.used, 1);
+  assert.equal(mid.candidate, undefined);
+  assert.deepEqual(mid.upcoming, beforeC2.upcoming);
+
+  // 4) Release C2 gate and wait for C2 to finish running.
+  await writeFile(gate, 'go');
+  const after = (await until(f.read, (s) => s.experiments[o.id].rounds[1]?.state === 'evaluating', 'C2 finished running')).experiments[o.id];
+  assert.equal(after.objective.budget.used, 2);
+  assert.ok(after.rounds[1].cardHours >= 0);
+  assert.equal(after.rounds[1].runs.length, 1);
+
+  // 5) Both submitter (mgr-cat) and evaluator (cat-b5ddoo9l) received completion notifications with per-group one-line key readouts.
+  const textOf = (send) => send.payload.elements.map((e) => e.payload?.text || e.payload?.bodyMarkdown || '').join('\n');
+  const mgrNotice = f.sends.find((s) => s.wake?.catId === 'mgr-cat' && textOf(s).includes('第 2 周期运行完成'));
+  const evalNotice = f.sends.find((s) => s.wake?.catId === 'cat-b5ddoo9l' && textOf(s).includes('第 2 周期跑完'));
+  assert.ok(mgrNotice, 'submitter must receive cycle completion notification');
+  assert.ok(evalNotice, 'evaluator must receive evaluation wake');
+  assert.match(textOf(mgrNotice), /引用自 第 1 周期 · 实验 1/);
+  assert.match(textOf(mgrNotice), /200/);
+  assert.match(textOf(evalNotice), /引用自 第 1 周期 · 实验 1/);
+  assert.match(textOf(evalNotice), /200/);
+});
+
+test('S3: mid-cycle appendGroups in balanced order executes after paired runs without polluting pairedPlan, stays idempotent, and excludes unpaired evidence', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  const gate = join(f.project, '.bal-gate');
+  const firstStarted = join(f.project, '.bal-started');
+  const orderLog = join(f.project, '.bal-order.jsonl');
+  f.commands.submit = `node -e '
+    const fs = require("fs");
+    const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const runDir = process.argv[2];
+    const label = cfg.tag + ":" + cfg.seed;
+    fs.appendFileSync(${JSON.stringify(orderLog)}, JSON.stringify({ label, hasPairedPlan: Array.isArray(cfg.pairedPlan), pairedLen: cfg.pairedPlan?.length ?? 0 }) + "\\n");
+    if (label === "ctrl:11") {
+      fs.writeFileSync(${JSON.stringify(firstStarted)}, "1");
+      while (!fs.existsSync(${JSON.stringify(gate)})) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
+    }
+    fs.writeFileSync(runDir + "/metrics.json", JSON.stringify({ score: cfg.score || 100 }));
+  ' {config} {run}`;
+  await f.initialize(o, {
+    groups: [
+      { id: 'control', label: 'Control', vars: { tag: 'ctrl', score: 100 }, control: true },
+      { id: 'arm-a', label: 'Arm A', vars: { tag: 'a', score: 110 } },
+    ],
+    seeds: [11, 12],
+    order: 'balanced',
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    st.experiments[o.id].policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+  });
+
+  // Start C1 and wait until ctrl:11 is running behind gate.
+  const startedRes = await f.http('POST', { op: 'runCycle', objective: o.id });
+  assert.equal(startedRes.ok, true);
+  await until(async () => access(firstStarted).then(() => true, () => false), Boolean, 'balanced ctrl:11 started');
+
+  // Append a new group mid-cycle, then repeat twice (with and without idempotencyKey).
+  const ap1 = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    n: 1,
+    idempotencyKey: 'bal-extra-1',
+    groups: [{ id: 'extra', label: 'Mid Extra', version: 'v1', vars: { tag: 'extra', score: 300 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(ap1.ok, true, JSON.stringify(ap1));
+  assert.equal(ap1.unpaired, true);
+  assert.equal(ap1.runsAdded, 2);
+
+  const apDupKey = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    n: 1,
+    idempotencyKey: 'bal-extra-1',
+    groups: [{ id: 'extra', label: 'Mid Extra', version: 'v1', vars: { tag: 'extra', score: 300 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(apDupKey.idempotent, true);
+  assert.equal(apDupKey.runsAdded, 0);
+
+  const apDupNoKey = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    n: 1,
+    groups: [{ id: 'extra', label: 'Mid Extra', version: 'v1', vars: { tag: 'extra', score: 300 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(apDupNoKey.idempotent, true);
+  assert.equal(apDupNoKey.runsAdded, 0);
+
+  // Release gate and wait for C1 to finish all 6 runs.
+  await writeFile(gate, 'go');
+  const finished = (await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'evaluating', 'balanced + appended finished')).experiments[o.id].rounds[0];
+  assert.equal(finished.runs.length, 6);
+
+  const entries = (await readFile(orderLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(entries.map((e) => e.label), ['ctrl:11', 'a:11', 'a:12', 'ctrl:12', 'extra:11', 'extra:12']);
+  // Original paired runs keep exact 4-entry pairedPlan; appended runs receive NO pairedPlan.
+  assert.ok(entries.slice(0, 4).every((e) => e.hasPairedPlan && e.pairedLen === 4));
+  assert.ok(entries.slice(4).every((e) => !e.hasPairedPlan));
+
+  const task = await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', o.thread, 'eval-bal');
+  const extraCmp = task.evaluate.comparison.groups.find((g) => g.group === 'extra');
+  assert.equal(extraCmp.mean, 300);
+  assert.equal(extraCmp.unpaired, true);
+  assert.equal(extraCmp.eligible, false);
+  assert.equal(extraCmp.beatsControl, false);
+});
+
+test('S3: atomic CAS race between appendGroups and cycle finish linearizes cleanly and supports same-call supplementary fallback', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, {
+    groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+    seeds: [11],
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    st.experiments[o.id].policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    // Put C1 in running state (not started on a worker) so we can inject an exact root CAS race.
+    const d = st.experiments[o.id];
+    d.objective.state = 'running';
+    d.objective.round = 1;
+    d.rounds.push({
+      n: 1, tier: 'explore', version: 'v1', start: Date.now() - 1000, end: null, state: 'running',
+      plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [11], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+      metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+      runs: [{ id: `${o.id}-1-control-s11`, group: 'control', seed: 11, state: 'running', start: Date.now() - 500, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null }],
+    });
+  });
+
+  // Intercept the FIRST root CAS of appendGroups to simulate cycle finish winning the atomic root CAS first!
+  const key = ownerKey('owner');
+  const origCas = f.storage.compareAndSet.bind(f.storage);
+  let raceInjected = false;
+  f.storage.compareAndSet = async (k, expectedRev, value) => {
+    if (!raceInjected && k === key && expectedRev !== null) {
+      raceInjected = true;
+      // Winner: cycle finish commits first on the exact same expectedRev!
+      const winner = structuredClone(value);
+      const cur = await f.read();
+      const exp = cur.experiments[o.id];
+      exp.rounds[0].state = 'evaluating';
+      exp.rounds[0].end = Date.now();
+      exp.rounds[0].runs[0].state = 'done';
+      exp.rounds[0].runs[0].end = Date.now();
+      exp.rounds[0].runs[0].metrics = { score: 100 };
+      exp.objective.budget.used = 1;
+      await retain({ ...f.storage, compareAndSet: origCas }, key, (st) => {
+        st.experiments[o.id].rounds[0].state = 'evaluating';
+        st.experiments[o.id].rounds[0].end = Date.now();
+        st.experiments[o.id].rounds[0].runs[0].state = 'done';
+        st.experiments[o.id].rounds[0].runs[0].end = Date.now();
+        st.experiments[o.id].rounds[0].runs[0].metrics = { score: 100 };
+        st.experiments[o.id].objective.budget.used = 1;
+      });
+      // Original appendGroups CAS now fails with applied: false -> backend retries and sees C1 already finished!
+      return origCas(k, expectedRev, winner);
+    }
+    return origCas(k, expectedRev, value);
+  };
+
+  // 1) Without startSupplementary: returns '本周期已跑完' (409) and C1 has NO appended group!
+  const lostRace = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    n: 1,
+    groups: [{ id: 'late-a', label: 'Late A', version: 'v1', vars: { bs: 64 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(raceInjected, true);
+  assert.equal(lostRace.status, 409);
+  assert.equal(lostRace.code, 'CYCLE_FINISHED');
+  assert.equal(lostRace.error, '本周期已跑完');
+  assert.equal((await f.read()).experiments[o.id].rounds[0].plan.groups.length, 1);
+
+  // 2) With startSupplementary: true, same call opens supplementary C2!
+  const fallback = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    n: 1,
+    startSupplementary: true,
+    groups: [{ id: 'late-b', label: 'Late B', version: 'v1', vars: { bs: 64 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(fallback.ok, true, JSON.stringify(fallback));
+  assert.equal(fallback.appended, false);
+  assert.equal(fallback.previousCycleFinished, true);
+  assert.equal(fallback.cycle, 2);
+  assert.equal(fallback.supplementary, true);
+  await until(f.read, (s) => s.experiments[o.id].rounds[1]?.state === 'evaluating', 'supplementary C2 finished');
+});

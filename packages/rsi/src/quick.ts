@@ -22,6 +22,19 @@ export function pendingRun(run: Data): boolean {
 
 export function queuedRuns(round: Data): Data[] {
   const quick = quickRuns(round);
+  const paired = round.plan?.order === 'interleaved' || round.plan?.order === 'balanced';
+  if (paired) {
+    const unpairedIds = new Set((round.plan?.groups || []).filter((g: Data) => g.appended?.unpaired).map((g: Data) => g.id));
+    if (unpairedIds.size) {
+      const initialQuick = quick.filter((run: Data) => !unpairedIds.has(run.group));
+      if (initialQuick.some(pendingRun)) return initialQuick.filter((run: Data) => run.state === 'queued');
+      const initialFormal = (round.runs || []).filter((run: Data) => !unpairedIds.has(run.group));
+      if (initialFormal.some(pendingRun)) return initialFormal.filter((run: Data) => run.state === 'queued');
+      const appendedQuick = quick.filter((run: Data) => unpairedIds.has(run.group));
+      if (appendedQuick.some(pendingRun)) return appendedQuick.filter((run: Data) => run.state === 'queued');
+      return (round.runs || []).filter((run: Data) => unpairedIds.has(run.group) && run.state === 'queued');
+    }
+  }
   return (quick.some(pendingRun) ? quick : round.runs).filter((run: Data) => run.state === 'queued');
 }
 

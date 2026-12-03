@@ -109,7 +109,7 @@ export function createRuntime(host: RsiHost) {
           await retain(host.storage, key, (next) => { mark(next, entry.id); });
           continue;
         }
-        const content = [entry.message?.title, entry.kind === 'agent' && !['decide', 'cycleVars'].includes(entry.action || '') ? AGENT_HOW : '', entry.message?.body, entry.message?.ask].filter(Boolean).join('\n\n');
+        const content = [entry.message?.title, entry.kind === 'agent' && !['decide', 'cycleVars', 'cycleFinished'].includes(entry.action || '') ? AGENT_HOW : '', entry.message?.body, entry.message?.ask].filter(Boolean).join('\n\n');
         const sent = await host.messaging.send({ threadId: d.objective.thread, idempotencyKey: entry.id,
           ...(entry.kind === 'agent' && !entry.inTurn ? { wake: { catId: entry.member, exact: true as const } } : {}),
           payload: { provenance: { epistemicStatus: entry.kind === 'agent' ? 'user_intent' : 'observation' },
@@ -193,7 +193,7 @@ export function createRuntime(host: RsiHost) {
     const now = Date.now();
     const inactive = (x: Experiment) => ['paused', 'done', 'retired'].includes(x.objective.state);
     const analysisLate = (x: Experiment, r: Data) => !inactive(x) && r.analysis?.waiting.length && now - r.analysis.since > ANALYSIS_LIMIT;
-    const decisionLate = (x: Experiment, r: Data) => x.objective.state === 'pending' && r.asked && !r.decision && !(r.plan?.reservedSeeds?.length && !x.candidate) && !x.upcoming?.requiresExplicitPlan && !x.policy?.requireCycleVars && now - r.asked > DECISION_WAIT && insideWindow(x.policy.schedule, now);
+    const decisionLate = (x: Experiment, r: Data) => x.objective.state === 'pending' && !x.rounds.some((other: Data) => other.n > r.n) && r.asked && !r.decision && !(r.plan?.reservedSeeds?.length && !x.candidate) && !x.upcoming?.requiresExplicitPlan && !x.policy?.requireCycleVars && now - r.asked > DECISION_WAIT && insideWindow(x.policy.schedule, now);
     const repairLate = (x: Experiment) => !inactive(x) && x.versionRequest?.repair && now - x.versionRequest.since > REPAIR_WAIT;
     const late = (state: import('./types.js').RsiState) => Object.values(state.experiments).some((x) => repairLate(x) || nightDue(x, now) || hasUnclaimed(x, now) || x.rounds.some((r: Data) => analysisLate(x, r) || decisionLate(x, r)));
     for (const [key, entry] of owners) if (late(entry.value)) {

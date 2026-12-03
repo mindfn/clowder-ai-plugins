@@ -11,7 +11,7 @@ import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypo
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
 import { short, signed } from './cycles.js';
-import { analystsOf, askEvaluation, beginCycleAbort, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, governPreparation, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup } from './cycles.js';
+import { analystsOf, appendGroups, askEvaluation, beginCycleAbort, buildCloseoutReport, controlGroup, cycleVarsConflicts, finishAnalysis, freshSeeds, governPreparation, needsCycleVars, notifyAwaitingCycleVars, requestVersion, rerunSkipped, runCycle, skipGroup, submitGroups } from './cycles.js';
 import { formatPolicy, hasValidSchedule, parseMaxRuns, parseScheduleText, policiesOf, scheduleOf, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { summaryOf, objectiveData } from './data.js';
 import { bindObjectiveThread, clipTitle, enqueue, kick, mention, message, refreshMembers, rsiExpNew, rsiExpReady, rsiExpStaleFrom, setMember, stepMemberOf, stopOf, stopText, syncObjective, repairCount, repairText, REPAIR_DEFAULT, prepSettled, AUTO, autoKinds, autoKey, autoText } from './init.js';
@@ -665,30 +665,32 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         if (!round) return { error: 'Cycle not found', status: 404 };
         if (round.state === 'evaluating') {
           askEvaluation(state, d, round, false, now);
-          return { ok: true };
+          return { ok: true, cycle: round.n };
         }
         if (round.state !== 'done') return { error: 'Cycle is not ready for evaluation', status: 400 };
-        if (evaluating && evaluating.n !== round.n) return { error: 'Another cycle is currently evaluating', status: 409 };
         round.reevaluating = true;
         round.state = 'evaluating';
         askEvaluation(state, d, round, true, now);
-        return { ok: true };
+        return { ok: true, cycle: round.n };
       }
       if (!evaluating) return { error: 'No cycle is waiting for its conclusion', status: 404 };
       askEvaluation(state, d, evaluating, false, now);
-      return { ok: true };
+      return { ok: true, cycle: evaluating.n };
     }
     case 'discussAgain': {
-      const round = d?.rounds.find((r: Data) => r.analysis?.waiting?.length);
+      const targetN = body.n != null && body.n !== '' ? Number(body.n) : null;
+      const round = targetN != null && Number.isFinite(targetN)
+        ? d?.rounds.find((r: Data) => r.n === targetN && r.analysis?.waiting?.length)
+        : d?.rounds.find((r: Data) => r.analysis?.waiting?.length);
       if (!d || !round) return { error: 'No cycle is waiting for discussion proposals', status: 404 };
       round.analysis.askedAt = now;
       delete round.analysis.unclaimedNotified;
       for (const catId of round.analysis.waiting as string[]) {
         const m = d.members.find((x) => x.catId === catId) || { catId, name: catId };
         enqueue(state, d, 'agent', { member: catId, cycle: round.n, action: 'direction', message: { title: `第 ${round.n} 周期：请给方向（重发）`,
-          body: `${mention(m)} 第 ${round.n} 周期仍在等你给方向：调原生 MCP 工具 rsi_task 读取结论与对照，再调 rsi_propose 提交。` } });
+          body: `${mention(m)} 第 ${round.n} 周期仍在等你给方向：调原生 MCP 工具 rsi_task({cycle:${round.n}}) 读取结论与对照，再调 rsi_propose 提交。` } });
       }
-      return { ok: true };
+      return { ok: true, cycle: round.n };
     }
     case 'versionAgain': {
       if (!d || !d.versionRequest) return { error: 'No version request is pending', status: 404 };
@@ -712,6 +714,10 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
     }
     case 'runCycle':
       return d?.objective.projectPath ? runCycle(state, d, now, actor) : { error: 'Select a real experimental project' };
+    case 'submitGroups':
+      return d?.objective.projectPath ? submitGroups(state, d, body, actor, body.actorCatId, now) : { error: 'Real experimental objective not found', status: 404 };
+    case 'appendGroups':
+      return d?.objective.projectPath ? appendGroups(state, d, body, actor, body.actorCatId, now) : { error: 'Real experimental objective not found', status: 404 };
     case 'life': {
       if (!o) return { error: 'Objective not found', status: 404 };
       if (!['start', 'pause', 'resume', 'finish', 'retry', 'more'].includes(body.action)) return { error: 'Invalid lifecycle action' };
@@ -867,6 +873,9 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (body.pick !== 'direction' && body.pick !== 'same' && body.note == null) return { ok: true, act: 'dialog', args: { kind: 'rsiExpNote', n: body.n, pick: body.pick, directionId: body.directionId } };
       if (body.pick === 'direction' && !round.report.directions.some((x: Data) => x.id === body.directionId)) return { error: 'Direction not found', status: 404 };
       if (d.objective.projectPath && ['done', 'retired'].includes(d.objective.state)) return { error: 'Objective is not active', status: 409 };
+      if (d.objective.projectPath && d.rounds.some((r: Data) => r.n > round.n)) {
+        return { error: `第 ${round.n} 周期已有更新周期，不能再通过旧周期决策改写后续计划；如需采用该周期版本，请按当前版本核对后通过 promote 采用`, status: 409 };
+      }
       const canRedecide = !!round.decision
         && !!d.objective.projectPath
         && !d.rounds.some((r: Data) => r.n > round.n)

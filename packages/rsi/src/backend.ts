@@ -12,6 +12,25 @@ export function json(status: number, payload: unknown) {
   return { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }, body: JSON.stringify(payload ?? null) };
 }
 
+const CAS_CONFLICT_ERROR = 'RSI state changed, please retry';
+const CAS_RETRY_OPS = new Set(['appendGroups', 'submitGroups']);
+
+async function updateWithRetry(
+  storage: RsiHost['storage'],
+  key: string,
+  retry: boolean,
+  change: (state: import('./types.js').RsiState) => Data,
+  assertCurrent: () => Promise<void>,
+): Promise<Data> {
+  const attempts = retry ? 8 : 1;
+  let result: Data = { error: CAS_CONFLICT_ERROR, status: 409 };
+  for (let i = 0; i < attempts; i++) {
+    result = await update(storage, key, change, assertCurrent);
+    if (!(result.status === 409 && result.error === CAS_CONFLICT_ERROR)) return result;
+  }
+  return result;
+}
+
 export function createRsi(host: RsiHost) {
   const runtime = createRuntime(host), ready = runtime.start();
   async function handle(input: unknown, context: OwnerContext | undefined, method: 'GET' | 'POST') {
@@ -85,7 +104,7 @@ export function createRsi(host: RsiHost) {
       if (!body.targetThread) return json(400, { error: '所选对话已不存在或不可用' });
     }
     let created: string | undefined, removed: Experiment[] = [];
-    const result = await update(host.storage, key, (next) => {
+    const result = await updateWithRetry(host.storage, key, CAS_RETRY_OPS.has(String(body.op)), (next) => {
       mergeProjects(next, catalog.live);
       // A write acts on what the page shows: the followed or chosen project and pick, without the conversation tag.
       const at = follow(next, query), shown = { ...query, project: at.project, pick: at.pick };
@@ -124,7 +143,8 @@ export function createRsi(host: RsiHost) {
         return statusAction(stored.value, input, ctx);
       }
       if (!(await host.storage.get(key))) return { error: 'No RSI objective for this owner', status: 404 };
-      const result = await update(host.storage, key, (state) => {
+      const retryCas = method === 'rsi.operate' && CAS_RETRY_OPS.has(String((input as Data).op));
+      const result = await updateWithRetry(host.storage, key, retryCas, (state) => {
         const before = state.outbox.length;
         const result = method === 'rsi.operate'
           ? operateAction(state, input, ctx, Date.now())

@@ -4,12 +4,24 @@ export function groupSkip(round: Data, id: string): Data | undefined {
   return Object.hasOwn(round.skipped || {}, id) ? round.skipped[id] : undefined;
 }
 
+export function isReusedGroup(group: Data | undefined): boolean {
+  return !!group?.reuse;
+}
+
+export function isAppendedUnpaired(round: Data, group: Data | undefined): boolean {
+  return !!group?.appended?.unpaired && (round.plan?.order === 'interleaved' || round.plan?.order === 'balanced');
+}
+
 export function activeGroups(round: Data): Data[] {
   return (round.plan?.groups || []).filter((group: Data) => !groupSkip(round, group.id));
 }
 
+export function executedGroups(round: Data): Data[] {
+  return activeGroups(round).filter((group: Data) => !isReusedGroup(group));
+}
+
 export function activeRuns(round: Data): Data[] {
-  const groups = new Set(activeGroups(round).map(group => group.id));
+  const groups = new Set(executedGroups(round).map(group => group.id));
   return (round.runs || []).filter((run: Data) => groups.has(run.group) && run.state !== 'skipped');
 }
 

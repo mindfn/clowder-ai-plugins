@@ -25,12 +25,16 @@ export interface Blocker {
 // The same projection serves commands, scheduling and readers. Manual runs have always
 // been allowed outside the schedule; schedule-only blockers make that distinction explicit.
 export function progress(d: Experiment, now: number) {
+  const latest = d.rounds.at(-1);
   const running = d.rounds.find((r: Data) => r.state === 'running');
   const aborting = d.rounds.find((r: Data) => r.state === 'aborting');
-  const evaluating = d.rounds.find((r: Data) => r.state === 'evaluating');
-  const discussing = d.rounds.find((r: Data) => r.analysis?.waiting?.length && !r.decision);
-  const undecided = d.rounds.find((r: Data) => r.report && !r.decision && !r.analysis?.waiting?.length);
+  // Superseded older cycles that are still evaluating/discussing/undecided never block newer cycles (DESIGN §0.3 第 6 条).
+  const evaluating = latest?.state === 'evaluating' ? latest : undefined;
+  const discussing = latest?.analysis?.waiting?.length && !latest.decision ? latest : undefined;
+  const undecided = latest?.report && !latest.decision && !latest.analysis?.waiting?.length ? latest : undefined;
   const interrupted = d.rounds.find((r: Data) => r.state === 'interrupted');
+  const evaluatingCycles = d.rounds.filter((r: Data) => r.state === 'evaluating').map((r: Data) => r.n);
+  const discussingCycles = d.rounds.filter((r: Data) => r.analysis?.waiting?.length && !r.decision).map((r: Data) => r.n);
   const settled = prepSettled(d);
   const blockers: Blocker[] = [];
   const add = (code: string, message: string, role: string, action: string, scope: Blocker['scope'] = 'all', details: Partial<Blocker> = {}) => blockers.push({ code, message, role, action, scope, ...details });
@@ -147,13 +151,19 @@ export function progress(d: Experiment, now: number) {
   const role = action?.role || 'executor';
   const memberIds = action?.memberIds || (role === 'manager' ? (d.policy.manager?.catId ? [d.policy.manager.catId] : [])
     : role === 'analyze' && discussing ? [...discussing.analysis.waiting] : d.members.filter((m) => m.role === role && m.catId).map((m) => m.catId));
+  const budgetReached = !!(d.objective.stop?.maxCycles && (d.objective.budget?.used || 0) >= d.objective.stop.maxCycles);
+  const canStartSupplementary = !['done', 'retired', 'paused'].includes(d.objective.state)
+    && settled && d.executor.state === 'passed' && !!d.executor.commands
+    && !running && !aborting && !interrupted && !d.versionRequest?.repair && !budgetReached;
   return {
     phase, role, memberIds, prepSettled: settled,
     canRunCycle: !blockers.some((b) => b.scope === 'all'), canSchedule: blockers.length === 0,
+    canStartSupplementary,
     canAbortCycle: !!running && !aborting,
     blockers, nextAction: { op: action?.action || 'runCycle', role, memberIds, ...(action?.section ? { section: action.section, step: action.step, ...(action.by ? { by: action.by } : {}) } : {}), ...(action?.count !== undefined ? { count: action.count } : {}) },
     runningCycle: running?.n ?? null, abortingCycle: aborting?.n ?? null,
-    evaluatingCycle: evaluating?.n ?? null, discussingCycle: discussing?.n ?? null,
+    evaluatingCycle: evaluating?.n ?? evaluatingCycles[0] ?? null, evaluatingCycles,
+    discussingCycle: discussing?.n ?? discussingCycles[0] ?? null, discussingCycles,
     analysisWaiting: discussing?.analysis.waiting || [], pendingDecisionCycle: undecided?.n ?? null,
     interruptedCycle: interrupted?.n ?? null,
     awaitingCycleVars: blockers.some((b) => b.code === 'cycleVars') && !running && !aborting && !evaluating && !discussing && !undecided && !d.versionRequest && !['done', 'retired'].includes(d.objective.state),

@@ -434,8 +434,10 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         else delete merged.tier;
         if (!quick && (round.plan.tierRule?.adoption === false || round.plan.tier === 'explore') && Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length) merged.reservedSeeds = round.plan.reservedSeeds;
         else delete merged.reservedSeeds;
-        if (!quick && activeGroups(round).length > 1 && (round.plan.order === 'balanced' || round.plan.order === 'interleaved')) {
-          merged.pairedPlan = activeRuns(round).map((r: Data) => ({ group: r.group, seed: r.seed }));
+        const pairedGroups = activeGroups(round).filter((g: Data) => !g.reuse && !g.appended?.unpaired);
+        if (!quick && !group.appended?.unpaired && pairedGroups.length > 1 && (round.plan.order === 'balanced' || round.plan.order === 'interleaved')) {
+          const pairedIds = new Set(pairedGroups.map((g: Data) => g.id));
+          merged.pairedPlan = activeRuns(round).filter((r: Data) => pairedIds.has(r.group)).map((r: Data) => ({ group: r.group, seed: r.seed }));
         } else {
           delete merged.pairedPlan;
         }

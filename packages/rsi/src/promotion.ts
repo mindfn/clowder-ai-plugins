@@ -1,4 +1,4 @@
-import { activeGroups, activeRuns, controlSkipped } from './groups.js';
+import { activeRuns, controlSkipped, executedGroups, isAppendedUnpaired, isReusedGroup } from './groups.js';
 import { gatedCompare, referenceOf, workloadChange, workloadMismatch } from './workload.js';
 import { fingerprint, plannedParameters, parametersMatch, resourceKeys, scientific } from './parameters.js';
 import { record } from './store.js';
@@ -16,21 +16,25 @@ export interface ManualAdoption {
 export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?: number, groupId?: string): ManualAdoption | null {
   const version = d.versions.find((v: Data) => v.id === versionId);
   if (!version) return null;
-  const candidates = (r: Data): Data[] => activeGroups(r).filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
+  const candidates = (r: Data): Data[] => executedGroups(r).filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
   const rounds = d.rounds.filter((r: Data) => candidates(r).some((g: Data) => g.version === versionId)).sort((a: Data,b: Data) => a.n-b.n);
   const round = cycle === undefined ? rounds.at(-1) : rounds.find((r: Data) => r.n === cycle);
   if (!round || controlSkipped(round)) return null;
   const arms = candidates(round);
   const group = groupId === undefined ? (arms.length === 1 ? arms[0] : undefined) : arms.find((g: Data) => g.id === groupId);
-  if (!group || group.version !== versionId) return null;
+  if (!group || group.version !== versionId || isReusedGroup(group) || isAppendedUnpaired(round, group)) return null;
+  // Adopting a version from an older cycle requires re-checking against the current version (DESIGN §0.3 第 6 条).
+  const ref = referenceOf(round);
+  const currentVersion = d.objective?.currentVersion;
+  if (currentVersion && ref?.version && ref.version !== currentVersion) return null;
   // A single arm has no per-arm verdict, so the workload is checked here for every arm, not only through the stored comparison.
-  if (workloadMismatch(round, group, referenceOf(round))) return null;
+  if (workloadMismatch(round, group, ref)) return null;
   const veto = rounds.filter((r: Data) => r.report?.disposition === 'dead_end' || ['rollback','sunset'].includes(r.report?.verdict)).at(-1)?.n ?? -1;
   if (round.n <= veto || round.state !== 'done' || round.aborted || round.report?.verdict !== 'keep' || !round.plan.seeds?.length) return null;
   if (arms.length !== 1 && !gatedCompare(round)?.groups?.some((c: Data) => c.group === group.id && c.eligible === true && c.beatsControl === true)) return null;
   const measured = activeRuns(round);
   if (!measured.length || measured.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return null;
-  if (!activeGroups(round).every((g: Data) => round.plan.seeds.every((seed: number) => measured.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;
+  if (!executedGroups(round).every((g: Data) => round.plan.seeds.every((seed: number) => measured.some((run: Data) => run.group === g.id && run.seed === seed)))) return null;
   const runs = measured.filter((run: Data) => run.group === group.id);
   const metrics = round.metrics || d.metricHistory?.find((m: Data) => m.version === round.metricVersion) || (!round.metricVersion || round.metricVersion === d.metrics.version ? d.metrics : undefined);
   if (!metrics) return null;

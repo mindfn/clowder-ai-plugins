@@ -1,7 +1,7 @@
 import { plannedParameters, parametersMatch } from './parameters.js';
 import { gatedCompare, workloadChange } from './workload.js';
 import { record, text } from './store.js';
-import { activeGroups, activeRuns, controlSkipped } from './groups.js';
+import { activeRuns, controlSkipped, executedGroups, isAppendedUnpaired, isReusedGroup } from './groups.js';
 import { executionVersion } from './versions.js';
 import type { Data, Experiment } from './types.js';
 
@@ -96,7 +96,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     if (rule.sameScenario !== false && r.scenario !== plan.scenario) return false;
     const metrics = r.metrics || d.metricHistory?.find((m: Data) => m.version === r.metricVersion);
     if (!metrics || !same({version:metrics.version,items:metrics.items,slices:metrics.slices}, {version:d.metrics.version,items:d.metrics.items,slices:d.metrics.slices})) return false;
-    const groups = activeGroups(r), runs = activeRuns(r);
+    const groups = executedGroups(r), runs = activeRuns(r);
     if (controlSkipped(r) || !r.plan.seeds?.length || !groups.length || !runs.length || runs.some((run: Data) => run.error || run.state !== 'done' || run.evidence !== true)) return false;
     const guards = metrics.items.filter((m: Data) => m.guard);
     if (runs.some((run: Data) => guards.some((m: Data) => {
@@ -105,7 +105,7 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     }))) return false;
     if (!groups.every((g: Data) => r.plan.seeds.every((seed: number) => runs.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true)))) return false;
     if (!sliceGuardsPass(metrics, r)) return false;
-    const candidates = groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline');
+    const candidates = groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline' && !isReusedGroup(g) && !isAppendedUnpaired(r, g));
     const hasControl = groups.some((g: Data) => g.control || g.id === 'control');
     // A whole-cycle verdict only identifies an arm in a single-arm screen. With
     // control, use the plugin's per-arm criterion; never borrow a control or peer's win.
