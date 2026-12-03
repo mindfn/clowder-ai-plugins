@@ -48,10 +48,14 @@ export function versionRevisionSync(d: Data, version: Data, executed: Data = exe
   if (typeof projectPath !== 'string' || !projectPath) return { known: false, revision: null };
   if (!executed.commit) {
     if (!existsSync(projectPath)) return { known: false, revision: null };
-    return { known: true, revision: projectRevisionSync(projectPath) };
+    const revision = projectRevisionSync(projectPath);
+    return revision ? { known: true, revision } : { known: false, revision: null };
   }
   const wt = worktreeOf(version, executed);
-  if (wt && existsSync(wt)) return { known: true, revision: projectRevisionSync(wt) };
+  if (wt && existsSync(wt)) {
+    const revision = projectRevisionSync(wt);
+    return revision ? { known: true, revision } : { known: false, revision: null };
+  }
   if (!existsSync(projectPath)) return { known: false, revision: null };
   try {
     const commit = execFileSync('git', ['rev-parse', '--verify', `${executed.commit}^{commit}`], { cwd: projectPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();

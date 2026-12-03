@@ -10,6 +10,8 @@ export const resourceKeys = (plan: Data): string[] => [...new Set<string>([...(p
 export const scientific = (values: Data, resources: string[]) => Object.fromEntries(Object.entries(values).filter(([key]) =>
   !['seed', 'tier', 'reservedSeeds', 'pairedPlan'].includes(key) && !resources.includes(key)));
 
+export const usableEnvText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0;
+
 // A version's code and config as declared: its commit and its inline config or config path.
 export const definitionOf = (version: Data): string => fingerprint({ config: version.config, commit: version.commit || null });
 // The measurement chain a run used: the harness checkout, and how the executor runs and reads it.

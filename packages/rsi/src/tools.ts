@@ -317,6 +317,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       delete d.versionRequest;
       if (d.upcoming) {
         delete d.upcoming.cycleVars;
+        delete d.upcoming.workloadVars;
         d.upcoming.requiresExplicitPlan = 'registeredVersion';
       }
       message(state, d, now, `已登记独立候选 ${id}`, '下一周期从第 5 步显式提交计划。', 'plan');

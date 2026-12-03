@@ -1,11 +1,11 @@
 import { roundMetricVersion } from './compare.js';
 import { groupSkip } from './groups.js';
-import { definitionOf, fingerprint, measurementOf, plannedParameters, resourceKeys, scientific } from './parameters.js';
+import { definitionOf, fingerprint, measurementOf, plannedParameters, resourceKeys, scientific, usableEnvText } from './parameters.js';
 import { slotPolicy } from './slots.js';
 import { record } from './store.js';
 import { tierOf } from './tiers.js';
 import { executionVersion, readVersionConfigSync, versionRevisionSync } from './versions.js';
-import { workloadChange, workloadOf } from './workload.js';
+import { declaredWorkload, workloadChange, workloadOf } from './workload.js';
 import type { Data, Experiment } from './types.js';
 
 // An objective's experiments 1…N (DESIGN §0.3): d.arms[] = { no, name, identity, conditions, labels, notes, created, seen }.
@@ -58,8 +58,7 @@ export function ensureArms(d: Experiment): Data[] {
 // A frozen plan answers with its snapshot, so a group added to a running cycle is judged as the cycle started.
 export function armIdentity(d: Experiment, plan: Data, group: Data): { identity: string; conditions: Data } {
   const planned = plannedParameters(d.versions.find((v: Data) => v.id === (group.version || d.objective.currentVersion)), group, plan);
-  const { dataset, spec, vars = {}, unresolved } = workloadOf({ plan }, group, d);
-  const workload: Data = { dataset, spec, vars, ...(unresolved ? { unverified: true } : {}) };
+  const workload = declaredWorkload(d, plan, group);
   const conditions = { definition: planned.definition, effective: planned.effective ?? planned.overrides, workload,
     measurement: plan.frozen?.measurement ?? registeredMeasurement(d), method: group.method ?? null };
   return { identity: fingerprint(conditions), conditions };
@@ -88,8 +87,7 @@ export function armOf(d: Experiment, cycle: number, group: string): number | nul
 const ENVIRONMENT = { machine: '机器', chip: '芯片', driver: '驱动', python: 'Python', data: '数据版本' } as const;
 const reported = (value: unknown) => value === undefined ? '未报' : typeof value === 'string' ? value : JSON.stringify(value);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-const usableField = (value: unknown) => typeof value === 'string' ? value.trim().length > 0 : value !== undefined && value !== null;
-const hasHardwareEvidence = (env: unknown): env is Data => record(env) && usableField(env.machine) && usableField(env.chip);
+const hasHardwareEvidence = (env: unknown): env is Data => record(env) && usableEnvText(env.machine) && usableEnvText(env.chip);
 const testedVersionId = (plan: Data): string | undefined => {
   const groups: Data[] = plan.groups || [];
   const control = groups.find((g: Data) => g.control);
@@ -124,9 +122,10 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   const expected = plannedParameters(execTo, wanted, plan);
   if (to.id === group.version && (round.executionRevisions?.[to.id] ?? 0) !== (to.revisions?.at(-1)?.rev ?? 0)
     || runs.some(run => run.parameters.definition !== expected.definition)) return '执行修订不同';
-  if (typeof d.objective?.projectPath === 'string' && d.objective.projectPath) {
-    const rev = versionRevisionSync(d, to, execTo);
-    if (!rev.known || rev.revision !== first.revision) return '代码检出不同（目标工作区或修订已变化），只能重跑';
+  const hasProject = typeof d.objective?.projectPath === 'string' && d.objective.projectPath.length > 0;
+  const targetRev = hasProject ? versionRevisionSync(d, to, execTo) : null;
+  if (typeof first.revision === 'string' && first.revision && targetRev && (!targetRev.known || targetRev.revision !== first.revision)) {
+    return '代码检出不同（目标工作区或修订已变化），只能重跑';
   }
   if (runs.some(run => run.parameters.resources !== expected.resources)) return '有效条件不同（变量或本轮参数）';
   if (expected.effective !== undefined) {
@@ -146,7 +145,7 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   if (typeof round.plan.frozen?.measurement !== 'string') return '旧周期没有登记测法快照，只能重跑';
   if (round.plan.frozen.measurement !== (target.plan.frozen?.measurement ?? registeredMeasurement(d)) || (group.method ?? null) !== (wanted.method ?? null)) return '测法不同';
   const usesHarness = Object.values(d.executor?.commands || {}).some((command) => typeof command === 'string' && command.includes('{harness}'));
-  if (usesHarness || (typeof d.objective?.projectPath === 'string' && d.objective.projectPath)) {
+  if (usesHarness || hasProject) {
     let targetHarness: { known: boolean; revision: string | null } = { known: true, revision: null };
     if (usesHarness) {
       const harnessId = testedVersionId(plan);
@@ -154,7 +153,7 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
       const harnessExec = executionVersion(harnessBase);
       targetHarness = harnessExec.commit ? versionRevisionSync(d, harnessBase, harnessExec) : versionRevisionSync(d, to, execTo);
     }
-    if (usesHarness && !targetHarness.known) return '测法不同（无法核对测量工具链修订，只能重跑）';
+    if (usesHarness && (!targetHarness.known || !targetHarness.revision)) return '测法不同（无法核对测量工具链修订，只能重跑）';
     if (first.measurement !== measurementOf(d.executor || {}, targetHarness.revision)) return '测法不同（测量工具链或执行器配置已变化）';
   }
   if (round.plan.slotPolicy?.formal === 'parallel' && round.plan.slotPolicy.aa !== true) {
@@ -172,5 +171,9 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   const machine = round.plan.slotPolicy?.machine, here = plan.slotPolicy?.machine;
   if (machine && here && machine !== here) return `资源池机器标签不同：${machine} 对 ${here}`;
   const metrics = roundMetricVersion(d, round), current = String(d.metrics?.version || 'E1');
-  return metrics === current ? null : `指标定义版本不同：${metrics} 对 ${current}`;
+  if (metrics !== current) return `指标定义版本不同：${metrics} 对 ${current}`;
+  // An unknown checkout (e.g. non-Git directory where revision is null) cannot prove code stayed unchanged.
+  if (typeof first.revision !== 'string' || !first.revision) return '旧读数缺少代码检出指纹，无法确认代码未变，只能重跑';
+  if (targetRev && (!targetRev.known || targetRev.revision !== first.revision)) return '代码检出不同（目标工作区或修订已变化），只能重跑';
+  return null;
 }

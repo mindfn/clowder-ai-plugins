@@ -263,8 +263,9 @@ export function runCycle(state: RsiState, d: Experiment, now: number, actor = 's
     if (plan.explicitSeeds && d.upcoming) d.upcoming.requiresExplicitPlan = 'explicitSeeds';
     if (!planned) {
       d.rounds.push(round);
-      // One-shot per-cycle runtime overrides are snapshotted onto round.plan and never carried into future cycles.
+      // One-shot per-cycle runtime overrides and carried confirmation workloadVars are snapshotted onto round.plan.
       if (d.upcoming?.cycleVars) delete d.upcoming.cycleVars;
+      if (d.upcoming?.workloadVars) delete d.upcoming.workloadVars;
     }
   }
   d.objective.round = round.n;

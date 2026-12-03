@@ -12,6 +12,20 @@ const same = (a: unknown, b: unknown) => a === undefined || b === undefined ? a 
 const pickVars = (values: Data, keys: string[]): Data =>
   Object.fromEntries(keys.filter(key => Object.hasOwn(values, key)).map(key => [key, values[key]]));
 
+// Declared workload for arm identity and start-time freeze (DESIGN §0.6 第 11 项): never reads file-backed
+// config bytes from disk, so changing file contents at the same path preserves the arm number while flagging
+// unverified workload keys to be resolved from actual run records and reuse checks.
+export function declaredWorkload(d: Data, plan: Data | undefined, group: Data | undefined): { dataset: string | null; spec: string | null; vars: Data; unverified?: true } {
+  const { dataset, spec } = { ...plan?.comparison, ...group?.comparison };
+  const keys: string[] = plan?.frozen?.workloadVars ?? d.executor?.workloadVars ?? [];
+  if (!keys.length) return { dataset: dataset || null, spec: spec || null, vars: {} };
+  const version = d.versions?.find((v: Data) => v.id === (group?.version || d.objective?.currentVersion));
+  const overrides: Data = { ...version?.vars, ...(group?.vars ?? group?.overrides), ...(record(plan?.workloadVars) ? plan.workloadVars : {}), ...plan?.cycleVars };
+  const base: Data = record(version?.config) ? version.config : {};
+  const unverified = typeof version?.config === 'string' && keys.some(key => !Object.hasOwn(overrides, key));
+  return { dataset: dataset || null, spec: spec || null, vars: pickVars({ ...base, ...overrides }, keys), ...(unverified ? { unverified: true as const } : {}) };
+}
+
 // The registered workload variables as the executor reads them: base config (inline or file), version defaults,
 // group vars, carried confirmation workloadVars, then cycleVars.
 function workloadVars(d: Data, plan: Data | undefined, group: Data | undefined): { vars: Data; unresolved?: string } {

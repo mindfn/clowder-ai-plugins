@@ -70,6 +70,7 @@ export function progress(d: Experiment, now: number) {
       plan = structuredClone(source);
       // Its own start-time snapshot is written when it starts (runCycle); one handed in is never trusted.
       delete plan.frozen;
+      if (!plan.groups.some((g: Data) => g.confirm)) delete plan.workloadVars;
       // Freeze the pool settings before any evidence check computes this plan's fingerprint.
       const slots = slotPolicy(d, plan);
       if (slots) plan.slotPolicy = slots;

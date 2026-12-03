@@ -6689,3 +6689,73 @@ test('the skill’s experiment-group example runs as written: RSI adds the curre
     for (const [key, value] of Object.entries(declared)) assert.deepEqual(config[key], value, `${group.id} ${key}`);
   }
 });
+
+test('Step 5 plan submission strips internal confirmation workloadVars so external plans cannot override group variables', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const plan = {
+    groups: [
+      { id: 'control', label: 'Control', control: true, vars: { delta: 0 } },
+      { id: 'change', label: 'Change', vars: { delta: 1 } },
+    ],
+    seeds: [11, 23],
+    workloadVars: { delta: 99 },
+  };
+  await f.initialize(o, plan);
+  assert.equal((await f.read()).experiments[o.id].upcoming.workloadVars, undefined);
+  const round = await execute(f, o);
+  const actual = await Promise.all(round.runs.filter(run => run.seed === 11).map(async run => ({
+    group: run.group,
+    delta: JSON.parse(await readFile(join(run.directory, 'config.json'), 'utf8')).delta,
+  })));
+  assert.deepEqual(actual, [{ group: 'control', delta: 0 }, { group: 'change', delta: 1 }]);
+});
+
+test('changing bytes at the same file-backed config path preserves arm number while actual runs still gate comparison and reuse', async (t) => {
+  const { freezeGroups } = await import('../dist/arms.js');
+  const f = await fixture(t);
+  const raw = join(f.project, 'config.json');
+  const group = { id: 'change', label: 'Change', version: 'v1', vars: {} };
+  const d = { objective: { projectPath: f.project, currentVersion: 'v1' },
+    versions: [{ id: 'v1', config: raw, vars: {} }], rounds: [],
+    executor: { workloadVars: ['tokens'] } };
+  const freeze = (cycle) => freezeGroups(d, { groups: [group], seeds: [cycle] }, [group], { cycle, at: cycle, by: 'owner' });
+  await writeFile(raw, JSON.stringify({ tokens: 64 }));
+  const first = freeze(1);
+  await writeFile(raw, JSON.stringify({ tokens: 128 }));
+  const next = freeze(2);
+  assert.equal(next.arms.change, first.arms.change);
+  assert.equal(first.workloads.change.unverified, true);
+  assert.equal(next.workloads.change.unverified, true);
+});
+
+test('non-string placeholder machine/chip values are rejected at both preflight capture and reuseIssue', async (t) => {
+  const { reuseIssue } = await import('../dist/arms.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  f.commands.preflight = `printf '%s\\n' '{"machine":false,"chip":{}}'`;
+  const plan = { groups: [{ id: 'change', label: 'Change', vars: { delta: 1 } }], seeds: [11, 23] };
+  await f.initialize(o, plan);
+  const round = await execute(f, o);
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(d.executor.environment, undefined);
+  assert.equal(round.runs.find(r => r.group === 'change').env.reported, undefined);
+  assert.match(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /运行环境|环境快照/);
+  // Even if manually injected into stored state, reuseIssue rejects non-string placeholders.
+  const forged = structuredClone(d);
+  forged.executor.environment = { machine: false, chip: {}, at: 1 };
+  for (const run of forged.rounds[0].runs) Object.assign(run.env, { machine: false, chip: {}, reported: true });
+  assert.match(reuseIssue(forged, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /运行环境|环境快照/);
+});
+
+test('non-Git projects with unknown checkout revision (null) cannot prove old code matches current code for reuse', async (t) => {
+  const { reuseIssue } = await import('../dist/arms.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  f.commands.preflight = `printf '%s\\n' '{"machine":"fixture-node","chip":"fixture-chip"}'`;
+  const plan = { groups: [{ id: 'change', label: 'Change', vars: { delta: 1 } }], seeds: [11, 23] };
+  await f.initialize(o, plan);
+  const round = await execute(f, o);
+  const d = (await f.read()).experiments[o.id];
+  assert.equal(round.runs.find(run => run.group === 'change').parameters.revision, null);
+  const file = join(f.project, 'simulate.mjs');
+  await writeFile(file, (await readFile(file, 'utf8')).replace('score:Number(seed)', 'score:1000+Number(seed)'));
+  assert.match(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /代码|检出|执行指纹/);
+});

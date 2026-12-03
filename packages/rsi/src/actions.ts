@@ -1098,6 +1098,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (candidate) delete d.candidate;
       if (d.upcoming) {
         delete d.upcoming.cycleVars;
+        delete d.upcoming.workloadVars;
         const rest = (d.upcoming.groups || []).filter((g: Data) => !g.control && g.id !== 'control' && !(g.confirm && (g.version === requestedId || g.version === candidate?.version)));
         if (!d.upcoming.rerunOf) d.upcoming.groups = [controlGroup(d), ...rest];
       }

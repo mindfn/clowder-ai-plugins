@@ -1,7 +1,7 @@
 import { executionRuns, queuedRuns } from './quick.js';
 import { activeGroups, activeRuns, markGroupSkipped } from './groups.js';
 import { parseDataBlocks, RUN_BLOCKS_BUDGET } from './structured-data.js';
-import { executionParameters, fingerprint, measurementOf } from './parameters.js';
+import { executionParameters, fingerprint, measurementOf, usableEnvText } from './parameters.js';
 import { tierEvidence } from './tiers.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -67,9 +67,7 @@ function reportedEnvironment(stdout: string): Data | null {
     const env: Data = {};
     for (const name of ['python', 'driver', 'dataVersion', 'machine', 'chip']) {
       const value = reported[name];
-      if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim().length > 0)) {
-        env[name === 'dataVersion' ? 'data' : name] = value;
-      }
+      if (usableEnvText(value)) env[name === 'dataVersion' ? 'data' : name] = value;
     }
     return Object.keys(env).length ? env : null;
   } catch { return null; }
