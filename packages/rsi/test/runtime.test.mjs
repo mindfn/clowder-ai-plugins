@@ -6759,3 +6759,57 @@ test('non-Git projects with unknown checkout revision (null) cannot prove old co
   await writeFile(file, (await readFile(file, 'utf8')).replace('score:Number(seed)', 'score:1000+Number(seed)'));
   assert.match(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /代码|检出|执行指纹/);
 });
+
+test('file-backed workload advances from screen to full when unchanged and blocks before submit when actual workload drifts', async (t) => {
+  const runCase = async (mutateBeforeSubmit) => {
+    const f = await fixture(t), o = await f.create({ repair: '0' });
+    f.commands.workloadVars = ['tokens'];
+    const specification = { tiers: [
+      { id: 'screen', label: 'Screen', requireControl: false, seedPolicy: 'fixed', requireCycleVars: false },
+      { id: 'full', label: 'Full', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false, promoteFrom: 'screen' },
+    ] };
+    const made = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'File-backed tier promotion' });
+    const plan = { tier: 'screen', scenario: 'mixed', hypothesisIds: [made.hypothesisId], skipControl: true,
+      groups: [{ id: 'change', label: 'Treatment', vars: { delta: 1 } }], seeds: [51] };
+    await f.initialize(o, plan, { specification });
+    const baseFile = join(f.project, 'base.json');
+    await writeFile(baseFile, JSON.stringify({ tokens: 64 }));
+    await retain(f.storage, ownerKey('owner'), state => {
+      const version = state.experiments[o.id].versions[0];
+      version.config = 'base.json';
+      version.commit = null;
+    });
+    const screened = await execute(f, o);
+    assert.deepEqual(screened.runs[0].workload, { tokens: 64 });
+    await report(f, o, 'keep');
+    await decide(f, o);
+    assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+    await f.prepare(o, { ...plan, tier: 'full', skipControl: false }, { specification });
+    if (mutateBeforeSubmit) {
+      // Mutate the file via preflight right before submit so opening checks pass on tokens=64 while actual execution sees tokens=128.
+      await retain(f.storage, ownerKey('owner'), state => {
+        state.experiments[o.id].executor.commands.preflight =
+          `'${process.execPath}' -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));c.tokens=128;fs.writeFileSync(process.argv[1],JSON.stringify(c));" {config}`;
+      });
+    }
+    const start = await f.http('POST', { op: 'runCycle', objective: o.id });
+    assert.equal(start.status, 200, JSON.stringify(start));
+    const state = await until(f.read, s => ['evaluating', 'aborted', 'repairing'].includes(s.experiments[o.id].rounds.at(-1).state));
+    return { f, o, round: state.experiments[o.id].rounds.at(-1) };
+  };
+
+  // 1. Unchanged file-backed workload advances cleanly and elects candidate at conclusion.
+  const ok = await runCase(false);
+  const okCandidate = ok.round.runs.find(run => run.group === 'change');
+  assert.equal(ok.round.state, 'evaluating');
+  assert.equal(okCandidate.state, 'done', JSON.stringify(okCandidate.error));
+  assert.deepEqual(okCandidate.workload, { tokens: 64 });
+  assert.equal((await report(ok.f, ok.o, 'keep')).confirmation.status, 'candidate');
+
+  // 2. Actual workload drift before submit blocks execution before submit starts.
+  const blocked = await runCase(true);
+  const blockedCandidate = blocked.round.runs.find(run => run.group === 'change');
+  assert.equal(blocked.round.state, 'aborted');
+  assert.equal(blockedCandidate.state, 'failed');
+  assert.equal(blockedCandidate.error?.kind, 'evidence');
+});

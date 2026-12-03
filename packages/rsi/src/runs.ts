@@ -519,7 +519,8 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         const runWorkload = !quick && workloadKeys.length
           ? Object.fromEntries(workloadKeys.filter(k => Object.hasOwn(submittedData, k)).map(k => [k, submittedData[k]])) : undefined;
         if (tiered && parameters && !group.control && group.id !== 'control') {
-          const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] }, actual = [{ group: group.id, parameters }];
+          const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] };
+          const actual = [{ group: group.id, parameters, ...(runWorkload ? { workload: runWorkload } : {}) }];
           if (rule.promoteFrom && tierEvidence(d, plan, rule.promoteFrom, rule.promotion, actual).length < (rule.promotion?.minCycles || 1)) {
             throw new EvidenceBlocked('Actual execution config or checkout differs from qualifying lower-tier evidence; submit was not started');
           }

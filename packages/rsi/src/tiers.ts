@@ -106,10 +106,13 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     const qualified = candidates.filter((g: Data) => hasControl
       ? gatedCompare(r)?.groups?.some((c: Data) => c.group === g.id && c.eligible === true && c.beatsControl === true)
       : candidates.length === 1 && r.plan.tierRule.requireControl === false);
+    const targetRound = actualRuns
+      ? { plan, runs: actualRuns.map((run: Data) => ({ ...run, state: run.state ?? 'done', error: run.error ?? null })) }
+      : { plan };
     return targets.every((g: Data) => qualified.some((old: Data) =>
       old.version === (g.version || d.objective.currentVersion) && sameParameters(d, plan, g, r, old, actualRuns)
       // Parameter fingerprints do not include the test set or spec: a win on one workload never opens a tier on another.
-      && !workloadChange(r, old, { plan }, g, d)));
+      && !workloadChange(r, old, targetRound, g, d)));
   }).map((r: Data) => r.n);
 }
 
