@@ -72,8 +72,10 @@ export function freezeGroups(d: Experiment, plan: Data, groups: Data[], meta: { 
   const arms = ensureArms(d);
   for (const group of groups) {
     const { identity, conditions } = armIdentity(d, plan, group);
+    const version = d.versions.find((v: Data) => v.id === (group.version || d.objective.currentVersion));
+    const declaredVars = scientific({ ...(record(version?.vars) ? version.vars : {}), ...(group.vars ?? group.overrides), ...(record(plan.workloadVars) ? plan.workloadVars : {}), ...plan.cycleVars }, resourceKeys(plan));
     frozen.workloads[group.id] = structuredClone(conditions.workload);
-    frozen.arms[group.id] = place(arms, identity, { name: group.label, conditions, labels: labelsOf(plan, group, conditions.workload),
+    frozen.arms[group.id] = place(arms, identity, { name: group.label, conditions, labels: labelsOf(plan, group, conditions.workload), declaredVars,
       created: { cycle: meta.cycle, at: meta.at, by: meta.by } }, meta.cycle, group.id);
   }
   return frozen;

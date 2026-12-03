@@ -1,7 +1,7 @@
 import { executionRuns } from './quick.js';
 import { candidateSourceIssue } from './workload.js';
 import { recordAA, storeSlots, validateSlots } from './slots.js';
-import { activeGroups, activeRuns } from './groups.js';
+import { activeGroups, activeRuns, stripAppendedGroups } from './groups.js';
 import { roundMetrics } from './compare.js';
 import { currentDeliveryJudgment, deliveryCriterionIssue, deliveryJudgment } from './delivery.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
@@ -51,7 +51,7 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
       const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
       d.upcoming = d.policy.tiers
-        ? { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
+        ? { ...basePlan, groups: stripAppendedGroups(round.skipped ? activeGroups(round) : basePlan.groups), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
         : { ...basePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
     }
     const hypothesisIds = decideHypotheses(d, round, now);

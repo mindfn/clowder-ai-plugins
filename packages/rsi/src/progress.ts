@@ -98,7 +98,7 @@ export function progress(d: Experiment, now: number) {
         const vars = current.vars ?? ((!declared?.version || declared.version === current.id) ? declared?.vars ?? declared?.overrides ?? {} : {});
         initialVars = structuredClone(vars);
         const others = plan.groups.filter((g: Data) => !g.control && g.id !== 'control')
-          .map((g: Data) => {
+          .map(({ appended: _dropAppended, ...g }: Data) => {
             const group: Data = { ...g, control: false, vars: g.vars ?? g.overrides, version: g.version || current.id };
             const version = d.versions.find((v: Data) => v.id === group.version);
             if (version?.role === 'baseline' && groupUsesVersionDefaults(group, version)) group.role = 'baseline';

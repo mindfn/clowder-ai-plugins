@@ -20,9 +20,22 @@ export function executedGroups(round: Data): Data[] {
   return activeGroups(round).filter((group: Data) => !isReusedGroup(group));
 }
 
+export function pairedGroups(round: Data): Data[] {
+  return executedGroups(round).filter((group: Data) => !isAppendedUnpaired(round, group));
+}
+
 export function activeRuns(round: Data): Data[] {
   const groups = new Set(executedGroups(round).map(group => group.id));
   return (round.runs || []).filter((run: Data) => groups.has(run.group) && run.state !== 'skipped');
+}
+
+export function pairedRuns(round: Data): Data[] {
+  const groups = new Set(pairedGroups(round).map(group => group.id));
+  return (round.runs || []).filter((run: Data) => groups.has(run.group) && run.state !== 'skipped');
+}
+
+export function stripAppendedGroups(groups: Data[] | undefined): Data[] {
+  return (groups || []).map(({ appended: _dropAppended, ...rest }: Data) => rest);
 }
 
 export function controlSkipped(round: Data): boolean {

@@ -1,6 +1,6 @@
 import { quickSummary } from './quick.js';
 import { validateSlots } from './slots.js';
-import { controlSkipped, groupSkip } from './groups.js';
+import { controlSkipped, groupSkip, stripAppendedGroups } from './groups.js';
 import { championVsBaseline } from './baseline.js';
 import { experimentConclusion, hypothesisBatchIssue, hypothesisFields, hypothesisRefreshState, hypothesisViews, importHypotheses, planAssociations } from './hypotheses.js';
 import { tierOf, tiersOf, validateTiers } from './tiers.js';
@@ -286,6 +286,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       ...(Array.isArray(input.changes.items) ? { items: input.changes.items.filter((it: unknown) => record(it) && text(it.name)).map((it: Data) => ({ op: ['set', 'add', 'del'].includes(it.op) ? it.op : 'set', name: it.name, ...(it.from !== undefined ? { from: String(it.from) } : {}), ...(it.to !== undefined ? { to: String(it.to) } : {}) })) } : {}),
     } : null;
     if (request.repair?.preparation && !input.commit) return { error: 'Preparation governance requires the git commit of the fix' };
+    const hasNewerCycle = typeof request.cycle === 'number' && d.rounds.some((r: Data) => r.n > request.cycle);
     if (request.direct) {
       const target = d.versions.find((v: Data) => v.id === derivedParent);
       const revisions = (target.revisions ||= []);
@@ -297,10 +298,20 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
       revisions.push(revision);
       last.govRevision = { version: target.id, rev: revision.rev };
       stampGovernance(last, d, ctx.catId, changes);
+      if (hasNewerCycle) {
+        if (request.repair) {
+          Object.assign(last, { state: 'repaired', repairedBy: target.id });
+          (d.repairs ||= []).push({ at: now, cycle: last.n, version: target.id, revision: revision.rev, signature: request.repair.signature });
+        }
+        delete d.versionRequest;
+        message(state, d, now, `已登记执行修订 ${target.id} r${revision.rev}`, `${input.change}\n（已有更新周期，未改写现有下一周期计划。）`, 'plan');
+        syncObjective(state, d);
+        return { ok: true, version: target.id, revision: revision.rev, isolated: true };
+      }
       const { reservedSeeds: _reserved, explicitSeeds: _explicit, requiresExplicitPlan: _required, cycleVars: _vars, workloadVars: _workloadVars,
         dataBlocks: _blocks, rerunOf: _rerun, variablePrediction: _prediction, slotsAA: _slotsAA, slotPolicy: _slotPolicy, frozen: _frozen, ...plan } = last.plan;
       const order = (input.order ?? plan.order) as (RunOrder | undefined);
-      d.upcoming = { ...plan, ...(order ? { order } : {}), baseline: false };
+      d.upcoming = { ...plan, groups: stripAppendedGroups(plan.groups), ...(order ? { order } : {}), baseline: false };
       if (request.repair) {
         Object.assign(last, { state: 'repaired', repairedBy: target.id });
         (d.repairs ||= []).push({ at: now, cycle: last.n, version: target.id, revision: revision.rev, signature: request.repair.signature });
@@ -327,19 +338,25 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
     d.versions.push(versionRecord);
     if (standalone) {
       delete d.versionRequest;
-      if (d.upcoming) {
+      if (!hasNewerCycle && d.upcoming) {
         delete d.upcoming.cycleVars;
         delete d.upcoming.workloadVars;
         d.upcoming.requiresExplicitPlan = 'registeredVersion';
       }
-      message(state, d, now, `已登记独立候选 ${id}`, '下一周期从第 5 步显式提交计划。', 'plan');
+      message(state, d, now, `已登记独立候选 ${id}`, hasNewerCycle ? '已有更新周期，未改写现有下一周期计划。' : '下一周期从第 5 步显式提交计划。', 'plan');
       syncObjective(state, d);
-      return { ok: true, version: id };
+      return { ok: true, version: id, ...(hasNewerCycle ? { isolated: true } : {}) };
     }
     if (last) {
       stampGovernance(last, d, ctx.catId, changes);
       last.govDataVersion = id;
       if (request.repair?.preparation) Object.assign(last, { state: 'repaired', repairedBy: id });
+    }
+    if (hasNewerCycle) {
+      delete d.versionRequest;
+      message(state, d, now, `已登记版本 ${id}`, '已有更新周期，未改写现有下一周期计划。', 'plan');
+      syncObjective(state, d);
+      return { ok: true, version: id, isolated: true };
     }
     const changeGroup = { id: 'change', label: input.change, version: id, vars: {}, control: false, confirm: false };
     const reservedSeeds = Array.isArray(input.reservedSeeds) && input.reservedSeeds.length ? [...(input.reservedSeeds as number[])] : undefined;

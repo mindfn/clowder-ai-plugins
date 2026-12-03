@@ -1,6 +1,6 @@
-import { activeGroups, activeRuns, canSkipGroup, controlSkipped, executedGroups, groupSkip, isAppendedUnpaired, isReusedGroup, markGroupSkipped, skippedRerunGroups } from './groups.js';
+import { activeGroups, activeRuns, canSkipGroup, controlSkipped, executedGroups, groupSkip, isAppendedUnpaired, isReusedGroup, markGroupSkipped, skippedRerunGroups, stripAppendedGroups } from './groups.js';
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
-import { armOf, ensureArms, freezeGroups, reuseIssue } from './arms.js';
+import { armIdentity, armOf, ensureArms, freezeGroups, reuseIssue } from './arms.js';
 import { resourceKeys } from './parameters.js';
 import { adoptedVars, adoptionConfigIssue } from './promotion.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
@@ -104,11 +104,12 @@ export function controlGroup(d: Experiment): Data {
 // effective test set, spec and non-resource workload variables are frozen into the plan and both groups inherit them,
 // without using cycleVars (which holds single-round leases/resources and gates requireCycleVars).
 function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group: Data, tier: string, seeds: number[]): Data {
+  const { appended: _dropAppended, ...cleanGroup } = group;
   const source = d.rounds.find((r: Data) => r.n === candidate.cycle);
-  if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds };
+  if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...cleanGroup, control: false, confirm: true }], seeds };
   const { comparison: _cyclePlan, workloadVars: _oldWorkloadVars, ...plan } = basePlan;
-  const inherit = ({ comparison: _own, ...rest }: Data): Data => rest;
-  const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group);
+  const inherit = ({ comparison: _own, appended: _app, ...rest }: Data): Data => rest;
+  const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || cleanGroup);
   const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
   const resources = resourceKeys(source.plan);
   // Only carry workload variables that were assigned at the cycle level (cycleVars or a prior confirmation's
@@ -122,7 +123,7 @@ function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group:
     : {};
   return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}),
     ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}), tier, skipControl: false,
-    groups: [inherit(controlGroup(d)), { ...inherit(group), control: false, confirm: true }], seeds };
+    groups: [inherit(controlGroup(d)), { ...inherit(cleanGroup), control: false, confirm: true }], seeds };
 }
 
 function canonicalJson(value: unknown): string {
@@ -229,7 +230,7 @@ export function rerunSkipped(state: RsiState, d: Experiment, round: Data, actor:
   const { tier, order, comparison, scenario, hypothesisIds, seeds, quick } = round.plan;
   const linked = (hypothesisIds || []).filter((id: string) => d.hypotheses?.some((h: Data) => h.id === id && !h.archived));
   const plan = { baseline: false, tier, order, comparison, scenario, ...(quick ? { quick: structuredClone(quick) } : {}), ...(linked.length ? { hypothesisIds: linked } : {}),
-    groups: structuredClone(groups), seeds: freshSeeds(d, seeds.length), explicitSeeds: true, rerunOf: round.n };
+    groups: stripAppendedGroups(structuredClone(groups)), seeds: freshSeeds(d, seeds.length), explicitSeeds: true, rerunOf: round.n };
   if (!validPlan(plan)) return { error: 'Unable to generate a valid rerun plan with fresh seeds', status: 409 };
   d.upcoming = plan;
   const value = `同周期重测对照与待补跑组：${groups.map(g => `${g.label} [${g.id} · ${g.version}]`).join('；')}。新种子：${plan.seeds.join('、')}。请确认本计划，按需绑定本轮参数后启动。`;
@@ -385,17 +386,22 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
   for (const raw of rawGroups) {
     if (!record(raw)) return { error: 'Each group must be an object', status: 400 };
     let base: Data = {};
+    let armNo: number | undefined;
     if (raw.arm !== undefined) {
       const no = Number(raw.arm);
       if (!Number.isSafeInteger(no) || no < 1) return { error: `Invalid arm number ${JSON.stringify(raw.arm)}`, status: 400 };
       const found = arms.find((a: Data) => a.no === no);
       if (!found) return { error: `Unknown arm ${no}`, status: 404 };
-      const { version: armVersion, dataset: armDataset, spec: armSpec, ...armVars } = found.labels || {};
+      armNo = no;
+      const { version: armVersion, dataset: armDatasetLabel, spec: armSpecLabel, ...armVars } = found.labels || {};
+      const armDataset = armDatasetLabel ?? found.conditions?.workload?.dataset;
+      const armSpec = armSpecLabel ?? found.conditions?.workload?.spec;
       const armComparison = Object.fromEntries(Object.entries({ dataset: armDataset, spec: armSpec }).filter(([, v]) => text(v)));
+      const reconstructedVars = record(found.declaredVars) ? found.declaredVars : armVars;
       base = {
         label: found.name,
         version: armVersion || current.id,
-        vars: structuredClone(armVars),
+        vars: structuredClone(reconstructedVars),
         ...(Object.keys(armComparison).length ? { comparison: armComparison } : {}),
         ...(text(found.conditions?.method) ? { method: found.conditions.method } : {}),
       };
@@ -417,6 +423,11 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
     const comparison = raw.comparison !== undefined ? structuredClone(raw.comparison) : base.comparison;
     const method = raw.method !== undefined ? raw.method.trim() : base.method;
     const verObj = d.versions.find((v: Data) => v.id === version);
+    const exactArm = armNo !== undefined
+      && raw.version === undefined
+      && rawVars === undefined
+      && raw.comparison === undefined
+      && raw.method === undefined;
     const group: Data = {
       id,
       label,
@@ -429,6 +440,7 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
       ...(raw.role ? { role: raw.role } : {}),
       ...(raw.slots !== undefined ? { slots: raw.slots } : {}),
       ...(raw.reuse ? { reuse: { cycle: Number(raw.reuse.cycle), group: String(raw.reuse.group).trim() } } : {}),
+      ...(armNo !== undefined ? { _armRef: { no: armNo, exact: exactArm } } : {}),
     };
     if (!group.role && verObj?.role === 'baseline' && groupUsesVersionDefaults(group, verObj)) group.role = 'baseline';
     normalized.push(group);
@@ -437,6 +449,25 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
     return { error: 'Group ids must be unique', status: 400 };
   }
   return { groups: normalized };
+}
+
+function verifyAndStripArmRefs(d: Experiment, plan: Data, groups: Data[]): { error: string; status: number } | null {
+  const arms = d.arms || ensureArms(d);
+  for (const g of groups) {
+    const ref = g._armRef;
+    delete g._armRef;
+    if (!ref?.exact) continue;
+    const found = arms.find((a: Data) => a.no === ref.no);
+    if (!found) return { error: `Unknown arm ${ref.no}`, status: 404 };
+    const { identity } = armIdentity(d, plan, g);
+    if (identity !== found.identity) {
+      return {
+        error: `无法按实验 ${ref.no} 的原冻结条件重建组 ${g.id}（版本配置、默认变量、工作负载或测法已变化），请显式指定条件提交新组`,
+        status: 409,
+      };
+    }
+  }
+  return null;
 }
 
 function groupSpecSignature(g: Data): string {
@@ -473,6 +504,16 @@ function submitPayloadSignature(groups: Data[], input: Data): string {
     order: input.order ?? null,
     tier: input.tier ?? null,
     cycleVars: input.cycleVars ?? null,
+    comparison: input.comparison ?? null,
+    scenario: input.scenario ?? null,
+    hypothesisIds: input.hypothesisIds ?? null,
+    quick: input.quick ?? null,
+    slotsAA: input.slotsAA ?? null,
+    reservedSeeds: input.reservedSeeds ?? null,
+    skipControl: input.skipControl ?? null,
+    dataBlocks: input.dataBlocks ?? null,
+    start: input.start ?? null,
+    supplementary: input.supplementary ?? null,
   });
 }
 
@@ -607,6 +648,8 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
   if (gap) return { error: `Required lower-tier evidence is missing: ${gap}`, status: 409 };
   plan.tierRule = { ...structuredClone(tier), requireCycleVars: !!d.policy.requireCycleVars || tier.requireCycleVars, adoption: tier.id === tiersOf(d).at(-1)!.id };
 
+  const armRefErr = verifyAndStripArmRefs(d, plan, plan.groups);
+  if (armRefErr) return armRefErr;
   const reuseErr = resolveReuseProvenance(d, plan, plan.groups);
   if (reuseErr) return reuseErr;
 
@@ -683,7 +726,7 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
   const parsedGroups = normalizeSubmittedGroups(d, input.groups);
   if ('error' in parsedGroups) return parsedGroups;
   const payloadSig = canonicalJson(parsedGroups.groups.map(groupSpecSignature));
-  const submitSig = submitPayloadSignature(parsedGroups.groups, input);
+  const submitSig = submitPayloadSignature(parsedGroups.groups, { ...input, supplementary: true });
 
   if (idempotencyKey) {
     for (const r of d.rounds) {
@@ -775,6 +818,8 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
     const gap = tierBlocker(d, { ...round.plan, groups: newGroups.filter((g) => !g.reuse) }, round.plan.tierRule);
     if (gap) return { error: `Required lower-tier evidence is missing for appended group: ${gap}`, status: 409 };
   }
+  const armRefErr = verifyAndStripArmRefs(d, round.plan, newGroups);
+  if (armRefErr) return armRefErr;
   const reuseErr = resolveReuseProvenance(d, round.plan, newGroups);
   if (reuseErr) return reuseErr;
 
@@ -916,7 +961,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   if (blocked) {
     round.state = 'aborted'; round.aborted = { reason: 'env', note: blocked.error.raw, by: 'system', at: now };
     d.objective.state = 'paused';
-    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.workloadVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy; delete d.upcoming.frozen;
+    d.upcoming = { ...round.plan, ...(Array.isArray(round.plan?.groups) ? { groups: stripAppendedGroups(round.plan.groups) } : {}), requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.workloadVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy; delete d.upcoming.frozen;
     message(state, d, now, '证据不匹配，本周期已暂停', `${blocked.error.raw}\n未派发自动修复或晋升。请在第 5 步提交重新筛选的计划、完成准备确认，再绑定必要参数并恢复。`, 'failed');
     syncObjective(state, d); return;
   }
@@ -1182,10 +1227,10 @@ export function comparison(d: Experiment, round: Data) {
       return { metric: m.id, seed: r.seed, value: value ?? null, threshold: m.threshold, dir: m.dir, pass };
     }));
     const eligible = !unpaired && comparable && valid(g.id) && result?.n === round.plan.seeds.length && guardrails.every((g: Data) => g.pass);
-    const delta = typeof result?.mean === 'number' && typeof refMean === 'number' ? result.mean - refMean : null;
-    const passes = main.margin !== undefined
-      ? main.dir === 'up' ? delta! >= -main.margin : delta! <= main.margin
-      : main.dir === 'up' ? delta! > 0 && delta! >= (main.minDelta || 0) : delta! < 0 && -delta! >= (main.minDelta || 0);
+    const delta = !unpaired && typeof result?.mean === 'number' && typeof refMean === 'number' ? result.mean - refMean : null;
+    const passes = !unpaired && delta !== null && (main.margin !== undefined
+      ? main.dir === 'up' ? delta >= -main.margin : delta <= main.margin
+      : main.dir === 'up' ? delta > 0 && delta >= (main.minDelta || 0) : delta < 0 && -delta >= (main.minDelta || 0));
     return { group: g.id, version: g.version, control: !!g.control, ...(groupSkip(round, g.id) ? { skipped: groupSkip(round, g.id) } : {}),
       ...(unpaired ? { unpaired: true, unpairedNote: '追加，未与已跑组时间配对' } : {}),
       ...(reusedControl ? { crossCycleReference: true } : {}),
@@ -1659,7 +1704,8 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...rawBasePlan } = round.plan;
+  const basePlan: Data = { ...rawBasePlan, ...(Array.isArray(rawBasePlan.groups) ? { groups: stripAppendedGroups(rawBasePlan.groups) } : {}) };
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -1707,7 +1753,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     if (!version.current) version.status = 'candidate';
     confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
     d.upcoming = confirmationPlan(d, basePlan, d.candidate, group, round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', freshSeeds(d, confirmSeedCount));
-  } else d.upcoming = { ...basePlan, ...(round.skipped ? { groups: activeGroups(round) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  } else d.upcoming = { ...basePlan, ...(round.skipped ? { groups: stripAppendedGroups(activeGroups(round)) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
   if (voided) confirmation = { ...(confirmation || { status: 'voided', version: voided.version, cycle: round.n }), voided: { version: voided.version, cycle: voided.cycle, reason: voidedReason } };
   round.confirmation = confirmation;
   round.stageMembers ||= {};
@@ -1821,7 +1867,8 @@ export function requestVersion(state: RsiState, d: Experiment, round: Data, now 
     const baseVersion = resolveRsiParent(d, round, direction.baseVersion);
     if (direction.predict) round.variablePrediction = { ...direction.predict, by: direction.by, text: direction.title, expect: direction.expect, direction: direction.id, cycle: round.n };
 
-    d.upcoming = { ...(d.upcoming || round.plan), requiresExplicitPlan: 'variableDirection', hypothesisIds };
+    const sourcePlan = d.upcoming || round.plan;
+    d.upcoming = { ...sourcePlan, ...(Array.isArray(sourcePlan?.groups) ? { groups: stripAppendedGroups(sourcePlan.groups) } : {}), requiresExplicitPlan: 'variableDirection', hypothesisIds };
     delete d.upcoming.cycleVars;
     delete d.upcoming.workloadVars;
     delete d.upcoming.slotsAA;

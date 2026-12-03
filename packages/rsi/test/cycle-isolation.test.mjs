@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seedState } from '../dist/fixtures.js';
 import { act } from '../dist/actions.js';
-import { appendGroups, comparison, conclude, cycleGroupReadouts, formatReadoutLines, submitGroups, validPlan } from '../dist/cycles.js';
+import { appendGroups, comparison, conclude, cycleGroupReadouts, formatReadoutLines, runCycle, submitGroups, validPlan } from '../dist/cycles.js';
 import { progressView } from '../dist/progress.js';
 import { manualPromotionEvidence } from '../dist/promotion.js';
 import { queuedRuns } from '../dist/quick.js';
@@ -104,7 +104,7 @@ function makeRealState(t) {
     seeds: [1, 2],
   };
   state.experiments[id] = base;
-  return { state, d: base, id, project };
+  return { state, d: base, id, project, c1, c2, c3 };
 }
 
 function finishRuns(d, round, scoreByGroup, now = 2000) {
@@ -540,4 +540,272 @@ test('S3: submitGroups blocks forged control version/vars and idempotencyKey pay
   }, '墨墨', 'cat-mgr', 1004);
   assert.equal(pausedAp.status, 409);
   assert.match(pausedAp.error, /paused/);
+});
+
+test('S3 review: late standalone/direction rsi_version for C1 does not overwrite C2 d.upcoming', (t) => {
+  const { state, d, c3 } = makeRealState(t);
+  const c1 = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v2-arm', label: 'v2', version: 'v2', vars: {} },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+  finishRuns(d, d.rounds[0], { control: 100, 'v2-arm': 102 }, 1100);
+  d.rounds[0].state = 'evaluating';
+  conclude(state, d, { cycle: 1, verdict: 'keep', findings: ['c1'], options: [{ k: 'k1', title: 't', why: 'w' }] }, 1200);
+
+  // C1 opens a standalone versionRequest before C2 starts.
+  d.versionRequest = {
+    cycle: 1,
+    since: 1210,
+    title: 'standalone from C1',
+    baseVersion: 'v1',
+    standalone: { by: 'mgr', note: 'n', at: 1210 },
+  };
+
+  // Supplementary C2 starts, finishes, and concludes with its own clean d.upcoming.
+  const c2 = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v3-arm', label: 'v3', version: 'v3', vars: {} },
+    ],
+    seeds: [2],
+  }, '墨墨', 'cat-mgr', 1300);
+  assert.equal(c2.ok, true);
+  finishRuns(d, d.rounds[1], { control: 100, 'v3-arm': 105 }, 1400);
+  d.rounds[1].state = 'evaluating';
+  conclude(state, d, { cycle: 2, verdict: 'keep', findings: ['c2'], options: [{ k: 'k2', title: 't2', why: 'w2' }] }, 1500);
+  const upcomingBefore = structuredClone(d.upcoming);
+  assert.equal(upcomingBefore.requiresExplicitPlan, 'explicitSeeds');
+
+  // Late C1 standalone rsi.version registers v4 and clears versionRequest WITHOUT rewriting C2's d.upcoming!
+  const iterCat = d.members.find((m) => m.role === 'iterate').catId;
+  const ctx = { catId: iterCat, threadId: d.objective.thread, userId: 'u1', invocationId: 'inv-ver-1' };
+  const task = toolAction(state, 'rsi.task', {}, ctx, 1550);
+  assert.equal(task.version?.cycle, 1);
+  const ver = toolAction(state, 'rsi.version', { change: 'late standalone', commit: c3, config: { lr: 1e-4 } }, ctx, 1560);
+  assert.equal(ver.ok, true);
+  assert.equal(ver.isolated, true);
+  assert.equal(d.versionRequest, undefined);
+  assert.deepEqual(d.upcoming, upcomingBefore);
+
+  // Also verify late C1 non-standalone direction rsi.version does not touch C2's d.upcoming!
+  d.versionRequest = {
+    cycle: 1,
+    since: 1570,
+    title: 'late direction from C1',
+    baseVersion: 'v1',
+    decision: { pick: 'direction', directionId: 'k1' },
+  };
+  const ctx2 = { catId: iterCat, threadId: d.objective.thread, userId: 'u1', invocationId: 'inv-ver-2' };
+  toolAction(state, 'rsi.task', {}, ctx2, 1580);
+  const ver2 = toolAction(state, 'rsi.version', { change: 'late direction', commit: c3, config: { lr: 2e-4 } }, ctx2, 1590);
+  assert.equal(ver2.ok, true);
+  assert.equal(ver2.isolated, true);
+  assert.equal(d.versionRequest, undefined);
+  assert.deepEqual(d.upcoming, upcomingBefore);
+});
+
+test('S3 review: unpaired appended group omits paired delta in comparison', (t) => {
+  const { state, d } = makeRealState(t);
+  const c1 = submitGroups(state, d, {
+    order: 'interleaved',
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v2-arm', label: 'v2', version: 'v2', vars: {} },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+  const ap = appendGroups(state, d, {
+    n: 1,
+    groups: [{ id: 'late', label: 'Late', version: 'v3', vars: {} }],
+  }, '墨墨', 'cat-mgr', 1050);
+  assert.equal(ap.ok, true);
+  assert.equal(ap.unpaired, true);
+  finishRuns(d, d.rounds[0], { control: 100, 'v2-arm': 105, late: 130 }, 1100);
+  const cmp = comparison(d, d.rounds[0]);
+  const pairedCmp = cmp.groups.find((g) => g.group === 'v2-arm');
+  const lateCmp = cmp.groups.find((g) => g.group === 'late');
+  assert.equal(pairedCmp.delta, 5);
+  assert.equal(lateCmp.mean, 130);
+  assert.equal(lateCmp.unpaired, true);
+  assert.equal(lateCmp.delta, null);
+  assert.equal(lateCmp.eligible, false);
+  assert.equal(lateCmp.beatsControl, false);
+});
+
+test('S3 review: carried-over d.upcoming strips appended marker so next cycle runs time-paired', (t) => {
+  const { state, d } = makeRealState(t);
+  const c1 = submitGroups(state, d, {
+    order: 'interleaved',
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+    ],
+    seedCount: 1,
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+  const ap = appendGroups(state, d, {
+    n: 1,
+    groups: [{ id: 'late', label: 'Late', version: 'v3', vars: {} }],
+  }, '墨墨', 'cat-mgr', 1050);
+  assert.equal(ap.ok, true);
+  finishRuns(d, d.rounds[0], { control: 100, late: 130 }, 1100);
+  d.rounds[0].state = 'evaluating';
+  const c1Conclude = conclude(state, d, { cycle: 1, verdict: 'tune', findings: ['c1'], options: [{ k: 'k1', title: 't', why: 'w' }] }, 1200);
+  assert.equal(c1Conclude.ok, true, JSON.stringify(c1Conclude));
+
+  // d.upcoming must not retain appended metadata from C1.
+  assert.equal(d.upcoming.groups.find((g) => g.id === 'late')?.appended, undefined);
+
+  // Starting C2 via carried-over plan makes 'late' a normal paired arm!
+  d.rounds[0].decision = { pick: 'same', by: 'mgr', at: 1210 };
+  d.objective.state = 'running';
+  const r2Start = runCycle(state, d, 1300, 'mgr');
+  assert.equal(r2Start.ok, true, JSON.stringify(r2Start));
+  const r2 = d.rounds[1];
+  assert.equal(r2.plan.groups.find((g) => g.id === 'late')?.appended, undefined);
+  finishRuns(d, r2, { control: 100, late: 130 }, 1400);
+  const cmp2 = comparison(d, r2);
+  const late2 = cmp2.groups.find((g) => g.group === 'late');
+  assert.equal(late2.unpaired, undefined);
+  assert.equal(late2.delta, 30);
+  assert.equal(late2.eligible, true);
+  assert.equal(late2.beatsControl, true);
+});
+
+test('S3 review: failing guardrail on unpaired appended group does not veto valid paired tierEvidence or manualPromotionEvidence', (t) => {
+  const { state, d } = makeRealState(t);
+  d.hypotheses = [{ id: 'h1', title: '假设 1', kind: 'design', status: 'active', at: 500 }];
+  d.policy.tiers = [
+    { id: 'screen', label: '筛选', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false },
+    { id: 'full', label: '全量', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false, promoteFrom: 'screen', promotion: { verdicts: ['keep'], minCycles: 1 } },
+  ];
+  const c1 = submitGroups(state, d, {
+    tier: 'screen',
+    order: 'interleaved',
+    hypothesisIds: ['h1'],
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v2-arm', label: 'v2', version: 'v2', vars: {} },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+  const ap = appendGroups(state, d, {
+    n: 1,
+    groups: [{ id: 'late', label: 'Late', version: 'v3', vars: {} }],
+  }, '墨墨', 'cat-mgr', 1050);
+  assert.equal(ap.ok, true);
+  const r1 = d.rounds[0];
+  finishRuns(d, r1, { control: 100, 'v2-arm': 130, late: 150 }, 1100);
+  for (const run of r1.runs) {
+    // err guard threshold is 0.01 (down): paired runs pass (0.005), unpaired appended run fails (0.5)!
+    run.metrics.err = run.group === 'late' ? 0.5 : 0.005;
+  }
+  r1.state = 'evaluating';
+  conclude(state, d, { cycle: 1, verdict: 'keep', findings: ['ok'], options: [{ k: 'k1', title: 't', why: 'w' }] }, 1200);
+
+  // Paired v2-arm passes guardrails and MUST qualify for both tierEvidence and manualPromotionEvidence!
+  assert.deepEqual(tierEvidence(d, { tier: 'full', hypothesisIds: ['h1'], groups: [{ id: 'v2-arm', version: 'v2', vars: {} }] }, 'screen', { verdicts: ['keep'], minCycles: 1 }), [1]);
+  const promoV2 = manualPromotionEvidence(d, 'v2');
+  assert.equal(promoV2?.source?.cycle, 1);
+  assert.equal(promoV2?.source?.group, 'v2-arm');
+  // Unpaired late group still has no evidence.
+  assert.deepEqual(tierEvidence(d, { tier: 'full', hypothesisIds: ['h1'], groups: [{ id: 'late', version: 'v3', vars: {} }] }, 'screen', { verdicts: ['keep'], minCycles: 1 }), []);
+  assert.equal(manualPromotionEvidence(d, 'v3'), null);
+});
+
+test('S3 review: reselecting arm by number preserves original effective vars after version.vars mutates and fails closed on un-reconstructable drift', (t) => {
+  const { state, d, c3 } = makeRealState(t);
+  const v2 = d.versions.find((v) => v.id === 'v2');
+  v2.vars = { bs: 32 };
+  const c1 = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'g1', label: 'v2-bs32', version: 'v2', vars: {} },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+  const armNo = c1.arms.g1;
+  finishRuns(d, d.rounds[0], { control: 100, g1: 110 }, 1100);
+  d.rounds[0].state = 'evaluating';
+
+  // Mutate v2.vars bs from 32 -> 64; reselecting armNo must still reconstruct bs: 32 and keep the same arm number!
+  v2.vars = { bs: 64 };
+  const c2 = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'g1', arm: armNo },
+    ],
+    seeds: [2],
+  }, '墨墨', 'cat-mgr', 1200);
+  assert.equal(c2.ok, true);
+  assert.equal(c2.arms.g1, armNo);
+  assert.equal(d.rounds[1].plan.groups.find((g) => g.id === 'g1').vars.bs, 32);
+  assert.equal(d.rounds[1].plan.groups.find((g) => g.id === 'g1')._armRef, undefined);
+  finishRuns(d, d.rounds[1], { control: 100, g1: 111 }, 1300);
+  d.rounds[1].state = 'evaluating';
+
+  // If v2.vars adds an extra un-overridable key or commit changes, exact arm reselection MUST fail closed with 409!
+  v2.vars = { bs: 64, extraFlag: true };
+  const driftedVar = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'g1', arm: armNo },
+    ],
+    seeds: [3],
+  }, '墨墨', 'cat-mgr', 1400);
+  assert.equal(driftedVar.status, 409);
+  assert.match(driftedVar.error, /无法按实验/);
+
+  // Reset vars but mutate commit -> also fails closed with 409.
+  v2.vars = { bs: 64 };
+  v2.commit = c3;
+  const driftedCommit = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'g1', arm: armNo },
+    ],
+    seeds: [3],
+  }, '墨墨', 'cat-mgr', 1410);
+  assert.equal(driftedCommit.status, 409);
+  assert.match(driftedCommit.error, /无法按实验/);
+});
+
+test('S3 review: submitGroups idempotencyKey rejects payload drift in comparison/scenario/options', (t) => {
+  const { state, d } = makeRealState(t);
+  const c1 = submitGroups(state, d, {
+    idempotencyKey: 'same-key',
+    comparison: { dataset: '64 token' },
+    scenario: 'short',
+    groups: [{ id: 'g1', label: 'v2', version: 'v2', vars: {} }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(c1.ok, true);
+
+  const c2 = submitGroups(state, d, {
+    idempotencyKey: 'same-key',
+    comparison: { dataset: '2048 token' },
+    scenario: 'long',
+    groups: [{ id: 'g1', label: 'v2', version: 'v2', vars: {} }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1100);
+  assert.equal(c2.status, 409);
+  assert.match(c2.error, /different payload/);
+
+  // Identical payload returns idempotent hit.
+  const c1Retry = submitGroups(state, d, {
+    idempotencyKey: 'same-key',
+    comparison: { dataset: '64 token' },
+    scenario: 'short',
+    groups: [{ id: 'g1', label: 'v2', version: 'v2', vars: {} }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1150);
+  assert.equal(c1Retry.ok, true);
+  assert.equal(c1Retry.idempotent, true);
+  assert.equal(c1Retry.cycle, 1);
 });

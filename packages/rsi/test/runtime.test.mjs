@@ -7268,3 +7268,63 @@ test('S3: atomic CAS race between appendGroups and cycle finish linearizes clean
   assert.equal(fallback.supplementary, true);
   await until(f.read, (s) => s.experiments[o.id].rounds[1]?.state === 'evaluating', 'supplementary C2 finished');
 });
+
+test('S3 review: implicit-target appendGroups pins C1 across CAS retry and never leaks into newer running C2', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, {
+    groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+    seeds: [11],
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    d.objective.state = 'running';
+    d.objective.round = 1;
+    d.rounds.push({
+      n: 1, tier: 'explore', version: 'v1', start: Date.now() - 1000, end: null, state: 'running',
+      plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [11], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+      metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+      runs: [{ id: `${o.id}-1-control-s11`, group: 'control', seed: 11, state: 'running', start: Date.now() - 500, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null }],
+    });
+  });
+
+  const key = ownerKey('owner');
+  const origCas = f.storage.compareAndSet.bind(f.storage);
+  let raceInjected = false;
+  f.storage.compareAndSet = async (k, expectedRev, value) => {
+    if (!raceInjected && k === key && expectedRev !== null) {
+      raceInjected = true;
+      await retain({ ...f.storage, compareAndSet: origCas }, key, (st) => {
+        const d = st.experiments[o.id];
+        d.rounds[0].state = 'evaluating';
+        d.rounds[0].end = Date.now();
+        d.rounds[0].runs[0].state = 'done';
+        d.rounds[0].runs[0].end = Date.now();
+        d.rounds[0].runs[0].metrics = { score: 100 };
+        d.rounds.push({
+          n: 2, tier: 'explore', version: 'v1', start: Date.now(), end: null, state: 'running',
+          plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [12], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+          metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+          runs: [{ id: `${o.id}-2-control-s12`, group: 'control', seed: 12, state: 'running', start: Date.now(), end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null }],
+        });
+        d.objective.round = 2;
+      });
+      return origCas(k, expectedRev, value);
+    }
+    return origCas(k, expectedRev, value);
+  };
+
+  // Omit n: first attempt targeted C1; after C1 finishes and C2 starts, retry MUST stay pinned to C1 -> 409 CYCLE_FINISHED!
+  const res = await f.tool('operate', {
+    op: 'appendGroups',
+    objectiveId: o.id,
+    groups: [{ id: 'late-a', label: 'Late A', version: 'v1', vars: { bs: 64 } }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(raceInjected, true);
+  assert.equal(res.status, 409);
+  assert.equal(res.code, 'CYCLE_FINISHED');
+  assert.equal(res.cycle, 1);
+  const saved = (await f.read()).experiments[o.id];
+  assert.equal(saved.rounds[0].plan.groups.length, 1);
+  assert.equal(saved.rounds[1].plan.groups.length, 1);
+});

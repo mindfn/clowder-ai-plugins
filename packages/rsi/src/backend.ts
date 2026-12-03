@@ -104,6 +104,8 @@ export function createRsi(host: RsiHost) {
       if (!body.targetThread) return json(400, { error: '所选对话已不存在或不可用' });
     }
     let created: string | undefined, removed: Experiment[] = [];
+    let pinnedAppendCycle: number | undefined;
+    const isImplicitAppend = body.op === 'appendGroups' && (body.n === undefined || body.n === '');
     const result = await updateWithRetry(host.storage, key, CAS_RETRY_OPS.has(String(body.op)), (next) => {
       mergeProjects(next, catalog.live);
       // A write acts on what the page shows: the followed or chosen project and pick, without the conversation tag.
@@ -111,7 +113,11 @@ export function createRsi(host: RsiHost) {
       const project = next.projects.find((p) => p.id === (body.project || shown.project));
       body.projectPath = project?.projectPath;
       const before = next.outbox.length, had = { ...next.experiments };
-      const result = act(next, body, shown, Date.now());
+      const effectiveBody = isImplicitAppend && pinnedAppendCycle !== undefined ? { ...body, n: pinnedAppendCycle } : body;
+      const result = act(next, effectiveBody, shown, Date.now());
+      if (isImplicitAppend && pinnedAppendCycle === undefined && typeof result.cycle === 'number') {
+        pinnedAppendCycle = result.cycle;
+      }
       created = next.outbox.slice(before).find((e) => e.kind === 'createThread')?.objective;
       removed = Object.values(had).filter((d) => !next.experiments[d.objective.id]);
       return result;
@@ -144,11 +150,18 @@ export function createRsi(host: RsiHost) {
       }
       if (!(await host.storage.get(key))) return { error: 'No RSI objective for this owner', status: 404 };
       const retryCas = method === 'rsi.operate' && CAS_RETRY_OPS.has(String((input as Data).op));
+      const isImplicitAppend = method === 'rsi.operate' && (input as Data).op === 'appendGroups'
+        && ((input as Data).n === undefined || (input as Data).n === '');
+      let pinnedAppendCycle: number | undefined;
       const result = await updateWithRetry(host.storage, key, retryCas, (state) => {
         const before = state.outbox.length;
+        const effectiveInput = isImplicitAppend && pinnedAppendCycle !== undefined ? { ...(input as Data), n: pinnedAppendCycle } : input;
         const result = method === 'rsi.operate'
-          ? operateAction(state, input, ctx, Date.now())
-          : toolAction(state, method, input, ctx, Date.now());
+          ? operateAction(state, effectiveInput as Data, ctx, Date.now())
+          : toolAction(state, method, effectiveInput as Data, ctx, Date.now());
+        if (isImplicitAppend && pinnedAppendCycle === undefined && typeof result.cycle === 'number') {
+          pinnedAppendCycle = result.cycle;
+        }
         if (result.error) return result;
         // Steps that became this member's while it is still in this turn (same thread): tell it here instead of waking it again.
         const mine = state.outbox.slice(before).filter((e) => e.kind === 'agent' && e.action !== 'refreshHypotheses' && e.member === ctx.catId && e.thread === ctx.threadId && !e.sent);
