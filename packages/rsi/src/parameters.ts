@@ -10,11 +10,18 @@ export const resourceKeys = (plan: Data): string[] => [...new Set<string>([...(p
 export const scientific = (values: Data, resources: string[]) => Object.fromEntries(Object.entries(values).filter(([key]) =>
   !['seed', 'tier', 'reservedSeeds', 'pairedPlan'].includes(key) && !resources.includes(key)));
 
+// A version's code and config as declared: its commit and its inline config or config path.
+export const definitionOf = (version: Data): string => fingerprint({ config: version.config, commit: version.commit || null });
+// The measurement chain a run used: the harness checkout, and how the executor runs and reads it.
+export const measurementOf = (executor: Data, harness: string | null): string =>
+  fingerprint({ harness, commands: executor.commands, resultMap: executor.resultMap, failureField: executor.failureField });
+
 // File contents are deliberately not guessed here. The execution boundary checks
 // the resolved config against prior evidence before submitting any candidate job.
 export function plannedParameters(version: Data, group: Data, plan: Data): Data {
-  const resources = resourceKeys(plan), overrides = { ...version.vars, ...group.vars, ...plan.cycleVars };
-  return { format: 3, definition: fingerprint({ config: version.config, commit: version.commit || null }),
+  const resources = resourceKeys(plan);
+  const overrides = { ...version.vars, ...group.vars, ...(record(plan.workloadVars) ? plan.workloadVars : {}), ...plan.cycleVars };
+  return { format: 3, definition: definitionOf(version),
     resources: fingerprint(resources), overrides: fingerprint(scientific(overrides, resources)),
     ...(record(version.config) ? { effective: fingerprint(scientific({ ...version.config, ...overrides }, resources)) } : {}) };
 }

@@ -1,10 +1,10 @@
 import { roundMetricVersion } from './compare.js';
 import { groupSkip } from './groups.js';
-import { fingerprint, plannedParameters, resourceKeys, scientific } from './parameters.js';
+import { definitionOf, fingerprint, measurementOf, plannedParameters, resourceKeys, scientific } from './parameters.js';
 import { slotPolicy } from './slots.js';
 import { record } from './store.js';
 import { tierOf } from './tiers.js';
-import { executionVersion } from './versions.js';
+import { executionVersion, readVersionConfigSync, versionRevisionSync } from './versions.js';
 import { workloadChange, workloadOf } from './workload.js';
 import type { Data, Experiment } from './types.js';
 
@@ -18,7 +18,7 @@ export const registeredMeasurement = (d: Experiment): string => fingerprint({ co
 
 // What a person reads: the version, the test set and the variables the executor reads, without resources.
 const labelsOf = (plan: Data, group: Data, workload: Data): Data => ({
-  ...scientific({ ...(group.vars ?? group.overrides), ...plan.cycleVars }, resourceKeys(plan)), version: group.version,
+  ...scientific({ ...(group.vars ?? group.overrides), ...(record(plan.workloadVars) ? plan.workloadVars : {}), ...plan.cycleVars }, resourceKeys(plan)), version: group.version,
   ...(workload.dataset ? { dataset: workload.dataset } : {}), ...(workload.spec ? { spec: workload.spec } : {}) });
 
 // A group seen again under its identity keeps its number; a new identity takes the next one.
@@ -58,8 +58,9 @@ export function ensureArms(d: Experiment): Data[] {
 // A frozen plan answers with its snapshot, so a group added to a running cycle is judged as the cycle started.
 export function armIdentity(d: Experiment, plan: Data, group: Data): { identity: string; conditions: Data } {
   const planned = plannedParameters(d.versions.find((v: Data) => v.id === (group.version || d.objective.currentVersion)), group, plan);
-  const { dataset, spec, vars = {} } = workloadOf({ plan }, group, d);
-  const conditions = { definition: planned.definition, effective: planned.effective ?? planned.overrides, workload: { dataset, spec, vars },
+  const { dataset, spec, vars = {}, unresolved } = workloadOf({ plan }, group, d);
+  const workload: Data = { dataset, spec, vars, ...(unresolved ? { unverified: true } : {}) };
+  const conditions = { definition: planned.definition, effective: planned.effective ?? planned.overrides, workload,
     measurement: plan.frozen?.measurement ?? registeredMeasurement(d), method: group.method ?? null };
   return { identity: fingerprint(conditions), conditions };
 }
@@ -87,6 +88,13 @@ export function armOf(d: Experiment, cycle: number, group: string): number | nul
 const ENVIRONMENT = { machine: '机器', chip: '芯片', driver: '驱动', python: 'Python', data: '数据版本' } as const;
 const reported = (value: unknown) => value === undefined ? '未报' : typeof value === 'string' ? value : JSON.stringify(value);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const usableField = (value: unknown) => typeof value === 'string' ? value.trim().length > 0 : value !== undefined && value !== null;
+const hasHardwareEvidence = (env: unknown): env is Data => record(env) && usableField(env.machine) && usableField(env.chip);
+const testedVersionId = (plan: Data): string | undefined => {
+  const groups: Data[] = plan.groups || [];
+  const control = groups.find((g: Data) => g.control);
+  return (groups.find((g: Data) => !g.control && g.role !== 'baseline' && g.version && g.version !== control?.version) || control || groups[0])?.version;
+};
 
 // Whether a recorded reading of a group may stand for a target group without measuring again (DESIGN §0.3 第 7 条):
 // the first condition that does not hold, in words, or null. A target plan not yet started is checked as it would start.
@@ -100,26 +108,65 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   const runs: Data[] = (round.runs || []).filter((run: Data) => run.group === group.id), seeds: number[] = round.plan.seeds || [];
   if (groupSkip(round, group.id) || !seeds.length || runs.some(run => run.state !== 'done' || run.error || run.evidence === false)
     || !seeds.every(seed => runs.some(run => run.seed === seed))) return '读数不完整：有种子没跑完、被跳过或出错，只能重跑';
-  if (runs.some(run => run.parameters?.format !== 3)) return '旧读数缺执行指纹，只能重跑';
-  const plan = { ...target.plan, tierRule: target.plan.tierRule ?? tierOf(d, target.plan), slotPolicy: target.plan.slotPolicy ?? slotPolicy(d, target.plan) };
+  if (runs.some(run => run.parameters?.format !== 3 || typeof run.parameters.effective !== 'string'
+    || typeof run.parameters.measurement !== 'string' || run.parameters.revision === undefined)) return '旧读数缺执行指纹，只能重跑';
+  const first = runs[0].parameters;
+  if (runs.some(run => run.parameters.revision !== first.revision)) return '旧读数的代码检出前后不一致，只能重跑';
+  if (runs.some(run => run.parameters.measurement !== first.measurement)) return '旧读数的测法或测量工具链前后不一致，只能重跑';
+  if (runs.some(run => run.parameters.effective !== first.effective || run.parameters.definition !== first.definition
+    || run.parameters.resources !== first.resources)) {
+    return '旧读数的有效条件前后不一致，只能重跑';
+  }
+  const plan: Data = { ...target.plan, tierRule: target.plan.tierRule ?? tierOf(d, target.plan), slotPolicy: target.plan.slotPolicy ?? slotPolicy(d, target.plan) };
   const from = d.versions.find((v: Data) => v.id === group.version), to = d.versions.find((v: Data) => v.id === (wanted.version || d.objective.currentVersion));
-  if (!from || !to || plannedParameters(from, group, round.plan).definition !== plannedParameters(to, wanted, plan).definition) return '代码与配置不同（版本提交或配置）';
-  const expected = plannedParameters(executionVersion(to), wanted, plan);
+  if (!from || !to || definitionOf(from) !== definitionOf(to)) return '代码与配置不同（版本提交或配置）';
+  const execTo = executionVersion(to);
+  const expected = plannedParameters(execTo, wanted, plan);
   if (to.id === group.version && (round.executionRevisions?.[to.id] ?? 0) !== (to.revisions?.at(-1)?.rev ?? 0)
     || runs.some(run => run.parameters.definition !== expected.definition)) return '执行修订不同';
-  if (runs.some(run => run.parameters.resources !== expected.resources
-    || (expected.effective === undefined ? run.parameters.overrides !== expected.overrides : run.parameters.effective !== expected.effective))) return '有效条件不同（变量或本轮参数）';
+  if (typeof d.objective?.projectPath === 'string' && d.objective.projectPath) {
+    const rev = versionRevisionSync(d, to, execTo);
+    if (!rev.known || rev.revision !== first.revision) return '代码检出不同（目标工作区或修订已变化），只能重跑';
+  }
+  if (runs.some(run => run.parameters.resources !== expected.resources)) return '有效条件不同（变量或本轮参数）';
+  if (expected.effective !== undefined) {
+    if (runs.some(run => run.parameters.effective !== expected.effective)) return '有效条件不同（变量或本轮参数）';
+  } else {
+    const baseConfig = readVersionConfigSync(d, to, execTo);
+    if (!baseConfig) return '有效条件无法核对（配置文件不可读或未检出，只能重跑）';
+    const resources = resourceKeys(plan);
+    const overrides = { ...execTo.vars, ...wanted.vars, ...(record(plan.workloadVars) ? plan.workloadVars : {}), ...plan.cycleVars };
+    const targetEffective = fingerprint(scientific({ ...baseConfig, ...overrides }, resources));
+    if (runs.some(run => run.parameters.effective !== targetEffective)) {
+      return '有效条件不同（配置文件或变量已变更）';
+    }
+  }
   const workload = workloadChange(round, group, { plan }, wanted, d);
   if (workload) return workload;
   if (typeof round.plan.frozen?.measurement !== 'string') return '旧周期没有登记测法快照，只能重跑';
   if (round.plan.frozen.measurement !== (target.plan.frozen?.measurement ?? registeredMeasurement(d)) || (group.method ?? null) !== (wanted.method ?? null)) return '测法不同';
-  // The plugin's own env.hardware describes its host, not a remote executor: only what the executor reported counts.
-  if (runs.some(run => run.env?.reported !== true)) return '旧读数没有执行器上报的运行环境，只能重跑';
+  const usesHarness = Object.values(d.executor?.commands || {}).some((command) => typeof command === 'string' && command.includes('{harness}'));
+  if (usesHarness || (typeof d.objective?.projectPath === 'string' && d.objective.projectPath)) {
+    let targetHarness: { known: boolean; revision: string | null } = { known: true, revision: null };
+    if (usesHarness) {
+      const harnessId = testedVersionId(plan);
+      const harnessBase = d.versions.find((v: Data) => v.id === harnessId) || to;
+      const harnessExec = executionVersion(harnessBase);
+      targetHarness = harnessExec.commit ? versionRevisionSync(d, harnessBase, harnessExec) : versionRevisionSync(d, to, execTo);
+    }
+    if (usesHarness && !targetHarness.known) return '测法不同（无法核对测量工具链修订，只能重跑）';
+    if (first.measurement !== measurementOf(d.executor || {}, targetHarness.revision)) return '测法不同（测量工具链或执行器配置已变化）';
+  }
+  if (round.plan.slotPolicy?.formal === 'parallel' && round.plan.slotPolicy.aa !== true) {
+    return '旧读数在并发运行时尚未通过有效的 A/A 校准，只能重跑';
+  }
+  // The plugin's own env.hardware describes its host, not a remote executor: only usable executor-reported machine & chip count.
+  if (runs.some(run => run.env?.reported !== true || !hasHardwareEvidence(run.env))) return '旧读数没有执行器上报的运行环境，只能重跑';
   const keys = Object.keys(ENVIRONMENT) as (keyof typeof ENVIRONMENT)[], measured = runs[0].env;
   const unsteady = keys.filter(key => runs.some(run => !same(run.env[key], measured[key])));
   if (unsteady.length) return `旧读数的运行环境前后不一致（${unsteady.map(key => ENVIRONMENT[key]).join('、')}），只能重跑`;
   const environment = d.executor?.environment;
-  if (!record(environment)) return '目标侧没有可用环境快照，只能重跑';
+  if (!hasHardwareEvidence(environment)) return '目标侧没有可用环境快照，只能重跑';
   const differs = keys.filter(key => !same(measured[key], environment[key]));
   if (differs.length) return `运行环境不同（${differs.map(key => `${ENVIRONMENT[key]}：${reported(measured[key])} 对 ${reported(environment[key])}`).join('；')}）`;
   const machine = round.plan.slotPolicy?.machine, here = plan.slotPolicy?.machine;

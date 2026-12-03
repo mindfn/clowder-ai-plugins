@@ -1,32 +1,69 @@
 import { fingerprint } from './parameters.js';
+import { record } from './store.js';
+import { executionVersion, readVersionConfigSync } from './versions.js';
 import type { Data } from './types.js';
 
 const LABELS = { dataset: '测试集', spec: '规格' } as const;
 // vars holds the values of the executor's registered workload variables, and is left out when there are none.
-type Workload = Record<keyof typeof LABELS, string | null> & { vars?: Data };
+type Workload = Record<keyof typeof LABELS, string | null> & { vars?: Data; unresolved?: string };
 
 const shown = (value: unknown) => value === undefined ? '未写' : typeof value === 'string' ? value : JSON.stringify(value);
 const same = (a: unknown, b: unknown) => a === undefined || b === undefined ? a === b : fingerprint({ v: a }) === fingerprint({ v: b });
+const pickVars = (values: Data, keys: string[]): Data =>
+  Object.fromEntries(keys.filter(key => Object.hasOwn(values, key)).map(key => [key, values[key]]));
 
-// The registered workload variables as the executor reads them: version defaults, then group vars, then cycleVars.
-function workloadVars(d: Data, plan: Data | undefined, group: Data | undefined): Data {
+// The registered workload variables as the executor reads them: base config (inline or file), version defaults,
+// group vars, carried confirmation workloadVars, then cycleVars.
+function workloadVars(d: Data, plan: Data | undefined, group: Data | undefined): { vars: Data; unresolved?: string } {
   const keys: string[] = plan?.frozen?.workloadVars ?? d.executor?.workloadVars ?? [];
+  if (!keys.length) return { vars: {} };
   const version = d.versions?.find((v: Data) => v.id === (group?.version || d.objective?.currentVersion));
-  const values: Data = { ...version?.vars, ...(group?.vars ?? group?.overrides), ...plan?.cycleVars };
-  return Object.fromEntries(keys.filter(key => Object.hasOwn(values, key)).map(key => [key, values[key]]));
+  const overrides: Data = { ...version?.vars, ...(group?.vars ?? group?.overrides), ...(record(plan?.workloadVars) ? plan.workloadVars : {}), ...plan?.cycleVars };
+  let base: Data = {};
+  if (record(version?.config)) {
+    base = version.config;
+  } else if (typeof version?.config === 'string' && keys.some(key => !Object.hasOwn(overrides, key))) {
+    const resolved = readVersionConfigSync(d, version, executionVersion(version));
+    if (!resolved) return { vars: pickVars(overrides, keys), unresolved: '配置文件中的负载变量尚未核实' };
+    base = resolved;
+  }
+  return { vars: pickVars({ ...base, ...overrides }, keys) };
 }
 
 // What a group was measured on: the plan's common test set and spec, overridden per group (the same merge
-// the overview and the cycle tables use), and its workload variables. A cycle answers from the snapshot frozen
-// at its start. Without one, the variables are projected from d (a plan still to run); an older cycle has none.
+// the overview and the cycle tables use), and its workload variables. Completed runs' recorded workload vars
+// override static projections so file-backed configs and mid-cycle drifts are always caught.
 export function workloadOf(round: Data, group: Data | undefined, d?: Data): Workload {
   const frozen = group && round?.plan?.frozen?.workloads?.[group.id];
   const { dataset, spec } = frozen || { ...round?.plan?.comparison, ...group?.comparison };
-  const vars = frozen ? frozen.vars : d ? workloadVars(d, round?.plan, group) : undefined;
-  return { dataset: dataset || null, spec: spec || null, ...(vars && Object.keys(vars).length ? { vars } : {}) };
+  const keys: string[] = round?.plan?.frozen?.workloadVars ?? d?.executor?.workloadVars ?? [];
+  if (group && Array.isArray(round?.runs) && keys.length) {
+    const done = round.runs.filter((run: Data) => run.group === group.id && run.state === 'done' && !run.error);
+    const recorded = done.filter((run: Data) => record(run.workload));
+    if (recorded.length) {
+      if (recorded.length < done.length) return { dataset: dataset || null, spec: spec || null, unresolved: '部分运行缺少实际负载记录' };
+      const first = recorded[0].workload, sig = fingerprint(first);
+      if (recorded.some((run: Data) => fingerprint(run.workload) !== sig)) {
+        return { dataset: dataset || null, spec: spec || null, unresolved: '同组不同种子的负载变量不一致' };
+      }
+      return { dataset: dataset || null, spec: spec || null, ...(Object.keys(first).length ? { vars: first } : {}) };
+    }
+    if (frozen?.unverified) return { dataset: dataset || null, spec: spec || null, unresolved: '配置文件中的负载变量尚未由实际运行核实' };
+  }
+  if (frozen) {
+    if (frozen.unverified) return { dataset: dataset || null, spec: spec || null, unresolved: '配置文件中的负载变量尚未由实际运行核实' };
+    return { dataset: dataset || null, spec: spec || null, ...(frozen.vars && Object.keys(frozen.vars).length ? { vars: frozen.vars } : {}) };
+  }
+  if (d) {
+    const projected = workloadVars(d, round?.plan, group);
+    if (projected.unresolved) return { dataset: dataset || null, spec: spec || null, unresolved: projected.unresolved };
+    return { dataset: dataset || null, spec: spec || null, ...(Object.keys(projected.vars).length ? { vars: projected.vars } : {}) };
+  }
+  return { dataset: dataset || null, spec: spec || null };
 }
 
 function difference(a: Workload, b: Workload): string | null {
+  if (a.unresolved || b.unresolved) return `不同负载，不比较（${a.unresolved || b.unresolved}）`;
   const differs = (Object.keys(LABELS) as (keyof typeof LABELS)[]).filter(key => a[key] !== b[key])
     .map(key => `${LABELS[key]}：${a[key] ?? '未写'} 对 ${b[key] ?? '未写'}`);
   const left = a.vars || {}, right = b.vars || {};

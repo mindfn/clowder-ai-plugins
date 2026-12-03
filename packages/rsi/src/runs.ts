@@ -1,7 +1,7 @@
 import { executionRuns, queuedRuns } from './quick.js';
 import { activeGroups, activeRuns, markGroupSkipped } from './groups.js';
 import { parseDataBlocks, RUN_BLOCKS_BUDGET } from './structured-data.js';
-import { executionParameters, fingerprint } from './parameters.js';
+import { executionParameters, fingerprint, measurementOf } from './parameters.js';
 import { tierEvidence } from './tiers.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -65,8 +65,13 @@ function reportedEnvironment(stdout: string): Data | null {
     const reported = parseResult(stdout);
     if (!record(reported)) return null;
     const env: Data = {};
-    for (const name of ['python', 'driver', 'dataVersion', 'machine', 'chip']) if (reported[name] !== undefined) env[name === 'dataVersion' ? 'data' : name] = reported[name];
-    return env;
+    for (const name of ['python', 'driver', 'dataVersion', 'machine', 'chip']) {
+      const value = reported[name];
+      if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim().length > 0)) {
+        env[name === 'dataVersion' ? 'data' : name] = value;
+      }
+    }
+    return Object.keys(env).length ? env : null;
   } catch { return null; }
 }
 function isNonRetryableOutput(raw: string | undefined): boolean {
@@ -423,8 +428,9 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
         await mkdir(directory, { recursive: true });
         const base = typeof version.config === 'string' ? JSON.parse(await readFile(resolve(cwd, version.config), 'utf8')) : version.config;
         if (!record(base)) throw new Error('Version config must be a JSON object');
+        const workloadVars = record(round.plan.workloadVars) ? round.plan.workloadVars : {};
         const cycleVars = record(round.plan.cycleVars) ? round.plan.cycleVars : {};
-        const merged: Data = { ...base, ...version.vars, ...group.vars, ...quick?.vars, ...cycleVars,
+        const merged: Data = { ...base, ...version.vars, ...group.vars, ...quick?.vars, ...workloadVars, ...cycleVars,
           ...(w.slot && round.plan.slotPolicy ? { [round.plan.slotPolicy.key]: slotValue(w.slot) } : {}), seed: run.seed };
         if (round.plan.tier) merged.tier = round.plan.tier;
         else delete merged.tier;
@@ -507,9 +513,13 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           harnessRevision: Object.values(executor.commands).some((command) => typeof command === 'string' && command.includes('{harness}'))
             ? await projectRevision(values.harness) : null };
         // Tier evidence, A/A calibration and any later reuse of a reading compare what actually ran, so every formal run records it.
+        const submittedData = JSON.parse(submittedConfig);
         const tiered = !quick && !!round.plan.tierRule && !!d.policy.tiers;
         const parameters = !quick
-          ? executionParameters(version, group, round.plan, JSON.parse(submittedConfig), context.revision, fingerprint({ harness: context.harnessRevision, commands: executor.commands, resultMap: executor.resultMap, failureField: executor.failureField })) : undefined;
+          ? executionParameters(version, group, round.plan, submittedData, context.revision, measurementOf(executor, context.harnessRevision)) : undefined;
+        const workloadKeys: string[] = round.plan.frozen?.workloadVars ?? d.executor?.workloadVars ?? [];
+        const runWorkload = !quick && workloadKeys.length
+          ? Object.fromEntries(workloadKeys.filter(k => Object.hasOwn(submittedData, k)).map(k => [k, submittedData[k]])) : undefined;
         if (tiered && parameters && !group.control && group.id !== 'control') {
           const rule = round.plan.tierRule, plan = { ...round.plan, groups: [group] }, actual = [{ group: group.id, parameters }];
           if (rule.promoteFrom && tierEvidence(d, plan, rule.promoteFrom, rule.promotion, actual).length < (rule.promotion?.minCycles || 1)) {
@@ -526,7 +536,7 @@ export function createRuns(host: RsiHost, changed: (key: string) => Promise<void
           context: { path: contextPath, hash: fingerprint(contextBytes) } };
         await retain(host.storage, key, (state) => {
           const entry = entryOf(state);
-          if (entry) { entry.execution = execution; if (parameters) entry.parameters = parameters; }
+          if (entry) { entry.execution = execution; if (parameters) entry.parameters = parameters; if (runWorkload) entry.workload = runWorkload; }
         });
         step = 'submit';
         if (w.aborting) throw new Error('Cycle aborted');

@@ -6502,3 +6502,167 @@ test('a group added to a frozen cycle takes its number from the cycle’s own sn
   assert.deepEqual([d.arms[2].no, d.arms[2].name, d.arms[2].created, d.arms[2].seen, d.arms[2].conditions.measurement],
     [3, 'Extra', { cycle: 1, at: 20, by: 'manager' }, [{ cycle: 1, group: 'extra' }], frozen.measurement]);
 });
+
+test('workload keys in inline or file-backed version configs and mid-cycle workload drift block comparison', async (t) => {
+  const { workloadMismatch } = await import('../dist/workload.js');
+  // 1. Inline version.config
+  const f1 = await fixture(t), o1 = await f1.create({ repair: '0' });
+  f1.commands.workloadVars = ['tokens'];
+  await f1.initialize(o1, workloadPlan('LoCoMo'));
+  await registerSkipTestVersion(f1, o1);
+  await retain(f1.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o1.id];
+    d.versions[0].config = { tokens: 64 };
+    d.versions[1].config = { tokens: 2048 };
+  });
+  await execute(f1, o1);
+  const inlineRow = (await report(f1, o1, 'keep')).comparison.groups.find(g => g.group === 'change');
+  assert.deepEqual({ delta: inlineRow.delta, eligible: inlineRow.eligible, beatsControl: inlineRow.beatsControl },
+    { delta: null, eligible: false, beatsControl: false });
+  assert.match(inlineRow.workload || '', /tokens：2048 对 64/);
+
+  // 2. File-backed version.config (mismatched across versions vs matching + mid-cycle drift across seeds)
+  const f2 = await fixture(t), o2 = await f2.create({ repair: '0' });
+  f2.commands.workloadVars = ['tokens'];
+  await f2.initialize(o2, workloadPlan('LoCoMo'));
+  await registerSkipTestVersion(f2, o2);
+  await writeFile(join(f2.project, 'a.json'), JSON.stringify({ tokens: 64 }));
+  await writeFile(join(f2.project, 'b.json'), JSON.stringify({ tokens: 2048 }));
+  await retain(f2.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o2.id];
+    d.versions[0].config = 'a.json';
+    d.versions[1].config = 'b.json';
+  });
+  const round2 = await execute(f2, o2);
+  const fileRow = (await report(f2, o2, 'keep')).comparison.groups.find(g => g.group === 'change');
+  assert.deepEqual({ delta: fileRow.delta, eligible: fileRow.eligible, beatsControl: fileRow.beatsControl },
+    { delta: null, eligible: false, beatsControl: false });
+  assert.match(fileRow.workload || '', /tokens：2048 对 64/);
+  // Mid-cycle drift between seeds of the same group also fails closed.
+  const drifted = structuredClone(round2);
+  const controlRun = drifted.runs.find(r => r.group === 'control');
+  drifted.runs.push({ ...structuredClone(controlRun), id: 'control-s23', seed: 23, workload: { tokens: 128 } });
+  const controlGroup = drifted.plan.groups.find(g => g.id === 'control'), changeGroup = drifted.plan.groups.find(g => g.id === 'change');
+  assert.match(workloadMismatch(drifted, changeGroup, controlGroup) || '', /同组不同种子的负载变量不一致/);
+});
+
+test('candidate confirmation preserves source cycleVars workload keys without bypassing requireCycleVars or lease binding', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  f.commands.workloadVars = ['tokens'];
+  await f.initialize(o, workloadPlan('LoCoMo'));
+  await registerSkipTestVersion(f, o);
+  assert.equal((await f.http('POST', { op: 'requireCycleVars', objective: o.id, enabled: true })).ok, true);
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { lease: 'L1', tokens: 64 } })).ok, true);
+  const first = await execute(f, o);
+  assert.deepEqual(Object.values(first.plan.frozen.workloads).map(x => x.vars?.tokens), [64, 64]);
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'candidate');
+  await decide(f, o);
+
+  // Confirmation carries workloadVars separately from cycleVars so requireCycleVars still demands a fresh lease.
+  const waiting = (await f.read()).experiments[o.id];
+  assert.equal(waiting.upcoming.cycleVars, undefined);
+  assert.deepEqual(waiting.upcoming.workloadVars, { tokens: 64 });
+  const blocked = await f.http('POST', { op: 'runCycle', objective: o.id });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.error || '', /cycleVars/);
+
+  // Binding a fresh lease keeps workloadVars intact and runs both confirmation groups with tokens=64 and lease=L2.
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { lease: 'L2' } })).ok, true);
+  const second = await execute(f, o);
+  const configs = await Promise.all(['control', 'change'].map(async id =>
+    JSON.parse(await readFile(join(f.project, 'runs', o.id, String(second.n), `${id}-s${second.plan.seeds[0]}`, 'config.json'), 'utf8'))));
+  assert.deepEqual(configs.map(c => ({ tokens: c.tokens, lease: c.lease })),
+    [{ tokens: 64, lease: 'L2' }, { tokens: 64, lease: 'L2' }]);
+  const result = await report(f, o, 'keep');
+  assert.deepEqual({ workloads: Object.values(second.plan.frozen.workloads).map(x => x.vars?.tokens), confirmation: result.confirmation.status },
+    { workloads: [64, 64], confirmation: 'confirmed' });
+  // Post-confirmation upcoming plan drops carried workloadVars.
+  assert.equal((await f.read()).experiments[o.id].upcoming.workloadVars, undefined);
+});
+
+test('reuseIssue verifies actual checkout, harness revision and file-backed config contents', async (t) => {
+  const { reuseIssue } = await import('../dist/arms.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  execFileSync('git', ['init', '-b', 'main'], { cwd: f.project });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: f.project });
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: f.project });
+  await writeFile(join(f.project, 'input.json'), JSON.stringify({ batch: 8 }));
+  execFileSync('git', ['add', '.'], { cwd: f.project });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: f.project });
+  f.commands.preflight = `printf '%s\\n' '{"machine":"A2-910B3","chip":"Ascend 910B3"}'`;
+  f.commands.submit = `'${process.execPath}' {harness}/simulate.mjs {config} {run} {seed}`;
+  const plan = { groups: [{ id: 'change', label: 'Change', vars: { delta: 1 } }], seeds: [11, 23] };
+  await f.initialize(o, plan);
+  await retain(f.storage, ownerKey('owner'), state => {
+    const d = state.experiments[o.id];
+    d.versions[0].config = 'input.json';
+    d.versions[0].commit = null;
+  });
+  const round = await execute(f, o);
+  const d = (await f.read()).experiments[o.id];
+  // Unchanged checkout, harness and config file: reuse allowed.
+  assert.equal(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }), null);
+
+  // Source seeds with disagreeing revision or measurement are rejected.
+  const badRev = structuredClone(d);
+  badRev.rounds[0].runs.filter(r => r.group === 'change')[1].parameters.revision = 'other-checkout';
+  assert.match(reuseIssue(badRev, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /代码检出/);
+  const badMeas = structuredClone(d);
+  badMeas.rounds[0].runs.filter(r => r.group === 'change')[1].parameters.measurement = 'other-harness';
+  assert.match(reuseIssue(badMeas, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /测法|测量/);
+
+  // File-backed config mutation on disk bars reuse.
+  await writeFile(join(f.project, 'input.json'), JSON.stringify({ batch: 64 }));
+  assert.match(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /代码检出|配置|有效条件/);
+
+  // Restoring input.json but editing a tracked harness/source file bars reuse via checkout/harness revision.
+  await writeFile(join(f.project, 'input.json'), JSON.stringify({ batch: 8 }));
+  assert.equal(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }), null);
+  await writeFile(join(f.project, 'simulate.mjs'), (await readFile(join(f.project, 'simulate.mjs'), 'utf8')) + '\n// drift\n');
+  assert.match(reuseIssue(d, { cycle: round.n, group: 'change' }, { plan, group: 'change' }) || '', /代码检出|测法/);
+});
+
+test('reuseIssue rejects empty or hardware-less preflight reports and parallel runs without valid A/A', async (t) => {
+  const { freezeGroups, reuseIssue } = await import('../dist/arms.js');
+  // 1. {"ok":true} preflight reports no usable environment
+  const f1 = await fixture(t), o1 = await f1.create({ repair: '0' });
+  f1.commands.preflight = `printf '%s\\n' '{"ok":true}'`;
+  const plan = { groups: [{ id: 'change', label: 'Change', vars: { delta: 1 } }], seeds: [11, 23] };
+  await f1.initialize(o1, plan);
+  const r1 = await execute(f1, o1);
+  const d1 = (await f1.read()).experiments[o1.id];
+  assert.equal(d1.executor.environment, undefined);
+  assert.equal(r1.runs[0].env.reported, undefined);
+  assert.match(reuseIssue(d1, { cycle: r1.n, group: 'change' }, { plan, group: 'change' }) || '', /运行环境|环境快照/);
+
+  // 2. Software-only preflight (no machine/chip) still records fields on runs but cannot qualify reuse
+  const f2 = await fixture(t), o2 = await f2.create({ repair: '0' });
+  f2.commands.preflight = `printf '%s\\n' '{"python":"3.11","driver":"25.0"}'`;
+  await f2.initialize(o2, plan);
+  const r2 = await execute(f2, o2);
+  const d2 = (await f2.read()).experiments[o2.id];
+  assert.equal(r2.runs[0].env.driver, '25.0');
+  assert.match(reuseIssue(d2, { cycle: r2.n, group: 'change' }, { plan, group: 'change' }) || '', /运行环境|环境快照/);
+
+  // 3. Concurrent runs without valid A/A (e.g. slotsAA: 'parallel' where aa=false) cannot be reused; valid aa=true can
+  const environment = { machine: 'A2-910B3', chip: 'Ascend 910B3', driver: '25.0' }, metrics = { version: 'E1', items: [{ id: 'score', dir: 'up' }] };
+  const makeParallel = (aa) => {
+    const version = { id: 'v1', commit: 'c0ffee', config: { batch: 8 }, vars: { delta: 0 } };
+    const group = { id: 'change', label: 'Change', version: 'v1', vars: { delta: 1 } };
+    const d = { objective: { currentVersion: 'v1' }, policy: { slots: { key: 'card', pool: [0, 1], formal: 'parallel', machine: 'A2-1' } },
+      metrics, versions: [version], rounds: [], arms: [],
+      executor: { commands: { preflight: 'p', submit: 's', collect: 'c' }, resultMap: [], environment: { ...environment, at: 1 } } };
+    const sourcePlan = { seeds: [11, 23], groups: [group],
+      slotPolicy: { key: 'card', pool: [0, 1], machine: 'A2-1', formal: 'parallel', declared: 'parallel', aa, ...(aa ? {} : { calibration: 'parallel' }) } };
+    freezeGroups(d, sourcePlan, sourcePlan.groups, { cycle: 1, at: 1, by: 'owner' });
+    const parameters = executionParameters(version, group, sourcePlan, { ...version.config, ...version.vars, ...group.vars }, 'checkout', 'chain');
+    d.rounds.push({ n: 1, state: 'done', metrics, plan: sourcePlan, runs: sourcePlan.seeds.map(seed => ({
+      group: 'change', seed, state: 'done', evidence: true, error: null, env: { ...environment, reported: true }, parameters: { ...parameters },
+    })) });
+    return { d, target: { plan: { seeds: [31], groups: [structuredClone(group)] }, group: 'change' } };
+  };
+  const noAA = makeParallel(false);
+  assert.match(reuseIssue(noAA.d, { cycle: 1, group: 'change' }, noAA.target) || '', /A\/A/);
+  const withAA = makeParallel(true);
+  assert.equal(reuseIssue(withAA.d, { cycle: 1, group: 'change' }, withAA.target), null);
+});

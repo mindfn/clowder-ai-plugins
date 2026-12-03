@@ -15,7 +15,7 @@ export function preparationTable(d: Experiment, plan: Data | undefined) {
   if (!plan?.groups?.length) return '';
   const groups = plan.groups.map((group: Data) => {
     const v = d.versions.find((v: Data) => v.id === group.version);
-    return { group, params: { ...v?.vars, ...group.vars, ...plan.cycleVars }, scope: { ...plan.comparison, ...group.comparison } };
+    return { group, params: { ...v?.vars, ...group.vars, ...(plan.workloadVars && typeof plan.workloadVars === 'object' ? plan.workloadVars : {}), ...plan.cycleVars }, scope: { ...plan.comparison, ...group.comparison } };
   });
   const base = ['group', 'role', 'version'];
   const scopeKeys = ['dataset', 'spec'].filter(key => groups.some(({ scope }: Data) => scope[key]));

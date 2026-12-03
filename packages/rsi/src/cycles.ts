@@ -1,6 +1,7 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, markGroupSkipped, skippedRerunGroups } from './groups.js';
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
 import { freezeGroups } from './arms.js';
+import { resourceKeys } from './parameters.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -38,6 +39,7 @@ export function validPlan(plan: unknown): plan is Data {
     && validQuick(plan.quick)
     && !parseDataBlocks(plan.dataBlocks).error
     && validComparisonScope(plan.comparison)
+    && (plan.workloadVars === undefined || record(plan.workloadVars))
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
     && (plan.slotsAA === undefined || ['solo', 'parallel'].includes(plan.slotsAA))
     && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides)
@@ -90,16 +92,19 @@ export function controlGroup(d: Experiment): Data {
 }
 
 // A candidate's re-test, first or repeated, runs on the workload it was elected on. The source cycle's
-// effective test set and spec are frozen into the plan and both groups inherit them, so neither a later
-// change to the cycle plan nor an override written on one group can move the re-test.
+// effective test set, spec and non-resource workload variables are frozen into the plan and both groups inherit them,
+// without using cycleVars (which holds single-round leases/resources and gates requireCycleVars).
 function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group: Data, tier: string, seeds: number[]): Data {
   const source = d.rounds.find((r: Data) => r.n === candidate.cycle);
   if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...group, control: false, confirm: true }], seeds };
-  const { comparison: _cyclePlan, ...plan } = basePlan;
+  const { comparison: _cyclePlan, workloadVars: _oldWorkloadVars, ...plan } = basePlan;
   const inherit = ({ comparison: _own, ...rest }: Data): Data => rest;
-  const { dataset, spec } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group);
+  const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group);
   const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
-  return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}), tier, skipControl: false,
+  const resources = resourceKeys(source.plan);
+  const workloadVars = vars ? Object.fromEntries(Object.entries(vars).filter(([key]) => !resources.includes(key))) : {};
+  return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}),
+    ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}), tier, skipControl: false,
     groups: [inherit(controlGroup(d)), { ...inherit(group), control: false, confirm: true }], seeds };
 }
 
@@ -293,7 +298,7 @@ export function finishCycle(state: RsiState, d: Experiment, round: Data, now: nu
   if (blocked) {
     round.state = 'aborted'; round.aborted = { reason: 'env', note: blocked.error.raw, by: 'system', at: now };
     d.objective.state = 'paused';
-    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy; delete d.upcoming.frozen;
+    d.upcoming = { ...round.plan, requiresExplicitPlan: round.plan.explicitSeeds ? 'explicitSeeds' : true }; delete d.upcoming.cycleVars; delete d.upcoming.workloadVars; delete d.upcoming.slotsAA; delete d.upcoming.slotPolicy; delete d.upcoming.frozen;
     message(state, d, now, '证据不匹配，本周期已暂停', `${blocked.error.raw}\n未派发自动修复或晋升。请在第 5 步提交重新筛选的计划、完成准备确认，再绑定必要参数并恢复。`, 'failed');
     syncObjective(state, d); return;
   }
@@ -933,7 +938,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
@@ -1090,6 +1095,7 @@ export function requestVersion(state: RsiState, d: Experiment, round: Data, now 
 
     d.upcoming = { ...(d.upcoming || round.plan), requiresExplicitPlan: 'variableDirection', hypothesisIds };
     delete d.upcoming.cycleVars;
+    delete d.upcoming.workloadVars;
     delete d.upcoming.slotsAA;
     delete d.upcoming.slotPolicy;
     delete d.upcoming.frozen;

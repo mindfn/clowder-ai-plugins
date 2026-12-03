@@ -1,8 +1,10 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { access, mkdir } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { fingerprint } from './parameters.js';
+import { record } from './store.js';
 import type { Data, Experiment, RsiHost } from './types.js';
 
 const exec = promisify(execFile);
@@ -19,12 +21,67 @@ export async function projectRevision(project: string): Promise<string | null> {
   return fingerprint({ commit, diff: stdout });
 }
 
+export function projectRevisionSync(project: string): string | null {
+  try {
+    const commit = execFileSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: project, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    if (!commit) return null;
+    const diff = execFileSync('git', ['diff', '--binary', 'HEAD', '--', '.'], { cwd: project, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+    return fingerprint({ commit, diff });
+  } catch { return null; }
+}
+
 // Completed and interrupted cycles use their pinned revision. The original commit remains
 // the version's lineage identity and the default for rounds recorded before revisions existed.
 export function executionVersion(version: Data, revision: number | undefined = version.revisions?.at(-1)?.rev): Data {
   const entry = version.revisions?.find((item: Data) => item.rev === revision);
   return entry ? { ...version, commit: entry.commit, executionRev: entry.rev }
     : version.executionBaseCommit ? { ...version, commit: version.executionBaseCommit } : version;
+}
+
+export function worktreeOf(version: Data, executed: Data = executionVersion(version)): string | undefined {
+  const where = executed.executionRev ? version.revisions?.find((item: Data) => item.rev === executed.executionRev) : version;
+  return typeof where?.worktree === 'string' && where.worktree ? where.worktree : undefined;
+}
+
+export function versionRevisionSync(d: Data, version: Data, executed: Data = executionVersion(version)): { known: boolean; revision: string | null } {
+  const projectPath = d.objective?.projectPath;
+  if (typeof projectPath !== 'string' || !projectPath) return { known: false, revision: null };
+  if (!executed.commit) {
+    if (!existsSync(projectPath)) return { known: false, revision: null };
+    return { known: true, revision: projectRevisionSync(projectPath) };
+  }
+  const wt = worktreeOf(version, executed);
+  if (wt && existsSync(wt)) return { known: true, revision: projectRevisionSync(wt) };
+  if (!existsSync(projectPath)) return { known: false, revision: null };
+  try {
+    const commit = execFileSync('git', ['rev-parse', '--verify', `${executed.commit}^{commit}`], { cwd: projectPath, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    return commit ? { known: true, revision: fingerprint({ commit, diff: '' }) } : { known: false, revision: null };
+  } catch { return { known: false, revision: null }; }
+}
+
+export function readVersionConfigSync(d: Data, version: Data, executed: Data = executionVersion(version)): Data | null {
+  if (record(executed.config)) return executed.config;
+  if (typeof executed.config !== 'string' || !executed.config) return null;
+  if (isAbsolute(executed.config)) {
+    try { const parsed = JSON.parse(readFileSync(executed.config, 'utf8')); return record(parsed) ? parsed : null; }
+    catch { return null; }
+  }
+  const projectPath = d.objective?.projectPath;
+  if (typeof projectPath !== 'string' || !projectPath) return null;
+  const cwd = executed.commit ? worktreeOf(version, executed) : projectPath;
+  if (cwd && existsSync(cwd)) {
+    try { const parsed = JSON.parse(readFileSync(resolve(cwd, executed.config), 'utf8')); return record(parsed) ? parsed : null; }
+    catch { return null; }
+  }
+  if (executed.commit && existsSync(projectPath)) {
+    try {
+      const rel = executed.config.replace(/^\.\//, '');
+      const raw = execFileSync('git', ['show', `${executed.commit}:${rel}`], { cwd: projectPath, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] });
+      const parsed = JSON.parse(raw);
+      return record(parsed) ? parsed : null;
+    } catch { return null; }
+  }
+  return null;
 }
 
 export function inheritExecutionRevision(derivedVersion: Data, revision?: number) {
