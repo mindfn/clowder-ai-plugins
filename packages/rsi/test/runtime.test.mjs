@@ -6889,3 +6889,39 @@ test('file-backed workload advances from screen to full when unchanged and block
   assert.equal(blockedCandidate.state, 'failed');
   assert.equal(blockedCandidate.error?.kind, 'evidence');
 });
+
+test('both manual promote and automatic confirmation preserve inherited version defaults without baking in cycleVars leases', async (t) => {
+  for (const method of ['manual promote', 'automatic confirmation']) await t.test(method, async () => {
+    const f = await fixture(t), o = await f.create({ repair: '0' });
+    f.commands.workloadVars = ['tokens'];
+    await f.initialize(o, { seeds: [11, 23], groups: [
+      { id: 'control', label: 'Control', control: true, vars: { tokens: 64, delta: 0 } },
+      { id: 'change', label: 'Same version treatment', vars: { delta: 1 } },
+    ] });
+    await writeFile(join(f.project, 'base.json'), JSON.stringify({ tokens: 128 }));
+    await retain(f.storage, ownerKey('owner'), state => { state.experiments[o.id].versions[0].config = 'base.json'; });
+    assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { lease: 'L1' } })).ok, true);
+    const measured = await execute(f, o);
+    assert.deepEqual(measured.runs.map(run => run.workload.tokens), [64, 64, 64, 64]);
+    assert.equal((await report(f, o, 'keep')).confirmation.status, 'candidate');
+    await decide(f, o);
+    if (method === 'manual promote') {
+      const promoted = await f.http('POST', { op: 'promote', objective: o.id, note: 'Adopt same version treatment' });
+      assert.equal(promoted.ok, true, JSON.stringify(promoted));
+    } else {
+      assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { lease: 'L2' } })).ok, true);
+      const confirmation = await execute(f, o);
+      assert.ok(confirmation.runs.every(run => run.workload.tokens === 64));
+      assert.equal((await report(f, o, 'keep')).confirmation.status, 'confirmed');
+      await decide(f, o);
+    }
+    const adopted = (await f.read()).experiments[o.id];
+    const current = adopted.versions.find(v => v.id === adopted.objective.currentVersion);
+    assert.deepEqual(current.vars, { tokens: 64, delta: 1 });
+    assert.equal(current.vars.lease, undefined);
+    const next = await execute(f, o);
+    const controls = next.runs.filter(run => run.group === 'control');
+    assert.ok(controls.length);
+    assert.deepEqual(controls.map(run => run.workload.tokens), controls.map(() => 64));
+  });
+});

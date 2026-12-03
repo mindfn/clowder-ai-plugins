@@ -4,7 +4,7 @@ import { recordAA, storeSlots, validateSlots } from './slots.js';
 import { activeGroups, activeRuns } from './groups.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
-import { adoptionConfigIssue, manualPromotionEvidence } from './promotion.js';
+import { adoptedVars, adoptionConfigIssue, manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
@@ -1072,16 +1072,17 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const plan = { ...selected?.plan, tier: top.id, groups: [candidate], hypothesisIds: selected?.hypothesisIds, scenario: selected?.scenario };
         if (!tierEvidence(d, plan, top.id, undefined, selected ? activeRuns(selected) : undefined).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
       }
+      const candidateVars = isCandidatePromote ? adoptedVars(version, candidate) : undefined;
       if (isCandidatePromote) {
         const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
         const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === candidate.id) || candidate;
-        const drift = adoptionConfigIssue(d, version, selected, sourceGroup);
+        const drift = adoptionConfigIssue(d, version, selected, sourceGroup, candidateVars);
         if (drift) return { error: drift, status: 409 };
       }
       if (manual) {
         const selected = d.rounds.find((r: Data) => r.n === manual.source.cycle);
         const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === manual.source.group);
-        const drift = adoptionConfigIssue(d, version, selected, sourceGroup);
+        const drift = adoptionConfigIssue(d, version, selected, sourceGroup, manual.vars);
         if (drift) return { error: drift, status: 409 };
       }
       if (manual) {
@@ -1101,7 +1102,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         d.versions.push(version);
       }
       if (isCandidatePromote) {
-        version.vars = structuredClone(candidate.vars);
+        version.vars = candidateVars!;
         if (candidate.hypothesisId) version.hypothesisId = candidate.hypothesisId;
       }
       Object.assign(version, { status: 'confirmed', promotedAt: now, promotedBy: actor, ...(note ? { promotedNote: note } : {}) });

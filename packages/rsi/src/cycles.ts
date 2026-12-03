@@ -2,6 +2,7 @@ import { activeGroups, activeRuns, canSkipGroup, controlSkipped, groupSkip, mark
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
 import { freezeGroups } from './arms.js';
 import { resourceKeys } from './parameters.js';
+import { adoptedVars, adoptionConfigIssue } from './promotion.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
 import { championVsBaseline, validComparisonScope } from './baseline.js';
@@ -952,14 +953,18 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   if (!isExplore && !round.aborted && candidate) {
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
     const source = d.rounds.find((r: Data) => r.n === candidate.cycle), sourceGroup = source?.plan?.groups?.find((g: Data) => g.id === candidate.id);
+    const baseVersion = d.versions.find((v: Data) => v.id === candidate.version);
+    const nextVars = adoptedVars(baseVersion, candidate);
     // A re-test that is not comparable here, or not on the candidate's own workload, says nothing either way.
     const workload = group ? compared.groups.find((g: Data) => g.group === group.id)?.workload || (source ? workloadChange(source, sourceGroup, round, group) : null) : null;
-    const missing = !group || !compared.comparable || !!workload || !!groupSkip(round, group.id) || activeRuns(round).some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
+    const configDrift = !workload && group && baseVersion ? adoptionConfigIssue(d, baseVersion, round, group, nextVars) : null;
+    const reason = workload || configDrift;
+    const missing = !group || !compared.comparable || !!reason || !!groupSkip(round, group.id) || activeRuns(round).some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
     const holds = !missing && group && winner?.group === group.id && round.plan.seeds.every((s: number) => !candidate.seeds.includes(s))
       && (!d.policy.tiers || tierEvidence(d, { ...round.plan, groups: activeGroups(round) }, round.tier, undefined, activeRuns(round)).includes(candidate.cycle));
-    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n, ...(workload ? { reason: workload } : {}) };
+    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n, ...(reason ? { reason } : {}) };
     if (holds) {
-      let version = d.versions.find((v: Data) => v.id === candidate.version);
+      let version = baseVersion;
       if (version.id === d.objective.currentVersion) {
         version = { ...version, id: `v${d.versions.length + 1}`, parent: version.id, current: false, change: candidate.label, at: now };
         delete version.worktree;
@@ -968,7 +973,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
         d.versions.push(version);
       }
       const interval = compared.matrix.find((m: Data) => m.group === group.id && m.metric === compared.metric);
-      Object.assign(version, { vars: candidate.vars, ...(candidate.hypothesisId ? { hypothesisId: candidate.hypothesisId } : {}), status: 'confirmed', interval, confirmedCycle: round.n });
+      Object.assign(version, { vars: nextVars, ...(candidate.hypothesisId ? { hypothesisId: candidate.hypothesisId } : {}), status: 'confirmed', interval, confirmedCycle: round.n });
       for (const v of d.versions) v.current = v.id === version.id;
       d.objective.currentVersion = version.id;
       confirmation.version = version.id; confirmation.interval = interval;

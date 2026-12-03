@@ -39,28 +39,36 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
     const value = run.metrics?.[m.id];
     return typeof value !== 'number' || !Number.isFinite(value) || typeof m.threshold !== 'number' || (m.dir === 'up' ? value < m.threshold : value > m.threshold);
   }))) return null;
-  const vars = { ...version.vars, ...group.vars };
+  const vars = adoptedVars(version, group);
   // A one-cycle override must not silently replace the treatment being adopted.
   if (Object.entries(round.plan.cycleVars || {}).some(([key,value]) => key in vars && fingerprint(value) !== fingerprint(vars[key]))) return null;
   const executionRevision = round.executionRevisions?.[versionId] ?? 0;
   const expected = plannedParameters({ ...executionVersion(version, executionRevision), vars }, { ...group, vars: {} }, round.plan);
   if (runs.some((run: Data) => run.parameters !== undefined && !parametersMatch(run.parameters, expected))) return null;
-  return { vars: structuredClone(vars), executionRevision, source: { version: versionId, cycle: round.n, group: group.id,
+  return { vars, executionRevision, source: { version: versionId, cycle: round.n, group: group.id,
     evidence: runs.every((run: Data) => run.parameters !== undefined) ? 'parameters' : 'plan' } };
 }
 
-// Manual adoption promotes what the version will run now, not only what it ran then:
-// verify that a file-backed config and current workload still match the measured runs.
-export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | undefined, group: Data | undefined): string | null {
+// Effective version variables persisted on adoption: version defaults overlaid with the winning group's
+// overrides, leaving single-cycle leases/cycleVars scoped to their cycle.
+export function adoptedVars(version: Data | undefined, group: Data | undefined): Data {
+  return structuredClone({ ...(record(version?.vars) ? version.vars : {}), ...(record(group?.vars) ? group.vars : {}) });
+}
+
+// Adoption promotes what the version will run now, not only what it ran then:
+// verify that the exact variables to be persisted, plus any file-backed config, still match the measured runs.
+export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | undefined, group: Data | undefined,
+  nextVars: Data = adoptedVars(version, group)): string | null {
   if (!round || !group) return null;
   const runs = activeRuns(round).filter((run: Data) => run.group === group.id && run.state === 'done' && !run.error);
   if (!runs.length) return null;
-  const execVersion = executionVersion(version, round.executionRevisions?.[version.id] ?? version.revisions?.at(-1)?.rev);
+  const adopted = { ...version, vars: nextVars };
+  const execVersion = executionVersion(adopted, round.executionRevisions?.[version.id] ?? version.revisions?.at(-1)?.rev);
   if (typeof execVersion.config === 'string') {
     const baseConfig = readVersionConfigSync(d, version, execVersion);
     if (!baseConfig) return '目标版本的配置文件当前不可读或无法核实，不能采用；请重新验证后再采用';
     const resources = resourceKeys(round.plan);
-    const overrides = { ...execVersion.vars, ...group.vars, ...(record(round.plan.workloadVars) ? round.plan.workloadVars : {}), ...round.plan.cycleVars };
+    const overrides = { ...nextVars, ...(record(round.plan.workloadVars) ? round.plan.workloadVars : {}), ...round.plan.cycleVars };
     const currentEffective = fingerprint(scientific({ ...baseConfig, ...overrides }, resources));
     if (runs.some((run: Data) => run.parameters?.format === 3 && run.parameters.effective !== currentEffective)) {
       return '目标版本当前的有效配置已偏离实测记录，不能采用；请重新验证后再采用';
@@ -68,7 +76,9 @@ export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | 
   }
   if (round.plan?.frozen) {
     const { frozen: _dropFrozen, ...currentPlan } = round.plan;
-    const workloadDrift = workloadChange(round, group, { plan: currentPlan }, group, d);
+    const projectedD = { ...d, versions: d.versions.map((v: Data) => v.id === version.id ? adopted : v) };
+    const projectedGroup = { ...group, vars: {} };
+    const workloadDrift = workloadChange(round, group, { plan: currentPlan }, projectedGroup, projectedD);
     if (workloadDrift) return `目标版本当前的负载已偏离实测记录（${workloadDrift}），不能采用；请重新验证后再采用`;
   }
   return null;
