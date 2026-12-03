@@ -50,9 +50,15 @@ const same = (a: unknown,b: unknown) => canonical(a) === canonical(b);
 function sameParameters(d: Experiment, plan: Data, group: Data, round: Data, old: Data, actualRuns?: Data[]): boolean {
   const version = d.versions.find((v: Data) => v.id === (group.version || d.objective.currentVersion));
   if (!version) return false;
-  const expected = plannedParameters(executionVersion(version), group, { ...plan, tierRule: tierOf(d, plan) });
+  let expected = plannedParameters(executionVersion(version), group, { ...plan, tierRule: tierOf(d, plan) });
   const actual = actualRuns?.filter((run: Data) => run.group === group.id);
   if (actual && (!actual.length || actual.some((run: Data) => !run.parameters))) return false;
+  if (expected.effective === undefined && actual) {
+    const effective = actual[0].parameters.effective;
+    if (typeof effective === 'string' && actual.every((run: Data) => run.parameters.effective === effective)) {
+      expected = { ...expected, effective };
+    }
+  }
   return round.runs.filter((run: Data) => run.group === old.id).every((run: Data) => actual
     ? actual.every((now: Data) => parametersMatch(run.parameters, expected, now.parameters))
     : parametersMatch(run.parameters, expected));

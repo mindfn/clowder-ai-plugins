@@ -102,7 +102,15 @@ function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group:
   const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || group);
   const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
   const resources = resourceKeys(source.plan);
-  const workloadVars = vars ? Object.fromEntries(Object.entries(vars).filter(([key]) => !resources.includes(key))) : {};
+  // Only carry workload variables that were assigned at the cycle level (cycleVars or a prior confirmation's
+  // workloadVars), never lifting file-backed version.config defaults into plan overrides.
+  const cycleAssigned: Data = {
+    ...(record(source.plan?.workloadVars) ? source.plan.workloadVars : {}),
+    ...(record(source.plan?.cycleVars) ? source.plan.cycleVars : {}),
+  };
+  const workloadVars = vars
+    ? Object.fromEntries(Object.entries(vars).filter(([key]) => !resources.includes(key) && Object.hasOwn(cycleAssigned, key)))
+    : {};
   return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}),
     ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}), tier, skipControl: false,
     groups: [inherit(controlGroup(d)), { ...inherit(group), control: false, confirm: true }], seeds };

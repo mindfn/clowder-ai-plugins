@@ -6798,15 +6798,48 @@ test('file-backed workload advances from screen to full when unchanged and block
     return { f, o, round: state.experiments[o.id].rounds.at(-1) };
   };
 
-  // 1. Unchanged file-backed workload advances cleanly and elects candidate at conclusion.
+  // 1. Unchanged file-backed workload advances cleanly, elects candidate, and succeeds on both auto-confirmation and manual promote.
   const ok = await runCase(false);
   const okCandidate = ok.round.runs.find(run => run.group === 'change');
   assert.equal(ok.round.state, 'evaluating');
   assert.equal(okCandidate.state, 'done', JSON.stringify(okCandidate.error));
   assert.deepEqual(okCandidate.workload, { tokens: 64 });
   assert.equal((await report(ok.f, ok.o, 'keep')).confirmation.status, 'candidate');
+  await decide(ok.f, ok.o);
+  const confirmStart = await ok.f.http('POST', { op: 'runCycle', objective: ok.o.id });
+  assert.equal(confirmStart.status, 200, JSON.stringify(confirmStart));
+  const confirmState = await until(ok.f.read, s => ['evaluating', 'aborted', 'repairing'].includes(s.experiments[ok.o.id].rounds.at(-1).state));
+  assert.equal(confirmState.experiments[ok.o.id].rounds.at(-1).state, 'evaluating');
+  assert.equal((await report(ok.f, ok.o, 'keep')).confirmation.status, 'confirmed');
 
-  // 2. Actual workload drift before submit blocks execution before submit starts.
+  // 1b. Confirmation still blocks before submit if actual workload drifts on the confirmation cycle.
+  const confirmDrift = await runCase(false);
+  assert.equal((await report(confirmDrift.f, confirmDrift.o, 'keep')).confirmation.status, 'candidate');
+  await decide(confirmDrift.f, confirmDrift.o);
+  await retain(confirmDrift.f.storage, ownerKey('owner'), state => {
+    state.experiments[confirmDrift.o.id].executor.commands.preflight =
+      `'${process.execPath}' -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));c.tokens=128;fs.writeFileSync(process.argv[1],JSON.stringify(c));" {config}`;
+  });
+  assert.equal((await confirmDrift.f.http('POST', { op: 'runCycle', objective: confirmDrift.o.id })).status, 200);
+  const driftedConfirm = (await until(confirmDrift.f.read, s => ['evaluating', 'aborted', 'repairing'].includes(s.experiments[confirmDrift.o.id].rounds.at(-1).state))).experiments[confirmDrift.o.id].rounds.at(-1);
+  assert.equal(driftedConfirm.state, 'aborted');
+  assert.equal(driftedConfirm.runs.find(run => run.group === 'change')?.error?.kind, 'evidence');
+
+  // 1c. Manual adoption accepts the qualifying measured candidate and rejects one whose measured workload drifted.
+  const manual = await runCase(false);
+  assert.equal((await report(manual.f, manual.o, 'keep')).confirmation.status, 'candidate');
+  const promoted = await manual.f.http('POST', { op: 'promote', objective: manual.o.id, note: 'Adopt measured candidate' });
+  assert.equal(promoted.ok, true, JSON.stringify(promoted));
+
+  const badManual = await runCase(false);
+  assert.equal((await report(badManual.f, badManual.o, 'keep')).confirmation.status, 'candidate');
+  await retain(badManual.f.storage, ownerKey('owner'), state => {
+    const r = state.experiments[badManual.o.id].rounds.at(-1);
+    r.runs.find(run => run.group === 'change').workload = { tokens: 128 };
+  });
+  assert.equal((await badManual.f.http('POST', { op: 'promote', objective: badManual.o.id, note: 'Drifted candidate' })).status, 409);
+
+  // 2. Actual workload drift before submit blocks full-tier execution before submit starts.
   const blocked = await runCase(true);
   const blockedCandidate = blocked.round.runs.find(run => run.group === 'change');
   assert.equal(blocked.round.state, 'aborted');

@@ -1,7 +1,7 @@
 import { executionRuns } from './quick.js';
 import { candidateSourceIssue } from './workload.js';
 import { recordAA, storeSlots, validateSlots } from './slots.js';
-import { activeGroups } from './groups.js';
+import { activeGroups, activeRuns } from './groups.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
 import { manualPromotionEvidence } from './promotion.js';
@@ -1070,7 +1070,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const top = tiersOf(d).at(-1)!;
         const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
         const plan = { ...selected?.plan, tier: top.id, groups: [candidate], hypothesisIds: selected?.hypothesisIds, scenario: selected?.scenario };
-        if (!tierEvidence(d, plan, top.id).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
+        if (!tierEvidence(d, plan, top.id, undefined, selected ? activeRuns(selected) : undefined).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
       }
       if (manual) {
         const next = Math.max(0, ...d.versions.map((v: Data) => /^v\d+$/.test(v.id) ? Number(v.id.slice(1)) : 0)) + 1;
