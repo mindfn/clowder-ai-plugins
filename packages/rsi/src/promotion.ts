@@ -1,7 +1,8 @@
 import { activeGroups, activeRuns, controlSkipped } from './groups.js';
-import { gatedCompare, referenceOf, workloadMismatch } from './workload.js';
-import { fingerprint, plannedParameters, parametersMatch } from './parameters.js';
-import { executionVersion } from './versions.js';
+import { gatedCompare, referenceOf, workloadChange, workloadMismatch } from './workload.js';
+import { fingerprint, plannedParameters, parametersMatch, resourceKeys, scientific } from './parameters.js';
+import { record } from './store.js';
+import { executionVersion, readVersionConfigSync } from './versions.js';
 import type { Data, Experiment } from './types.js';
 
 export interface ManualAdoption {
@@ -46,4 +47,29 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
   if (runs.some((run: Data) => run.parameters !== undefined && !parametersMatch(run.parameters, expected))) return null;
   return { vars: structuredClone(vars), executionRevision, source: { version: versionId, cycle: round.n, group: group.id,
     evidence: runs.every((run: Data) => run.parameters !== undefined) ? 'parameters' : 'plan' } };
+}
+
+// Manual adoption promotes what the version will run now, not only what it ran then:
+// verify that a file-backed config and current workload still match the measured runs.
+export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | undefined, group: Data | undefined): string | null {
+  if (!round || !group) return null;
+  const runs = activeRuns(round).filter((run: Data) => run.group === group.id && run.state === 'done' && !run.error);
+  if (!runs.length) return null;
+  const execVersion = executionVersion(version, round.executionRevisions?.[version.id] ?? version.revisions?.at(-1)?.rev);
+  if (typeof execVersion.config === 'string') {
+    const baseConfig = readVersionConfigSync(d, version, execVersion);
+    if (!baseConfig) return '目标版本的配置文件当前不可读或无法核实，不能采用；请重新验证后再采用';
+    const resources = resourceKeys(round.plan);
+    const overrides = { ...execVersion.vars, ...group.vars, ...(record(round.plan.workloadVars) ? round.plan.workloadVars : {}), ...round.plan.cycleVars };
+    const currentEffective = fingerprint(scientific({ ...baseConfig, ...overrides }, resources));
+    if (runs.some((run: Data) => run.parameters?.format === 3 && run.parameters.effective !== currentEffective)) {
+      return '目标版本当前的有效配置已偏离实测记录，不能采用；请重新验证后再采用';
+    }
+  }
+  if (round.plan?.frozen) {
+    const { frozen: _dropFrozen, ...currentPlan } = round.plan;
+    const workloadDrift = workloadChange(round, group, { plan: currentPlan }, group, d);
+    if (workloadDrift) return `目标版本当前的负载已偏离实测记录（${workloadDrift}），不能采用；请重新验证后再采用`;
+  }
+  return null;
 }

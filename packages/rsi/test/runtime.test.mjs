@@ -6839,6 +6839,49 @@ test('file-backed workload advances from screen to full when unchanged and block
   });
   assert.equal((await badManual.f.http('POST', { op: 'promote', objective: badManual.o.id, note: 'Drifted candidate' })).status, 409);
 
+  // 1d. Manual adoption rejects on-disk config drift or unreadable file after election while preserving candidate.
+  for (const mode of ['unchanged', 'edited', 'missing']) {
+    const f = await fixture(t), o = await f.create({ repair: '0' });
+    f.commands.workloadVars = ['tokens'];
+    const specification = { tiers: [
+      { id: 'screen', label: 'Screen', requireControl: false, seedPolicy: 'fixed', requireCycleVars: false },
+      { id: 'full', label: 'Full', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false, promoteFrom: 'screen' },
+    ] };
+    const made = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Separate file-backed candidate' });
+    const plan = { tier: 'screen', scenario: 'mixed', hypothesisIds: [made.hypothesisId], skipControl: true,
+      groups: [{ id: 'change', label: 'Change', version: 'v2', vars: { delta: 1 } }], seeds: [51] };
+    await f.initialize(o, plan, { specification });
+    await registerSkipTestVersion(f, o);
+    const currentFile = join(f.project, 'current.json'), candidateFile = join(f.project, 'candidate.json');
+    await writeFile(currentFile, JSON.stringify({ tokens: 64 }));
+    await writeFile(candidateFile, JSON.stringify({ tokens: 64 }));
+    await retain(f.storage, ownerKey('owner'), state => {
+      const d = state.experiments[o.id];
+      Object.assign(d.versions[0], { config: 'current.json', commit: null });
+      Object.assign(d.versions[1], { config: 'candidate.json', commit: null });
+    });
+    await execute(f, o);
+    await report(f, o, 'keep');
+    await decide(f, o);
+    assert.equal((await f.http('POST', { op: 'initStepRefresh', objective: o.id, k: 'design' })).status, 200);
+    await f.prepare(o, { ...plan, tier: 'full', skipControl: false }, { specification });
+    const full = await execute(f, o);
+    assert.deepEqual(full.runs.map(run => run.workload.tokens), [64, 64]);
+    assert.equal((await report(f, o, 'keep')).confirmation.status, 'candidate');
+    if (mode === 'edited') await writeFile(candidateFile, JSON.stringify({ tokens: 128 }));
+    if (mode === 'missing') await rm(candidateFile, { force: true });
+    const promoted = await f.http('POST', { op: 'promote', objective: o.id, note: 'Validate adoption' });
+    const after = (await f.read()).experiments[o.id];
+    if (mode === 'unchanged') {
+      assert.equal(promoted.ok, true, JSON.stringify(promoted));
+      assert.equal(after.objective.currentVersion, 'v2');
+    } else {
+      assert.equal(promoted.status, 409, JSON.stringify({ mode, promoted }));
+      assert.equal(after.objective.currentVersion, 'v1');
+      assert.equal(after.candidate?.version, 'v2');
+    }
+  }
+
   // 2. Actual workload drift before submit blocks full-tier execution before submit starts.
   const blocked = await runCase(true);
   const blockedCandidate = blocked.round.runs.find(run => run.group === 'change');

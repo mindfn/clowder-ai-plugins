@@ -4,7 +4,7 @@ import { recordAA, storeSlots, validateSlots } from './slots.js';
 import { activeGroups, activeRuns } from './groups.js';
 import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
-import { manualPromotionEvidence } from './promotion.js';
+import { adoptionConfigIssue, manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
@@ -1071,6 +1071,18 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
         const plan = { ...selected?.plan, tier: top.id, groups: [candidate], hypothesisIds: selected?.hypothesisIds, scenario: selected?.scenario };
         if (!tierEvidence(d, plan, top.id, undefined, selected ? activeRuns(selected) : undefined).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
+      }
+      if (isCandidatePromote) {
+        const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
+        const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === candidate.id) || candidate;
+        const drift = adoptionConfigIssue(d, version, selected, sourceGroup);
+        if (drift) return { error: drift, status: 409 };
+      }
+      if (manual) {
+        const selected = d.rounds.find((r: Data) => r.n === manual.source.cycle);
+        const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === manual.source.group);
+        const drift = adoptionConfigIssue(d, version, selected, sourceGroup);
+        if (drift) return { error: drift, status: 409 };
       }
       if (manual) {
         const next = Math.max(0, ...d.versions.map((v: Data) => /^v\d+$/.test(v.id) ? Number(v.id.slice(1)) : 0)) + 1;
