@@ -11,6 +11,7 @@ import { tierOf, screeningRound, tierEvidence } from './tiers.js';
 import { progress } from './progress.js';
 import { AUTO, clipTitle, enqueue, kick, mention, message, prepSettled, REPAIR_DEFAULT, STOP_TARGET, syncObjective } from './init.js';
 import { formatComparisonMarkdown, roundMetrics, roundMetricVersion, sliceMatrix } from './compare.js';
+import { deliveryJudgment } from './delivery.js';
 import { insideWindow, windowEnd, windowStart } from './schedule.js';
 import { cycleResult, record, text } from './store.js';
 import { inheritExecutionRevision } from './versions.js';
@@ -531,7 +532,9 @@ export function comparison(d: Experiment, round: Data) {
       // A margin asks whether the change is not meaningfully worse; otherwise a win must improve by minDelta.
       beatsControl: !g.control && g.role !== 'baseline' && eligible && passes };
   });
-  return gateCompare(round, { cycle: round.n, against: control?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), groups, matrix: cells });
+  const delivery = deliveryJudgment(scale, round);
+  return gateCompare(round, { cycle: round.n, against: control?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), groups, matrix: cells,
+    ...(delivery ? { delivery } : {}) });
 }
 
 export function cycleLibrary(state: RsiState, d: Experiment) {

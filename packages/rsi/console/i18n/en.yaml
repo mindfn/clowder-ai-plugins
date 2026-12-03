@@ -1459,5 +1459,14 @@ tables:
   fixReason: What is blocking preparation?
   variableOnly: Governance skipped. The selected direction changes variables and the next cycle uses an existing version.
   guardrails: Guardrail metrics
+  delivery: Delivery assessment
+  deliveryOriginal: Original assessment
+  deliveryReview:
+    title: Change delivery limit
+    stat: Measured statistic
+    direction: Comparison
+    threshold: Limit
+    reason: Reason for the change
+    confirm: Reassess recorded measurements
   executionRevisions: Execution revisions
   revisionCycle: "Cycle {0}"

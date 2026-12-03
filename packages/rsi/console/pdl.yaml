@@ -2903,7 +2903,6 @@ views:
                     when: $.exp.cycle.measurements.guards
                     key: rsi-collect-guardrails
                     title: t:rsi.tables.guardrails
-                    open: $.exp.cycle.measurements.guardFailed
                     blocks:
                       - type: view
                         id: rsi.dataTable
@@ -3108,6 +3107,61 @@ views:
                             - type: pre
                               text: "@log"
                               when: "@log"
+              - type: disclosure
+                when: $.exp.cycle.delivery
+                key: rsi-eval-delivery
+                title: t:rsi.tables.delivery
+                open: true
+                blocks:
+                  - type: text
+                    text: $.exp.cycle.delivery.target
+                  - type: view
+                    id: rsi.dataTable
+                    data: $.exp.cycle.delivery.table
+                  - type: each
+                    from: $.exp.cycle.delivery.limits
+                    when: $.exp.cycle.delivery.canReview
+                    blocks:
+                      - type: toolbar
+                        right:
+                          - type: button
+                            label: "@label"
+                            act: dialog
+                            args:
+                              kind: rsiDeliveryReview
+                              objective: $.exp.id
+                              n: $.exp.cycle.n
+                              limit: "@index"
+                              stat: "@stat"
+                              dir: "@dir"
+                              threshold: "@threshold"
+                              stats: $.exp.cycle.delivery.stats
+                              expectedAssessment: $.exp.cycle.delivery.version
+                              expectedRevision: $.exp.cycle.delivery.revision
+                  - type: disclosure
+                    when: $.exp.cycle.delivery.original
+                    key: rsi-eval-original-delivery
+                    title: t:rsi.tables.deliveryOriginal
+                    blocks:
+                      - type: text
+                        text: $.exp.cycle.delivery.original.target
+                      - type: view
+                        id: rsi.dataTable
+                        data: $.exp.cycle.delivery.original.table
+                  - type: list
+                    id: rsi-delivery-reviews
+                    from: $.exp.cycle.delivery.reviews
+                    optional: true
+                    row:
+                      layout: line
+                      key: "@revision"
+                      title: "@reason"
+                      cols:
+                        - v:
+                            text:
+                              of: "@at"
+                              fmt: stamp
+                          w: time
               - type: each
                 from:
                   - {}
@@ -7578,6 +7632,48 @@ views:
       request: governPreparation
       objective: $.objective
       n: $.n
+  dlg.rsiDeliveryReview:
+    title: t:rsi.tables.deliveryReview.title
+    fields:
+      - id: dlg-delivery-stat
+        label: t:rsi.tables.deliveryReview.stat
+        value: $.stat
+        req: true
+        arg: stat
+        options:
+          - from: $.stats
+            item:
+              v: "@v"
+              label: "@label"
+      - id: dlg-delivery-dir
+        label: t:rsi.tables.deliveryReview.direction
+        value: $.dir
+        req: true
+        arg: dir
+        options:
+          - v: down
+            label: ≤
+          - v: up
+            label: ≥
+      - id: dlg-delivery-threshold
+        label: t:rsi.tables.deliveryReview.threshold
+        value: $.threshold
+        req: true
+        arg: threshold
+      - id: dlg-delivery-reason
+        label: t:rsi.tables.deliveryReview.reason
+        req: true
+        max: '240'
+        arg: reason
+    ok: t:rsi.tables.deliveryReview.confirm
+    okAct: plugin
+    okArgs:
+      request: reevaluateDelivery
+      objective: $.objective
+      n: $.n
+      limit: $.limit
+      expectedAssessment: $.expectedAssessment
+      expectedRevision: $.expectedRevision
   dlg.rsiSkipGroup:
     title: t:rsi.exp.groupSkip.action
     fields:
@@ -9060,6 +9156,24 @@ requests:
       thread: host:currentThread.id
     body:
       op: initRedo
+  reevaluateDelivery:
+    path: rsi/act
+    method: POST
+    query:
+      project: state.project
+      pick: state.pick
+      thread: host:currentThread.id
+    body:
+      op: reevaluateDelivery
+      objective: "@objective"
+      n: "@n"
+      limit: "@limit"
+      stat: "@stat"
+      dir: "@dir"
+      threshold: "@threshold"
+      reason: "@reason"
+      expectedAssessment: "@expectedAssessment"
+      expectedRevision: "@expectedRevision"
   evalAgain:
     path: rsi/act
     method: POST

@@ -5555,9 +5555,13 @@ test('historical plans, measured groups, guardrails and hypothesis categories pr
   assert.deepEqual(prep.cycle.quickRows, []);
   const collect = await page('collect');
   assert.match(collect.cycle.measurements.primary.args[1], /\| Score \| 0 \| 0 \|/);
-  assert.match(collect.cycle.measurements.guards.args[1], /Outside limit/);
-  assert.equal(collect.cycle.measurements.guardFailed, true);
-  await report(f, o, 'tune');
+  assert.match(collect.cycle.measurements.guards.args[1], /\| Cost \| 50 \| 50 \|/);
+  assert.doesNotMatch(collect.cycle.measurements.guards.args[0], /越线|≤ 10/);
+  assert.doesNotMatch(collect.cycle.measurements.guards.args[1], /Outside limit|≤ 10/);
+  const evaluation = await report(f, o, 'tune');
+  assert.deepEqual(evaluation.comparison.groups.map(g => g.guardrails.map(check => [check.value, check.threshold, check.pass])),
+    [[[50, 10, false]], [[50, 10, false]]]);
+  assert.deepEqual((await page('collect')).cycle.measurements, collect.cycle.measurements);
   const version = await page('eval');
   assert.match(version.versions[0].cycleResult.readings, /Score 0/);
   assert.match(version.versions[0].cycleResult.headline, /Measured/);
@@ -6924,4 +6928,78 @@ test('both manual promote and automatic confirmation preserve inherited version 
     assert.ok(controls.length);
     assert.deepEqual(controls.map(run => run.workload.tokens), controls.map(() => 64));
   });
+});
+
+test('delivery readings use the same measured curve point and describe missing points per seed', async t => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const curve = [
+    { at: 8, values: { qps: 100, avg: 12, p99: 20 } },
+    { at: 16, values: { qps: 200, avg: 23, p99: 38 } },
+    { at: 32, values: { qps: 300, avg: 35, p99: 60 } },
+  ];
+  const missing = [{ at: 32, values: { qps: 300, avg: 27 } }];
+  const normal = JSON.stringify({ metrics: { score: 100 }, slices: { load: curve } });
+  const partial = JSON.stringify({ metrics: { score: 100 }, slices: { load: missing } });
+  f.commands.submit = `if [ {seed} = 23 ]; then printf '%s\\n' '${partial}' > {run}/metrics.json; else printf '%s\\n' '${normal}' > {run}/metrics.json; fi`;
+  const metrics = {
+    version: 'E1',
+    items: [{ id: 'score', name: 'Score', how: 'metrics.score', dir: 'up' }],
+    slices: [{ id: 'load', name: 'Load sweep', axis: 'Concurrency', stats: [
+      { id: 'qps', name: 'QPS', dir: 'up' }, { id: 'avg', name: 'Average', dir: 'down' }, { id: 'p99', name: 'P99', dir: 'down' },
+    ] }],
+    delivery: { table: 'load', best: 'qps', limits: [{ stat: 'p99', dir: 'down', threshold: 30 }], readouts: ['avg', 'p99'] },
+  };
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', control: true, vars: {} }], seeds: [11, 23] }, { metrics });
+  const round = await execute(f, o);
+  const task = await f.tool('task', {}, 'cat-b5ddoo9l', o.thread);
+  const delivery = task.evaluate.comparison.delivery;
+  assert.deepEqual(delivery.groups[0].seeds, [
+    { seed: 11, run: round.runs[0].id, status: 'measured', at: 8, values: { qps: 100, avg: 12, p99: 20 } },
+    { seed: 23, run: round.runs[1].id, status: 'missing-points', missing: [{ at: 32, stats: ['p99'] }] },
+  ]);
+  assert.deepEqual(delivery.groups[0].stats.avg, { n: 1, mean: 12, sd: null });
+  const page = stage => f.http('GET', undefined, { view: 'exp', pick: `obj:${o.id}`, selO: `${o.id}/v1>c1.${stage}` });
+  const evaluation = (await page('eval')).cycle.delivery;
+  assert.equal(evaluation.revision, 1);
+  assert.equal(evaluation.target, 'P99 ≤ 30');
+  assert.match(evaluation.table.args[1], /100 \| 12 \| 20 \| 1\/2 \| seed 23 · 32 · P99 missing/);
+  assert.equal((await page('collect')).cycle.delivery, null);
+  const recheck = (args = {}) => f.http('POST', { op: 'reevaluateDelivery', objective: o.id, n: round.n, limit: 0,
+    stat: 'avg', dir: 'down', threshold: '30', reason: 'Use average latency for delivery',
+    expectedAssessment: evaluation.version, expectedRevision: evaluation.revision, ...args });
+  assert.equal((await recheck()).status, 409);
+  const result = await report(f, o, 'keep');
+  assert.deepEqual(result.comparison.delivery, delivery);
+  const before = (await f.read()).experiments[o.id];
+  assert.equal((await recheck({ reason: '' })).status, 400);
+  assert.equal((await recheck({ stat: 'undeclared' })).status, 400);
+  const reassessed = await recheck();
+  assert.equal(reassessed.changed, true);
+  assert.equal(reassessed.revision, 2);
+  assert.notEqual(reassessed.version, delivery.version);
+  const after = (await f.read()).experiments[o.id];
+  assert.deepEqual(after.rounds[0].report, before.rounds[0].report);
+  assert.deepEqual(after.rounds[0].runs, before.rounds[0].runs);
+  assert.deepEqual(after.rounds[0].runs.map(run => run.slices.load), [curve, missing]);
+  assert.equal(after.objective.currentVersion, before.objective.currentVersion);
+  assert.equal(after.metrics.version, 'E1');
+  assert.equal(after.rounds[0].deliveryReviews[0].reason, 'Use average latency for delivery');
+  const newView = (await page('eval')).cycle.delivery;
+  assert.equal(newView.target, 'Average ≤ 30');
+  assert.equal(newView.original.target, 'P99 ≤ 30');
+  assert.match(newView.table.args[1], /200 \| 23 \| 38 \| 1\/2 \| seed 23 · 32 · P99 missing/);
+  assert.equal((await recheck()).status, 409);
+  const openAfterReview = { expectedAssessment: newView.version, expectedRevision: newView.revision };
+  assert.equal((await recheck(openAfterReview)).changed, false);
+  const restored = await recheck({ ...openAfterReview, stat: 'p99', reason: 'Restore the original delivery criterion' });
+  assert.equal(restored.changed, true);
+  assert.equal(restored.version, evaluation.version);
+  assert.equal(restored.revision, 3);
+  assert.equal((await recheck({ threshold: '40' })).status, 409, 'a form opened before both reviews remains stale');
+  const restoredView = (await page('eval')).cycle.delivery;
+  assert.equal(restoredView.target, 'P99 ≤ 30');
+  assert.equal(restoredView.revision, 3);
+  assert.equal(restoredView.reviews.length, 2);
+  assert.deepEqual((await f.read()).experiments[o.id].rounds[0].runs, before.rounds[0].runs);
+  assert.deepEqual((await f.read()).experiments[o.id].rounds[0].report, before.rounds[0].report);
 });
