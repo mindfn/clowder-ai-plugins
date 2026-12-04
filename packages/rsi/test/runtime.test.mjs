@@ -7328,3 +7328,64 @@ test('S3 review: implicit-target appendGroups pins C1 across CAS retry and never
   assert.equal(saved.rounds[0].plan.groups.length, 1);
   assert.equal(saved.rounds[1].plan.groups.length, 1);
 });
+
+test('S3 review r2: implicit-target appendGroups with startSupplementary pins C1 on CAS retry when another request creates C2 first (MCP and HTTP)', async (t) => {
+  for (const mode of ['mcp', 'http']) {
+    const f = await fixture(t), o = await f.create();
+    await f.initialize(o, {
+      groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+      seeds: [11],
+    });
+    await retain(f.storage, ownerKey('owner'), (st) => {
+      const d = st.experiments[o.id];
+      d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+      d.objective.state = 'evaluating';
+      d.objective.round = 1;
+      d.rounds.push({
+        n: 1, tier: 'explore', version: 'v1', start: Date.now() - 2000, end: Date.now() - 1000, state: 'evaluating',
+        plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [11], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+        metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+        runs: [{ id: `${o.id}-1-control-s11`, group: 'control', seed: 11, state: 'done', start: Date.now() - 1500, end: Date.now() - 1000, retries: 0, attempts: [], metrics: { score: 100 }, artifacts: [], env: {}, log: '', error: null }],
+      });
+    });
+
+    const key = ownerKey('owner');
+    const origCas = f.storage.compareAndSet.bind(f.storage);
+    let raceInjected = false;
+    f.storage.compareAndSet = async (k, expectedRev, value) => {
+      if (!raceInjected && k === key && expectedRev !== null) {
+        raceInjected = true;
+        // Another request wins the root CAS first and starts its own running C2!
+        await retain({ ...f.storage, compareAndSet: origCas }, key, (st) => {
+          const d = st.experiments[o.id];
+          d.rounds.push({
+            n: 2, tier: 'explore', version: 'v1', start: Date.now(), end: null, state: 'running',
+            plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [12], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+            metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+            runs: [{ id: `${o.id}-2-control-s12`, group: 'control', seed: 12, state: 'running', start: Date.now(), end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null }],
+          });
+          d.objective.state = 'running';
+          d.objective.round = 2;
+        });
+        return origCas(k, expectedRev, value);
+      }
+      return origCas(k, expectedRev, value);
+    };
+
+    const payload = {
+      op: 'appendGroups',
+      objectiveId: o.id,
+      id: o.id,
+      startSupplementary: true,
+      groups: [{ id: 'late-c1', label: 'Late C1', version: 'v1', vars: { bs: 64 } }],
+    };
+    const res = mode === 'mcp'
+      ? await f.tool('operate', payload, 'mgr-cat', 'infra-thread')
+      : await f.http('POST', { ...payload, objective: o.id }, { project: f.project });
+    assert.equal(raceInjected, true, mode);
+    assert.equal(res.status, 409, `${mode}: ${JSON.stringify(res)}`);
+    const saved = (await f.read()).experiments[o.id];
+    assert.equal(saved.rounds.length, 2, mode);
+    assert.deepEqual(saved.rounds[1].plan.groups.map((g) => g.id), ['control'], `${mode}: must not append late-c1 into concurrent C2`);
+  }
+});

@@ -14,7 +14,7 @@ import { tierEvidence } from '../dist/tiers.js';
 import { statusAction, toolAction } from '../dist/tools.js';
 import { RSI_MCP_TOOLS } from '../dist/mcp-server.js';
 import { executionParameters, measurementOf } from '../dist/parameters.js';
-import { versionRevisionSync } from '../dist/versions.js';
+import { executionVersion, versionRevisionSync } from '../dist/versions.js';
 
 function makeGitRepo(t) {
   const dir = mkdtempSync(join(tmpdir(), 'rsi-s3-repo-'));
@@ -808,4 +808,116 @@ test('S3 review: submitGroups idempotencyKey rejects payload drift in comparison
   assert.equal(c1Retry.ok, true);
   assert.equal(c1Retry.idempotent, true);
   assert.equal(c1Retry.cycle, 1);
+});
+
+test('S3 review r2: appendGroups preserves start-time frozen executionRevisions (including default rev 0 and legacy running cycles)', (t) => {
+  const { state, d, c1, c3 } = makeRealState(t);
+  // C1 runs and finishes on v1 (rev 0).
+  const r1Res = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v2-arm', label: 'v2', version: 'v2', vars: {} },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(r1Res.ok, true);
+  finishRuns(d, d.rounds[0], { control: 100, 'v2-arm': 105 }, 1100);
+  d.rounds[0].state = 'evaluating';
+
+  // C2 starts while v1 still has NO revisions (frozen at rev 0).
+  const r2Res = submitGroups(state, d, {
+    groups: [
+      { id: 'control', label: 'v1', version: 'v1', vars: {}, control: true },
+      { id: 'v2-arm', label: 'v2', version: 'v2', vars: {} },
+    ],
+    seeds: [2, 3],
+  }, '墨墨', 'cat-mgr', 1200);
+  assert.equal(r2Res.ok, true);
+  const r2 = d.rounds[1];
+  assert.equal(r2.executionRevisions.v1, undefined);
+  assert.equal(r2.frozenExecutionRevisions.v1, 0);
+
+  // While C2 is running, C1 registers execution revision v1 r1 pointing to commit c3!
+  const v1 = d.versions.find((v) => v.id === 'v1');
+  v1.revisions = [{ rev: 1, commit: c3, change: 'late repair on C1', cycle: 1, by: 'cat-gov', at: 1250, kind: 'execution' }];
+
+  // 1) Appending a v1 group to C2 must NOT backfill executionRevisions.v1 = 1!
+  const ap1 = appendGroups(state, d, {
+    n: 2,
+    groups: [{ id: 'extra-v1', label: 'Extra v1', version: 'v1', vars: { bs: 32 } }],
+  }, '墨墨', 'cat-mgr', 1300);
+  assert.equal(ap1.ok, true);
+  assert.equal(r2.executionRevisions.v1, undefined);
+  assert.equal(executionVersion(v1, r2.executionRevisions?.v1 ?? 0).commit, c1);
+
+  // 2) Legacy already-running cycle (without frozenExecutionRevisions) must also preserve rev 0 for v1!
+  delete r2.frozenExecutionRevisions;
+  const ap2 = appendGroups(state, d, {
+    n: 2,
+    groups: [{ id: 'extra-v1-legacy', label: 'Extra v1 Legacy', version: 'v1', vars: { bs: 64 } }],
+  }, '墨墨', 'cat-mgr', 1350);
+  assert.equal(ap2.ok, true);
+  assert.equal(r2.executionRevisions.v1, undefined);
+  assert.equal(executionVersion(v1, r2.executionRevisions?.v1 ?? 0).commit, c1);
+});
+
+test('S3 review r2: idempotencyKey detects confirm drift and accepts verbatim replay after currentVersion changes', (t) => {
+  const { state, d } = makeRealState(t);
+  // 1) Submit with omitted version (resolved to currentVersion v1) and confirm: false.
+  const first = submitGroups(state, d, {
+    idempotencyKey: 'idem-r2-sub',
+    tier: 'explore',
+    groups: [{ id: 'g1', label: 'Arm 1', vars: { bs: 32 }, confirm: false }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(first.ok, true);
+
+  // Changing confirm false -> true with the same idempotencyKey MUST return 409!
+  const confirmDrift = submitGroups(state, d, {
+    idempotencyKey: 'idem-r2-sub',
+    tier: 'explore',
+    groups: [{ id: 'g1', label: 'Arm 1', vars: { bs: 32 }, confirm: true }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1010);
+  assert.equal(confirmDrift.status, 409);
+  assert.match(confirmDrift.error, /different payload/);
+
+  // Switching currentVersion v1 -> v2 and replaying the EXACT original request MUST still be idempotent!
+  d.objective.currentVersion = 'v2';
+  for (const v of d.versions) v.current = v.id === 'v2';
+  const replay = submitGroups(state, d, {
+    idempotencyKey: 'idem-r2-sub',
+    tier: 'explore',
+    groups: [{ id: 'g1', label: 'Arm 1', vars: { bs: 32 }, confirm: false }],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1020);
+  assert.equal(replay.ok, true, JSON.stringify(replay));
+  assert.equal(replay.idempotent, true);
+  assert.equal(replay.cycle, 1);
+
+  // 2) Same checks for appendGroups: confirm drift -> 409, omitted-version verbatim replay after currentVersion switch -> idempotent!
+  const apFirst = appendGroups(state, d, {
+    idempotencyKey: 'idem-r2-ap',
+    n: 1,
+    groups: [{ id: 'g2', label: 'Append 2', vars: { bs: 64 }, confirm: false }],
+  }, '墨墨', 'cat-mgr', 1030);
+  assert.equal(apFirst.ok, true);
+
+  const apConfirmDrift = appendGroups(state, d, {
+    idempotencyKey: 'idem-r2-ap',
+    n: 1,
+    groups: [{ id: 'g2', label: 'Append 2', vars: { bs: 64 }, confirm: true }],
+  }, '墨墨', 'cat-mgr', 1040);
+  assert.equal(apConfirmDrift.status, 409);
+
+  d.objective.currentVersion = 'v3';
+  for (const v of d.versions) v.current = v.id === 'v3';
+  const apReplay = appendGroups(state, d, {
+    idempotencyKey: 'idem-r2-ap',
+    n: 1,
+    groups: [{ id: 'g2', label: 'Append 2', vars: { bs: 64 }, confirm: false }],
+  }, '墨墨', 'cat-mgr', 1050);
+  assert.equal(apReplay.ok, true, JSON.stringify(apReplay));
+  assert.equal(apReplay.idempotent, true);
+  assert.equal(apReplay.cycle, 1);
 });

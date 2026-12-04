@@ -67,7 +67,8 @@ export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | 
   const runs = activeRuns(round).filter((run: Data) => run.group === group.id && run.state === 'done' && !run.error);
   if (!runs.length) return null;
   const adopted = { ...version, vars: nextVars };
-  const execVersion = executionVersion(adopted, round.executionRevisions?.[version.id] ?? version.revisions?.at(-1)?.rev);
+  const frozenRev = round.frozenExecutionRevisions?.[version.id] ?? round.executionRevisions?.[version.id];
+  const execVersion = executionVersion(adopted, frozenRev ?? version.revisions?.at(-1)?.rev);
   if (typeof execVersion.config === 'string') {
     const baseConfig = readVersionConfigSync(d, version, execVersion);
     if (!baseConfig) return '目标版本的配置文件当前不可读或无法核实，不能采用；请重新验证后再采用';

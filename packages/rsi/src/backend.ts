@@ -115,8 +115,11 @@ export function createRsi(host: RsiHost) {
       const before = next.outbox.length, had = { ...next.experiments };
       const effectiveBody = isImplicitAppend && pinnedAppendCycle !== undefined ? { ...body, n: pinnedAppendCycle } : body;
       const result = act(next, effectiveBody, shown, Date.now());
-      if (isImplicitAppend && pinnedAppendCycle === undefined && typeof result.cycle === 'number') {
-        pinnedAppendCycle = result.cycle;
+      const resolvedAppendCycle = typeof result.previousCycle === 'number'
+        ? result.previousCycle
+        : typeof result.cycle === 'number' ? result.cycle : undefined;
+      if (isImplicitAppend && pinnedAppendCycle === undefined && resolvedAppendCycle !== undefined) {
+        pinnedAppendCycle = resolvedAppendCycle;
       }
       created = next.outbox.slice(before).find((e) => e.kind === 'createThread')?.objective;
       removed = Object.values(had).filter((d) => !next.experiments[d.objective.id]);
@@ -159,8 +162,11 @@ export function createRsi(host: RsiHost) {
         const result = method === 'rsi.operate'
           ? operateAction(state, effectiveInput as Data, ctx, Date.now())
           : toolAction(state, method, effectiveInput as Data, ctx, Date.now());
-        if (isImplicitAppend && pinnedAppendCycle === undefined && typeof result.cycle === 'number') {
-          pinnedAppendCycle = result.cycle;
+        const resolvedAppendCycle = typeof result.previousCycle === 'number'
+          ? result.previousCycle
+          : typeof result.cycle === 'number' ? result.cycle : undefined;
+        if (isImplicitAppend && pinnedAppendCycle === undefined && resolvedAppendCycle !== undefined) {
+          pinnedAppendCycle = resolvedAppendCycle;
         }
         if (result.error) return result;
         // Steps that became this member's while it is still in this turn (same thread): tell it here instead of waking it again.

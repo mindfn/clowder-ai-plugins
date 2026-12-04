@@ -480,8 +480,32 @@ function groupSpecSignature(g: Data): string {
     role: g.role || null,
     slots: g.slots ?? null,
     control: !!g.control,
+    confirm: !!g.confirm,
     reuse: g.reuse ? { cycle: g.reuse.cycle, group: g.reuse.group } : null,
   });
+}
+
+function rawGroupSignature(raw: Data): string {
+  const rawVars = raw.vars ?? raw.overrides;
+  return canonicalJson({
+    id: text(raw.id) ? raw.id.trim() : null,
+    arm: raw.arm !== undefined ? Number(raw.arm) : null,
+    version: text(raw.version) ? raw.version.trim() : null,
+    vars: record(rawVars) ? rawVars : null,
+    comparison: raw.comparison ?? null,
+    method: text(raw.method) ? raw.method.trim() : null,
+    role: raw.role ?? null,
+    slots: raw.slots ?? null,
+    control: raw.control !== undefined ? !!raw.control : null,
+    confirm: !!raw.confirm,
+    reuse: record(raw.reuse)
+      ? { cycle: Number(raw.reuse.cycle), group: text(raw.reuse.group) ? raw.reuse.group.trim() : null }
+      : null,
+  });
+}
+
+function rawAppendGroupsSignature(input: Data): string {
+  return canonicalJson(Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null);
 }
 
 function validateInlineCycleVars(d: Experiment, groups: Data[], raw: unknown): { vars?: Data } | { error: string; status: number } {
@@ -496,9 +520,9 @@ function validateInlineCycleVars(d: Experiment, groups: Data[], raw: unknown): {
   return Object.keys(raw).length ? { vars: JSON.parse(encoded) } : {};
 }
 
-function submitPayloadSignature(groups: Data[], input: Data): string {
+function submitPayloadSignature(input: Data): string {
   return canonicalJson({
-    groups: groups.map(groupSpecSignature),
+    groups: Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null,
     seeds: input.seeds ?? null,
     seedCount: input.seedCount ?? null,
     order: input.order ?? null,
@@ -521,9 +545,7 @@ function submitPayloadSignature(groups: Data[], input: Data): string {
 export function submitGroups(state: RsiState, d: Experiment, input: Data, actor: string, actorCatId: string | undefined, now: number): Data {
   if (!d?.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
   const idempotencyKey = text(input.idempotencyKey) ? input.idempotencyKey.trim() : undefined;
-  const parsedGroups = normalizeSubmittedGroups(d, input.groups);
-  if ('error' in parsedGroups) return parsedGroups;
-  const payloadSig = submitPayloadSignature(parsedGroups.groups, input);
+  const payloadSig = submitPayloadSignature(input);
   if (idempotencyKey) {
     const existing = d.rounds.find((r: Data) => r.submitKey === idempotencyKey);
     if (existing) {
@@ -533,6 +555,8 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
       return { ok: true, idempotent: true, cycle: existing.n, supplementary: !!existing.supplementary, state: existing.state };
     }
   }
+  const parsedGroups = normalizeSubmittedGroups(d, input.groups);
+  if ('error' in parsedGroups) return parsedGroups;
   if (['done', 'retired'].includes(d.objective.state)) return { error: 'Objective has ended', status: 409 };
   if (d.objective.state === 'paused') return { error: 'Objective is paused', status: 409 };
   if (!prepSettled(d)) return { error: 'Complete initialization preparation first', status: 409 };
@@ -685,6 +709,7 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
     decision: null,
     events: [],
     executionRevisions: Object.fromEntries(d.versions.filter((v: Data) => v.revisions?.length).map((v: Data) => [v.id, v.revisions.at(-1).rev])),
+    frozenExecutionRevisions: Object.fromEntries(d.versions.map((v: Data) => [v.id, v.revisions?.at(-1)?.rev ?? 0])),
     ...(supplementary ? { supplementary: true, ...(pendingPrior ? { supplementaryOf: pendingPrior.n } : {}) } : {}),
     ...(actorCatId ? { submittedBy: actorCatId } : {}),
     submittedByLabel: actor,
@@ -723,10 +748,8 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
 export function appendGroups(state: RsiState, d: Experiment, input: Data, actor: string, actorCatId: string | undefined, now: number): Data {
   if (!d?.objective.projectPath) return { error: 'Real experimental objective not found', status: 404 };
   const idempotencyKey = text(input.idempotencyKey) ? input.idempotencyKey.trim() : undefined;
-  const parsedGroups = normalizeSubmittedGroups(d, input.groups);
-  if ('error' in parsedGroups) return parsedGroups;
-  const payloadSig = canonicalJson(parsedGroups.groups.map(groupSpecSignature));
-  const submitSig = submitPayloadSignature(parsedGroups.groups, { ...input, supplementary: true });
+  const payloadSig = rawAppendGroupsSignature(input);
+  const submitSig = submitPayloadSignature({ ...input, supplementary: true });
 
   if (idempotencyKey) {
     for (const r of d.rounds) {
@@ -745,6 +768,8 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
       }
     }
   }
+  const parsedGroups = normalizeSubmittedGroups(d, input.groups);
+  if ('error' in parsedGroups) return parsedGroups;
   if (['done', 'retired', 'paused'].includes(d.objective.state)) {
     return { error: `Objective is ${d.objective.state}`, status: 409 };
   }
@@ -780,7 +805,7 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
     if (['evaluating', 'done', 'repairing', 'aborted'].includes(round.state)) {
       if (input.startSupplementary === true) {
         const res = submitGroups(state, d, { ...input, supplementary: true }, actor, actorCatId, now);
-        if (res.error) return res;
+        if (res.error) return { ...res, previousCycle: round.n };
         return {
           ...res,
           appended: false,
@@ -791,7 +816,7 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
       }
       return { error: '本周期已跑完', code: 'CYCLE_FINISHED', cycle: round.n, state: round.state, status: 409 };
     }
-    return { error: `第 ${round.n} 周期当前状态为 ${round.state}，不能追加组`, status: 409 };
+    return { error: `第 ${round.n} 周期当前状态为 ${round.state}，不能追加组`, cycle: round.n, status: 409 };
   }
 
   const newGroups = parsedGroups.groups;
@@ -835,10 +860,23 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
   }
   freezeGroups(d, round.plan, newGroups, { cycle: round.n, at: now, by: actor });
   round.executionRevisions ||= {};
+  const existingGroupVersions = new Set<string>((round.plan.groups || []).map((g: Data) => g.version).filter(Boolean));
+  const frozenRevs: Data | undefined = record(round.frozenExecutionRevisions) ? round.frozenExecutionRevisions : undefined;
   for (const g of newGroups) {
     const ver = d.versions.find((v: Data) => v.id === g.version);
-    if (ver?.revisions?.length && round.executionRevisions[ver.id] === undefined) {
-      round.executionRevisions[ver.id] = ver.revisions.at(-1).rev;
+    if (!ver) continue;
+    // Never backfill a newer execution revision onto a version already frozen at cycle start (including rev 0)
+    // or already present in an existing running cycle's groups, or queued runs of that version would drift mid-cycle.
+    const alreadyFrozenAtStart = frozenRevs
+      ? Object.hasOwn(frozenRevs, ver.id)
+      : (existingGroupVersions.has(ver.id) || (typeof ver.at === 'number' && typeof round.start === 'number' && ver.at <= round.start));
+    if (alreadyFrozenAtStart || round.executionRevisions[ver.id] !== undefined) continue;
+    if (ver.revisions?.length) {
+      const rev = ver.revisions.at(-1).rev;
+      round.executionRevisions[ver.id] = rev;
+      if (frozenRevs) frozenRevs[ver.id] = rev;
+    } else if (frozenRevs) {
+      frozenRevs[ver.id] = 0;
     }
   }
   round.plan.groups.push(...newGroups);
@@ -911,6 +949,7 @@ export function runCycle(state: RsiState, d: Experiment, now: number, actor = 's
     const preparer = d.members.find(member => member.role === 'prepare' && member.catId);
     if (preparer) round.stageMembers = { ...round.stageMembers, prep: { catId: preparer.catId, name: preparer.name } };
     round.executionRevisions = Object.fromEntries(d.versions.filter((v: Data) => v.revisions?.length).map((v: Data) => [v.id, v.revisions.at(-1).rev]));
+    round.frozenExecutionRevisions = Object.fromEntries(d.versions.map((v: Data) => [v.id, v.revisions?.at(-1)?.rev ?? 0]));
     const execGroups = plan.groups.filter((g: Data) => !g.reuse);
     if (plan.quick) {
       round.quick = Object.fromEntries(execGroups.map((g: Data) => [g.id, {
