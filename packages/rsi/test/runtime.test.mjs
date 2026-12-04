@@ -7003,3 +7003,526 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.deepEqual((await f.read()).experiments[o.id].rounds[0].runs, before.rounds[0].runs);
   assert.deepEqual((await f.read()).experiments[o.id].rounds[0].report, before.rounds[0].report);
 });
+
+// Exploration records (DESIGN §0.2 第 6 条): one call, no executor, cycle, version or confirmation; shown, never evidence.
+const probeInput = (extra = {}) => ({ op: 'record', title: 'Bucket probe', change: 'Bucket inputs by length', outcome: 'promising', ...extra });
+const withoutExplorations = (state, id) => { const copy = structuredClone(state); delete copy.experiments[id].explorations; return copy; };
+// The largest record the checks accept, about 45 KB.
+const largeProbe = (i) => ({ title: `Probe ${i}`.padEnd(120, '.'), change: 'c'.repeat(400), method: 'm'.repeat(400), summary: 's'.repeat(1000),
+  observations: Array.from({ length: 20 }, (_, j) => ({ label: `reading ${j}`, value: j, unit: 'u' })),
+  links: Array.from({ length: 20 }, (_, j) => ({ kind: 'report', title: `log ${j}`, url: `https://example.com/${'p'.repeat(2000)}/${j}` })) });
+
+test('explorations: rsi_explore records, revises, links and voids in one call each, while paused too; numbers never recycle and nothing else moves', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const hyp = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Length buckets raise the score' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }, { id: 'change', label: 'Bucketed', vars: { delta: 1 } }], seeds: [11, 23], hypothesisIds: [hyp.hypothesisId] });
+  assert.equal((await f.http('POST', { op: 'life', action: 'pause', objective: o.id })).status, 200);
+  const before = await f.read(), sent = f.sends.length, started = Date.now();
+  const first = await f.tool('explore', probeInput({ title: ' Bucket probe ', method: '10-second closed loop', summary: 'Padding dropped', hypothesisId: hyp.hypothesisId,
+    observations: [{ label: 'Probe QPS', value: 1250, unit: 'req/s' }, { label: 'Padding ratio', value: 0.12 }],
+    links: [{ kind: 'commit', title: 'Bucketing', url: 'https://example.com/repo/commit/abc1234' }] }), 'codex', o.thread);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const x = first.exploration;
+  assert.match(x.id, /^exp-[0-9a-f]{8}$/);
+  assert.ok(x.created.at >= started && x.created.at <= Date.now());
+  assert.deepEqual(x, { id: x.id, no: 1, hypothesisId: hyp.hypothesisId, title: 'Bucket probe', change: 'Bucket inputs by length', method: '10-second closed loop',
+    observations: [{ label: 'Probe QPS', value: 1250, unit: 'req/s' }, { label: 'Padding ratio', value: 0.12, unit: '' }], outcome: 'promising', summary: 'Padding dropped',
+    links: [{ kind: 'commit', title: 'Bucketing', url: 'https://example.com/repo/commit/abc1234' }], validationRefs: [], state: 'active', created: { at: x.created.at, by: 'codex' }, revisions: [] });
+  // No executor, cycle, version, plan, budget or state change, no outbox entry and no message; the paused objective stays paused.
+  const after = await f.read();
+  assert.deepEqual(withoutExplorations(after, o.id).experiments[o.id], withoutExplorations(before, o.id).experiments[o.id]);
+  assert.deepEqual(after.objectives, before.objectives);
+  assert.ok(after.outbox.every((e) => before.outbox.some((b) => b.id === e.id)), JSON.stringify(after.outbox));
+  assert.equal(f.sends.length, sent);
+  assert.equal(after.experiments[o.id].objective.state, 'paused');
+  assert.deepEqual(after.experiments[o.id].explorations, [x]);
+
+  // Another member records number 2; optional fields default to the export's empty values.
+  const second = await f.tool('explore', probeInput({ title: 'Async tokenizer', change: 'Tokenize off the request thread', outcome: 'falsified' }), 'cat-b5ddoo9l', o.thread);
+  assert.equal(second.exploration.no, 2);
+  assert.deepEqual([second.exploration.hypothesisId, second.exploration.summary, second.exploration.links, second.exploration.validationRefs], [null, '', [], []]);
+  assert.equal('method' in second.exploration || 'observations' in second.exploration, false);
+
+  // Revise changes only the fields passed and keeps who changed which fields and when; an unchanged value records nothing.
+  const revised = await f.tool('explore', { op: 'revise', id: x.id, title: 'Bucket probe', outcome: 'needs_validation', summary: 'Padding dropped; throughput unclear' }, 'codex', o.thread);
+  assert.deepEqual(revised.changed, ['outcome', 'summary']);
+  let stored = (await f.read()).experiments[o.id].explorations[0];
+  assert.deepEqual(stored.revisions.map((r) => [r.by, r.fields]), [['codex', ['outcome', 'summary']]]);
+  assert.ok(stored.revisions[0].at >= x.created.at);
+  assert.deepEqual([stored.title, stored.change, stored.method, stored.observations, stored.links, stored.hypothesisId], [x.title, x.change, x.method, x.observations, x.links, x.hypothesisId]);
+  assert.deepEqual((await f.tool('explore', { op: 'revise', id: x.id, summary: 'Padding dropped; throughput unclear' }, 'codex', o.thread)).changed, []);
+  const cleared = await f.tool('explore', { op: 'revise', id: x.id, method: '', observations: [], hypothesisId: null }, 'codex', o.thread);
+  assert.deepEqual(cleared.changed, ['method', 'observations', 'hypothesisId']);
+  assert.equal('method' in cleared.exploration || 'observations' in cleared.exploration, false);
+  assert.equal(cleared.exploration.hypothesisId, null);
+  assert.equal((await f.read()).experiments[o.id].explorations[0].revisions.length, 2);
+
+  // After the cycle that tested it, the record links to its formal cycle and group; repeats collapse and the cycle itself is untouched.
+  assert.equal((await f.http('POST', { op: 'life', action: 'resume', objective: o.id })).status, 200);
+  const round = await execute(f, o);
+  const linked = await f.tool('explore', { op: 'link', id: x.id, validationRefs: [{ cycle: round.n, groupId: 'change' }, { cycle: String(round.n), groupId: 'change' }] }, 'codex', o.thread);
+  assert.equal(linked.added, 1, JSON.stringify(linked));
+  assert.deepEqual(linked.exploration.validationRefs, [{ cycle: round.n, groupId: 'change' }]);
+  assert.deepEqual((await f.tool('explore', { op: 'link', id: x.id, validationRefs: [{ cycle: round.n, groupId: 'change' }] }, 'codex', o.thread)).added, 0);
+  stored = (await f.read()).experiments[o.id];
+  assert.deepEqual(stored.explorations[0].revisions.map((r) => r.fields), [['outcome', 'summary'], ['method', 'observations', 'hypothesisId'], ['validationRefs']]);
+  assert.deepEqual(stored.rounds.at(-1).plan, round.plan);
+  assert.deepEqual(stored.rounds.at(-1).runs.map((r) => r.id), round.runs.map((r) => r.id));
+
+  // Voiding keeps the record and its number, records who and why, and freezes it; the next record is number 3.
+  const voided = await f.tool('explore', { op: 'void', id: second.exploration.id, reason: 'Measured the wrong build' }, 'cat-b5ddoo9l', o.thread);
+  assert.equal(voided.exploration.state, 'voided');
+  assert.deepEqual(voided.exploration.voided, { at: voided.exploration.voided.at, by: 'cat-b5ddoo9l', reason: 'Measured the wrong build' });
+  assert.deepEqual(voided.exploration.revisions.map((r) => [r.by, r.fields]), [['cat-b5ddoo9l', ['state']]]);
+  for (const change of [{ op: 'revise', title: 'Again' }, { op: 'void', reason: 'Twice' }, { op: 'link', validationRefs: [{ cycle: round.n, groupId: 'change' }] }]) {
+    const refused = await f.tool('explore', { ...change, id: second.exploration.id }, 'cat-b5ddoo9l', o.thread);
+    assert.equal(refused.status, 409, JSON.stringify(refused));
+    assert.match(refused.error, /voided/);
+  }
+  assert.equal((await f.tool('explore', probeInput({ title: 'Third probe' }), 'codex', o.thread)).exploration.no, 3);
+  const all = (await f.read()).experiments[o.id].explorations;
+  assert.deepEqual(all.map((e) => [e.no, e.state]), [[1, 'active'], [2, 'voided'], [3, 'active']]);
+  assert.equal(new Set(all.map((e) => e.id)).size, 3);
+});
+
+test('explorations: every field is checked and named, the same way from the console and rsi_explore', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o);
+  const round = await execute(f, o);
+  const viaTool = (input) => f.tool('explore', input, 'codex', o.thread);
+  const viaConsole = ({ op, ...input }) => f.http('POST', { op: 'exploration', objective: o.id, action: op, ...input });
+  const same = async (input, status, message) => {
+    const tool = await viaTool(input), page = await viaConsole(input);
+    assert.equal(tool.status, status, JSON.stringify({ input, tool }));
+    assert.match(tool.error, message);
+    assert.deepEqual({ status: page.status, error: page.error }, { status, error: tool.error }, JSON.stringify(input));
+  };
+  const link = (url, kind = 'commit', title = 'Commit') => ({ links: [{ kind, title, url }] });
+  for (const [extra, message] of [
+    [{ title: '' }, /^title must be a string of 1–120 characters$/], [{ title: 'x'.repeat(121) }, /title/], [{ title: undefined }, /title/],
+    [{ change: '  ' }, /^change must be a string of 1–400 characters$/], [{ change: 'x'.repeat(401) }, /change/],
+    [{ method: 'x'.repeat(401) }, /^method must be a string of at most 400 characters$/], [{ summary: 'x'.repeat(1001) }, /summary/],
+    [{ outcome: 'win' }, /^outcome must be one of falsified, promising, needs_validation$/], [{ outcome: undefined }, /outcome/],
+    [{ observations: [{ label: 'QPS', value: '1250' }] }, /^observations\[0\]\.value must be a finite number$/],
+    [{ observations: [{ label: 'QPS', value: Infinity }] }, /observations\[0\]\.value/],
+    [{ observations: [{ label: '', value: 1 }] }, /observations\[0\]\.label/], [{ observations: [{ label: 'QPS', value: 1, unit: 'u'.repeat(21) }] }, /observations\[0\]\.unit/],
+    [{ observations: Array.from({ length: 21 }, (_, i) => ({ label: `m${i}`, value: i })) }, /^observations must be an array of up to 20/],
+    [link('http://example.com/commit/1'), /^links\[0\]\.url must be an https:\/\/ URL/], [link('ftp://example.com/x'), /links\[0\]\.url/],
+    [link('HTTPS://example.com/x'), /links\[0\]\.url/], [link('https://user:token@example.com/x'), /without credentials/],
+    [link('https://example.com/a b'), /links\[0\]\.url/], [link(`https://example.com/${'x'.repeat(2048)}`), /links\[0\]\.url/],
+    [link('https://example.com/x', 'wiki'), /^links\[0\]\.kind must be one of commit, branch, package, report, artifact$/],
+    [link('https://example.com/x', 'report', ''), /links\[0\]\.title/],
+    [{ links: Array.from({ length: 21 }, () => ({ kind: 'report', title: 'r', url: 'https://example.com/r' })) }, /^links must be an array of up to 20/],
+    [{ title: 'Probe\u0000' }, /^title must not contain control characters or unpaired surrogates$/],
+    [{ summary: 'Half a pair \ud83d' }, /^summary must not contain control characters or unpaired surrogates$/],
+    [{ observations: [{ label: 'QPS\u0007', value: 1 }] }, /^observations\[0\]\.label must not contain control/],
+    [link('https://example.com/\u0001x'), /links\[0\]\.url/],
+    [{ hypothesisId: 'h-missing' }, /^hypothesisId "h-missing" is not a hypothesis of this objective$/],
+    [{ validationRefs: [{ cycle: 99, groupId: 'change' }] }, /^validationRefs\[0\]\.cycle 99 is not a cycle of this objective$/],
+    [{ validationRefs: [{ cycle: round.n, groupId: 'nope' }] }, /^validationRefs\[0\]\.groupId "nope" is not a group of cycle 1$/],
+  ]) await same(probeInput(extra), 400, message);
+  await same({ op: 'erase' }, 400, /^Unknown exploration op "erase"; use record, revise, void or link$/);
+  await same({ op: 'revise', id: 'exp-missing', title: 'x' }, 404, /not found/);
+  await same({ op: 'revise', title: 'x' }, 400, /Provide the id/);
+  // Nothing refused was stored.
+  assert.equal((await f.read()).experiments[o.id].explorations, undefined);
+
+  // The same valid record is stored the same way by either entry; only the id, number and author differ.
+  const full = probeInput({ method: 'Closed loop', summary: 'Short probe', observations: [{ label: 'Probe QPS', value: 1250, unit: 'req/s' }],
+    links: [{ kind: 'branch', title: 'Probe branch', url: 'https://example.com/repo/tree/probe' }], validationRefs: [{ cycle: round.n, groupId: 'change' }] });
+  const a = await viaTool(full), b = await viaConsole(full);
+  assert.equal(b.status, 200, JSON.stringify(b));
+  const shape = ({ id: _id, no: _no, created: _created, ...rest }) => rest;
+  assert.deepEqual(shape(b.exploration), shape(a.exploration));
+  assert.deepEqual([a.exploration.no, b.exploration.no, a.exploration.created.by, b.exploration.created.by], [1, 2, 'codex', '你']);
+  // The console form sends empty text for empty fields: an empty method clears it, an empty hypothesis means none.
+  const edited = await viaConsole({ op: 'revise', id: a.exploration.id, title: 'Bucket probe', change: 'Bucket inputs by length', method: '', outcome: 'promising', summary: 'Short probe', hypothesisId: '' });
+  assert.deepEqual(edited.changed, ['method']);
+  await same({ op: 'revise', id: a.exploration.id }, 400, /^Provide at least one of title, change, method, observations, outcome, summary, links, hypothesisId to revise$/);
+  await same({ op: 'void', id: a.exploration.id, reason: ' ' }, 400, /^reason must be a string of 1–400 characters$/);
+  await same({ op: 'void', id: a.exploration.id, reason: 'Bad\u0000probe' }, 400, /^reason must not contain control characters or unpaired surrogates$/);
+  // Tab and line breaks stay allowed; an actor id past the host's 160 characters is refused before anything is read.
+  assert.equal((await viaTool({ op: 'revise', id: a.exploration.id, summary: 'Line one\n\tLine two' })).ok, true);
+  const longActor = `cat-${'x'.repeat(157)}`;
+  assert.equal((await f.http('POST', { op: 'stepMember', objective: o.id, k: 'goal', v: longActor, cats: [{ id: longActor, name: 'Long', model: 'm' }] })).status, 200);
+  const tooLong = await f.tool('explore', probeInput(), longActor, o.thread);
+  assert.deepEqual([tooLong.status, tooLong.error], [400, 'Actor id must be 1–160 characters without control characters']);
+  await same({ op: 'link', id: a.exploration.id, validationRefs: [] }, 400, /^validationRefs must be a non-empty array/);
+  // A voided record refuses every change the same way, even from its author.
+  assert.equal((await viaConsole({ op: 'void', id: a.exploration.id, reason: 'Duplicate of the console record' })).status, 200);
+  await same({ op: 'revise', id: a.exploration.id, title: 'x' }, 409, /^Exploration 1 is voided and can no longer change$/);
+  // A demo objective has no exploration records.
+  assert.equal((await f.http('POST', { ...probeInput(), op: 'exploration', project: 'cartpole', objective: 'cp-converge', action: 'record' })).status, 404);
+});
+
+test('explorations: any member records; only the author, the owner or the delegated manager edits; outsiders and deleted objectives are refused', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const record = probeInput({ outcome: 'falsified' });
+  // Outsiders are refused in the thread and across threads; without an objective here or by that id there is nothing to record on.
+  assert.equal((await f.tool('explore', record, 'outsider', o.thread)).status, 403);
+  assert.equal((await f.tool('explore', { ...record, objectiveId: o.id }, 'outsider', 'elsewhere')).status, 403);
+  assert.equal((await f.tool('explore', record, 'codex', 'elsewhere')).status, 404);
+  assert.equal((await f.tool('explore', { ...record, objectiveId: 'obj-missing' }, 'codex', 'elsewhere')).status, 404);
+  // Members record before the objective is even prepared, in its thread or from another one with the objective id.
+  const own = await f.tool('explore', record, 'codex', o.thread);
+  const other = await f.tool('explore', { ...record, objectiveId: o.id, title: 'Evaluator probe' }, 'cat-b5ddoo9l', 'elsewhere');
+  assert.equal(own.ok && other.ok, true, JSON.stringify({ own, other }));
+  assert.equal((await f.read()).experiments[o.id].objective.state, 'preparing');
+  // A member who did not write a record cannot change it.
+  for (const change of [{ op: 'revise', title: 'Taken over' }, { op: 'void', reason: 'Not mine' }, { op: 'link', validationRefs: [{ cycle: 1, groupId: 'change' }] }]) {
+    const refused = await f.tool('explore', { ...change, id: own.exploration.id }, 'cat-b5ddoo9l', o.thread);
+    assert.equal(refused.status, 403, JSON.stringify(refused));
+  }
+  // Its author can.
+  assert.deepEqual((await f.tool('explore', { op: 'revise', id: own.exploration.id, title: 'Bucket probe, retitled' }, 'codex', o.thread)).changed, ['title']);
+  // The delegated manager edits any record from any thread but, not being a member, records none.
+  const cats = [{ id: 'mgr-cat', name: '墨墨', model: 'm', handle: '@gemini' }];
+  assert.equal((await f.http('POST', { op: 'manager', objective: o.id, v: 'mgr-cat', cats })).status, 200);
+  assert.equal((await f.tool('explore', { ...record, objectiveId: o.id }, 'mgr-cat', 'elsewhere')).status, 403);
+  assert.deepEqual((await f.tool('explore', { op: 'revise', objectiveId: o.id, id: own.exploration.id, outcome: 'needs_validation' }, 'mgr-cat', 'elsewhere')).changed, ['outcome']);
+  // The owner edits, voids and records through the console; a member cannot change the owner's record.
+  assert.equal((await f.http('POST', { op: 'exploration', objective: o.id, action: 'revise', id: other.exploration.id, summary: 'Owner note' })).status, 200);
+  assert.equal((await f.http('POST', { op: 'exploration', objective: o.id, action: 'void', id: other.exploration.id, reason: 'Duplicate' })).status, 200);
+  const owned = await f.http('POST', { op: 'exploration', objective: o.id, action: 'record', title: 'Owner check', change: 'Manual smoke test', outcome: 'needs_validation' });
+  assert.equal(owned.exploration.created.by, '你');
+  assert.equal((await f.tool('explore', { op: 'revise', id: owned.exploration.id, title: 'Mine now' }, 'codex', o.thread)).status, 403);
+  // Every change keeps who made it.
+  const stored = (await f.read()).experiments[o.id].explorations;
+  assert.deepEqual(stored.map((e) => [e.no, e.created.by, e.state, e.revisions.map((r) => [r.by, r.fields])]), [
+    [1, 'codex', 'active', [['codex', ['title']], ['mgr-cat', ['outcome']]]],
+    [2, 'cat-b5ddoo9l', 'voided', [['你', ['summary']], ['你', ['state']]]],
+    [3, '你', 'active', []],
+  ]);
+  assert.deepEqual(stored[1].voided, { at: stored[1].voided.at, by: '你', reason: 'Duplicate' });
+  // A revoked manager loses the right at once.
+  assert.equal((await f.http('POST', { op: 'manager', objective: o.id, v: '' })).status, 200);
+  assert.equal((await f.tool('explore', { op: 'revise', objectiveId: o.id, id: own.exploration.id, title: 'Late edit' }, 'mgr-cat', 'elsewhere')).status, 403);
+  // A deleted objective accepts nothing from either entry.
+  assert.equal((await f.http('POST', { op: 'delete', objective: o.id })).status, 200);
+  assert.equal((await f.tool('explore', record, 'codex', o.thread)).status, 404);
+  assert.equal((await f.tool('explore', { ...record, objectiveId: o.id }, 'codex', 'elsewhere')).status, 404);
+  assert.equal((await f.http('POST', { ...record, op: 'exploration', objective: o.id, action: 'record' })).status, 404);
+});
+
+test('explorations: a promising probe claiming far better readings changes no comparison, candidate, tier or adoption evidence, hypothesis status or overview reading', async (t) => {
+  const { toolAction, statusAction } = await import('../dist/tools.js');
+  const { hypothesisViews } = await import('../dist/hypotheses.js');
+  const { tierEvidence } = await import('../dist/tiers.js');
+  const { manualPromotionEvidence } = await import('../dist/promotion.js');
+  const { championVsBaseline } = await import('../dist/baseline.js');
+  const { buildCloseoutReport } = await import('../dist/cycles.js');
+  const { viewModel } = await import('../dist/views.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const hyp = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Length buckets raise the score' });
+  // A hypothesis id that happens to contain "1e9" as text must not look like the probe's reading (codex review of 7108a8d7).
+  const ordinaryHypothesisId = 'h-749fe671-11e9-41de-951f-245a00b30d0e';
+  await retain(f.host.storage, ownerKey('owner'), state => { state.experiments[o.id].hypotheses.find(x => x.id === hyp.hypothesisId).id = ordinaryHypothesisId; });
+  hyp.hypothesisId = ordinaryHypothesisId;
+  await f.initialize(o, { ...losing, hypothesisIds: [hyp.hypothesisId] });
+  const probe = await f.tool('explore', probeInput({ hypothesisId: hyp.hypothesisId, summary: 'Far above the control',
+    observations: [{ label: 'Score', value: 1e9, unit: 'points' }], links: [{ kind: 'report', title: 'Probe log', url: 'https://example.com/probe' }] }), 'codex', o.thread);
+  assert.equal(probe.ok, true, JSON.stringify(probe));
+  const round = await execute(f, o);
+  // The same objective with and without the record, concluded the same way at the same instant.
+  const withProbe = await f.read(), without = withoutExplorations(withProbe, o.id);
+  const at = Date.now(), ctx = { catId: 'cat-b5ddoo9l', threadId: o.thread, userId: 'owner', invocationId: 'isolation', assertCurrent: async () => {} };
+  const strip = (h) => { const { explorations: _x, ...rest } = h; return rest; };
+  const outcome = (state) => {
+    const realNow = Date.now;
+    Date.now = () => at;
+    try {
+      const task = toolAction(state, 'rsi.task', {}, ctx, at);
+      const concluded = toolAction(state, 'rsi.conclude', { cycle: round.n, verdict: 'keep', findings: 'Measured against this cycle’s control',
+        options: [{ k: 'next', title: 'Next measurement', why: 'Check the evidence', cites: task.evaluate.library.map((doc) => doc.id) }] }, ctx, at);
+      const d = state.experiments[o.id], r = d.rounds.find((x) => x.n === round.n), change = r.plan.groups.find((g) => g.id === 'change');
+      const view = viewModel(state, 'exp', { project: f.project, pick: `obj:${o.id}`, selO: `${o.id}/${r.version}>c1.eval` });
+      for (const key of ['explorations', 'explorationHypotheses', 'hypotheses', 'hypothesis', 'hypothesisDetail', 'hypothesisGroups', 'hypothesisCategoryGroups']) delete view[key];
+      const { explorations: _list, explorationsTotal: _total, ...status } = statusAction(state, {}, ctx);
+      return { evaluate: task.evaluate, taskHypotheses: task.hypotheses.map(strip), concluded, candidate: d.candidate ?? null, confirmation: r.confirmation ?? null, report: r.report,
+        hypotheses: hypothesisViews(d).map(strip), tierEvidence: tierEvidence(d, { ...r.plan, groups: [change] }, r.tier),
+        adoption: manualPromotionEvidence(d, change.version, r.n, change.id), baseline: championVsBaseline(d), closeout: buildCloseoutReport(d, at, 'test').markdown,
+        view, status: { ...status, hypotheses: status.hypotheses.map(strip) } };
+    } finally { Date.now = realNow; }
+  };
+  const a = outcome(withProbe), b = outcome(without);
+  assert.equal(a.concluded.ok, true, JSON.stringify(a.concluded));
+  assert.ok(a.view.cycle && a.status.round, 'the comparison view and status were projected');
+  assert.deepEqual(a, b);
+  assert.deepEqual(withoutExplorations(withProbe, o.id), without, 'the conclusion wrote exactly the same state with and without the record');
+  // The formal readings decide: the change lost to the control, so the probe's claim elects nothing.
+  assert.equal(a.candidate, null);
+  assert.equal(a.hypotheses.find((h) => h.id === hyp.hypothesisId).status, 'tested');
+  assert.doesNotMatch(JSON.stringify(a), /Bucket probe|Far above the control|example\.com\/probe/);
+  // The probe's reading is looked for as a number, so ids or text that merely contain "1e9" cannot trip the check.
+  const hasProbeReading = (value) => value === 1e9 || !!value && typeof value === 'object' && Object.values(value).some(hasProbeReading);
+  assert.equal(hasProbeReading(a), false);
+  // The plugin's own conclusion agrees with the twin that holds the record.
+  await report(f, o, 'keep');
+  const real = (await f.read()).experiments[o.id], realRound = real.rounds.find((x) => x.n === round.n);
+  assert.equal(real.candidate, undefined);
+  assert.deepEqual([realRound.report.compare, realRound.report.matrix, realRound.confirmation ?? null], [a.report.compare, a.report.matrix, a.confirmation]);
+  assert.equal(hypothesisViews(real).find((h) => h.id === hyp.hypothesisId).status, 'tested');
+  assert.deepEqual(real.explorations, [probe.exploration]);
+});
+
+test('explorations: rsi_status, the console page and the hypothesis pool show them; they persist in their own shard through closed-cycle sharding and a restart', async (t) => {
+  const { statusAction } = await import('../dist/tools.js');
+  const { viewModel } = await import('../dist/views.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const hyp = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Length buckets raise the score' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }, { id: 'change', label: 'Bucketed', vars: { delta: 1 } }], seeds: [11, 23], hypothesisIds: [hyp.hypothesisId] });
+  const probe = await f.tool('explore', probeInput({ hypothesisId: hyp.hypothesisId, observations: [{ label: 'Probe QPS', value: 1250.5, unit: 'req/s' }, { label: 'Hit rate', value: 0.5 }],
+    links: [{ kind: 'report', title: 'Probe log', url: 'https://example.com/probe' }] }), 'codex', o.thread);
+  const dropped = await f.tool('explore', probeInput({ title: 'Async tokenizer', change: 'Tokenize off the request thread', outcome: 'falsified' }), 'cat-b5ddoo9l', o.thread);
+  assert.equal((await f.tool('explore', { op: 'void', id: dropped.exploration.id, reason: 'Measured the wrong build' }, 'cat-b5ddoo9l', o.thread)).ok, true);
+  assert.equal((await f.http('POST', { op: 'exploration', objective: o.id, action: 'record', title: 'Owner check', change: 'Manual smoke test', outcome: 'needs_validation' })).status, 200);
+  const round = await execute(f, o);
+  await report(f, o, 'keep');
+  assert.equal((await f.tool('explore', { op: 'link', id: probe.exploration.id, validationRefs: [{ cycle: round.n, groupId: 'change' }] }, 'codex', o.thread)).added, 1);
+
+  // rsi_status: full lists each record's number, title, outcome and state (and the id to edit it by); brief gives the count and the latest.
+  const full = await f.tool('status', {}, 'codex', o.thread);
+  assert.equal(full.explorationsTotal, 3);
+  assert.deepEqual(full.explorations, [
+    { id: probe.exploration.id, no: 1, title: 'Bucket probe', outcome: 'promising', state: 'active' },
+    { id: dropped.exploration.id, no: 2, title: 'Async tokenizer', outcome: 'falsified', state: 'voided' },
+    { id: full.explorations[2].id, no: 3, title: 'Owner check', outcome: 'needs_validation', state: 'active' },
+  ]);
+  assert.deepEqual(full.hypotheses.find((h) => h.id === hyp.hypothesisId).explorations, [full.explorations[0]]);
+  const brief = await f.tool('status', { objectiveId: o.id, scope: 'brief' }, 'manager-cat', 'elsewhere');
+  assert.equal(brief.explorationsTotal, 3);
+  assert.deepEqual(brief.explorations, [full.explorations[2]]);
+
+  // The console lists them newest first with author, readings marked as exploration readings, the void reason and the validating cycle.
+  const page = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' });
+  assert.equal(page.section, 'explorations');
+  assert.deepEqual(page.explorations.map((x) => [x.no, x.outcome, x.voided, x.byOwner ? 'owner' : x.author]), [[3, 'needs_validation', false, 'owner'], [2, 'falsified', true, '小狸'], [1, 'promising', false, '砚砚']]);
+  const row = page.explorations.find((x) => x.no === 1);
+  assert.deepEqual([row.hypothesisTitle, row.readings, row.readingCount, row.links], ['Length buckets raise the score', [{ k: 'Probe QPS', v: '1250.5 req/s' }, { k: 'Hit rate', v: '0.5' }], 2,
+    [{ kind: 'report', title: 'Probe log', url: 'https://example.com/probe' }]]);
+  assert.deepEqual(row.validations.map((v) => [v.cycle, v.groupId, v.label]), [[round.n, 'change', 'Bucketed']]);
+  assert.equal((await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, selO: row.validations[0].pick })).cycle.n, round.n);
+  assert.equal(page.explorations.find((x) => x.no === 2).voidReason, 'Measured the wrong build');
+  assert.deepEqual(page.explorationHypotheses, [{ id: hyp.hypothesisId, title: 'Length buckets raise the score' }]);
+  // The hypothesis pool lists the linked exploration under its hypothesis; its status still comes from the cycle.
+  const pool = await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'hypotheses', hypothesis: hyp.hypothesisId });
+  assert.deepEqual(pool.hypothesis.explorations.map((x) => [x.no, x.title, x.outcome, x.voided]), [[1, 'Bucket probe', 'promising', false]]);
+  assert.equal(pool.hypothesis.hasExplorations, true);
+  assert.equal(pool.hypothesis.status, 'positive');
+  assert.deepEqual(pool.hypothesisCategoryGroups.flatMap((g) => g.items).find((h) => h.id === hyp.hypothesisId).explorations.map((x) => x.no), [1]);
+  // Projections never write to the state they read.
+  const deepFreeze = (value) => { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const v of Object.values(value)) deepFreeze(v); } return value; };
+  const frozen = deepFreeze(await f.read());
+  viewModel(frozen, 'exp', { project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' });
+  statusAction(frozen, { scope: 'brief' }, { catId: 'codex', threadId: o.thread });
+
+  // Stored in a shard of their own, apart from the objective and its closed cycle, and unchanged by a restart.
+  const stored = (await f.read()).experiments[o.id].explorations;
+  const raw = await f.storage.list(), shard = raw[ownerKey('owner')].value.shards.experiments[o.id];
+  assert.ok(shard.rounds[String(round.n)], 'the closed cycle lives in its own shard');
+  assert.match(shard.explorations, /:x:/);
+  assert.deepEqual(raw[shard.explorations].value, { objective: o.id, items: stored });
+  assert.equal('explorations' in raw[shard.key].value, false, 'the objective shard holds no records');
+  await f.activation().stop();
+  f.start();
+  assert.deepEqual((await f.tool('status', {}, 'codex', o.thread)).explorations, full.explorations);
+  const later = await f.tool('explore', { op: 'revise', id: probe.exploration.id, summary: 'Confirmed by cycle 1' }, 'codex', o.thread);
+  assert.equal(later.exploration.id, probe.exploration.id, JSON.stringify(later));
+});
+
+test('explorations: their shard stops growing short of its limit, keeps room for every void and lets audit-only revisions through', async () => {
+  const { exploration } = await import('../dist/explorations.js');
+  const { LIMIT } = await import('../dist/store.js');
+  const d = { rounds: [], hypotheses: [] }, author = { by: 'codex', member: true };
+  const fill = (make) => {
+    for (let i = 0; i < 5000; i++) { const result = exploration(d, 'record', probeInput(make(i)), author, i); if (result.error) return result; }
+    assert.fail('the records never reached their limit');
+  };
+  assert.equal(fill(largeProbe).status, 507);
+  const refused = fill((i) => ({ title: `Small ${i}` }));
+  assert.equal(refused.status, 507);
+  const before = structuredClone(d.explorations), last = before.at(-1);
+  // Growth is refused without a change; a revision that only adds its audit entry still fits, and every record can be voided.
+  assert.equal(exploration(d, 'revise', { id: last.id, summary: '长'.repeat(1000) }, author, 1).status, 507);
+  assert.deepEqual(d.explorations, before);
+  assert.deepEqual(exploration(d, 'revise', { id: last.id, outcome: 'falsified' }, author, 2).changed, ['outcome']);
+  for (const x of before) assert.equal(exploration(d, 'void', { id: x.id, reason: '理'.repeat(400) }, author, 3).ok, true);
+  assert.ok(d.explorations.every((x) => x.state === 'voided'));
+  assert.ok(Buffer.byteLength(JSON.stringify({ objective: `obj-${'x'.repeat(64)}`, items: d.explorations })) <= LIMIT, 'the shard still fits');
+  assert.match(refused.error, /at their storage limit; nothing was saved/);
+});
+
+// Codex review of 877603cb: records shared the objective's 1 MiB shard with its cycles.
+test('explorations: records on a nearly full objective leave the next cycle its room and never rewrite the objective shard', async (t) => {
+  const { act } = await import('../dist/actions.js');
+  const { update } = await import('../dist/store.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o);
+  const key = ownerKey('owner'), bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  const start = (state) => act(state, { op: 'runCycle', objective: o.id }, { project: f.project }, Date.now());
+  // A legitimate inline configuration leaves the objective's shard room for one cycle start plus 50 bytes.
+  const simulated = await f.read();
+  assert.equal(start(simulated).ok, true);
+  const pad = 1024 * 1024 - bytes(simulated.experiments[o.id]) + bytes(simulated.experiments[o.id].versions[0].config) - bytes({ generatedTable: '' }) - 50;
+  await retain(f.storage, key, (state) => { state.experiments[o.id].versions[0].config = { generatedTable: 'a'.repeat(pad) }; });
+  const manifest = async () => (await f.storage.list())[key].value.shards.experiments[o.id];
+  const before = await manifest();
+  for (let i = 0; i < 5; i++) assert.equal((await f.tool('explore', probeInput(largeProbe(i)), 'codex', o.thread)).ok, true);
+  const after = await manifest();
+  assert.equal(after.key, before.key, 'recording did not rewrite the objective shard');
+  assert.match(after.explorations, /:x:/);
+  // The next cycle write fits as if there were no records (committed without waking the runner, so no run starts).
+  const started = await update(f.storage, key, start);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  const d = (await f.read()).experiments[o.id];
+  assert.deepEqual([d.rounds.at(-1).state, d.explorations.length], ['running', 5]);
+});
+
+test('explorations: voiding fits next to a full objective shard and next to a full exploration shard', async (t) => {
+  const { exploration } = await import('../dist/explorations.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o);
+  const key = ownerKey('owner'), bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  const saved = await f.tool('explore', probeInput(), 'codex', o.thread);
+  // The objective's shard padded to within 50 bytes of the host limit.
+  const objectiveShard = (entries) => entries[entries[key].value.shards.experiments[o.id].key].value;
+  const initial = objectiveShard(await f.storage.list());
+  const pad = 1024 * 1024 - bytes(initial) + bytes(initial.versions[0].config) - bytes({ generatedTable: '' }) - 24;
+  await retain(f.storage, key, (state) => { state.experiments[o.id].versions[0].config = { generatedTable: 'x'.repeat(pad) }; });
+  const near = bytes(objectiveShard(await f.storage.list()));
+  assert.ok(near <= 1024 * 1024 && near > 1024 * 1024 - 50, String(near));
+  const voided = await f.tool('explore', { op: 'void', id: saved.exploration.id, reason: 'This was an invalid probe' }, 'codex', o.thread);
+  assert.equal(voided.ok, true, JSON.stringify(voided));
+  assert.equal((await f.read()).experiments[o.id].explorations[0].state, 'voided');
+  // Records filled to their own limit: more growth is refused by the records' budget, not the host; a void still fits.
+  const filled = { rounds: [], hypotheses: [], explorations: (await f.read()).experiments[o.id].explorations };
+  for (let i = 0; i < 100 && !exploration(filled, 'record', probeInput(largeProbe(i)), { by: 'codex', member: true }, Date.now()).error; i++);
+  await retain(f.storage, key, (state) => { state.experiments[o.id].explorations = filled.explorations; });
+  const refused = await f.tool('explore', probeInput(largeProbe(100)), 'codex', o.thread);
+  assert.equal(refused.status, 507, JSON.stringify(refused));
+  assert.match(refused.error, /at their storage limit/);
+  const last = await f.tool('explore', { op: 'void', id: filled.explorations.at(-1).id, reason: '理'.repeat(400) }, 'codex', o.thread);
+  assert.equal(last.ok, true, JSON.stringify(last));
+  const entries = await f.storage.list(), shards = entries[key].value.shards.experiments[o.id];
+  assert.ok(bytes(entries[shards.explorations].value) <= 1024 * 1024 && bytes(entries[shards.key].value) <= 1024 * 1024);
+  assert.equal((await f.read()).experiments[o.id].explorations.at(-1).state, 'voided');
+});
+
+test('explorations: a validation link names the group meant to test the probe and shows that group\'s run state, never a verdict', async (t) => {
+  const { validationState } = await import('../dist/explorations.js');
+  const { parse } = await import('yaml');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { holdForRelease: true }, control: true }, { id: 'change', label: 'Treatment', vars: { delta: 1 } }], seeds: [17] });
+  const probe = await f.tool('explore', probeInput(), 'codex', o.thread);
+  const page = async () => (await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' })).explorations[0].validations;
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  try {
+    await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.some((r) => r.group === 'control' && r.state === 'running'), 'control running');
+    const linked = await f.tool('explore', { op: 'link', id: probe.exploration.id, validationRefs: [{ cycle: 1, groupId: 'change' }, { cycle: 1, groupId: 'control' }] }, 'codex', o.thread);
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    const held = await page(), round = (await f.read()).experiments[o.id].rounds[0];
+    assert.equal(round.runs.find((r) => r.group === 'change').state, 'queued');
+    const label = (id) => round.plan.groups.find((g) => g.id === id).label;
+    assert.deepEqual(held.map((v) => [v.cycle, v.groupId, v.label, v.state]), [[1, 'change', 'Treatment', 'queued'], [1, 'control', label('control'), 'running']]);
+  } finally {
+    await writeFile(join(f.project, 'release-run'), 'yes');
+  }
+  await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'cycle settled');
+  assert.deepEqual((await page()).map((v) => v.state), ['done', 'done']);
+  // The wording names a link, in both languages; the state comes from the group's runs.
+  const i18n = async (lang) => parse(await readFile(new URL(`../console/i18n/${lang}.yaml`, import.meta.url), 'utf8')).exploration;
+  const [zh, en] = await Promise.all([i18n('zh'), i18n('en')]);
+  assert.deepEqual([zh.validatedBy, en.validatedBy], ['关联验证：第 {0} 周期 · 组 {1}', 'Validation link: cycle {0} · group {1}']);
+  assert.deepEqual(zh.validationState, { queued: '排队中', running: '运行中', done: '已完成', skipped: '跳过', failed: '失败', cancelled: '已取消', interrupted: '中断，待恢复', aborted: '已中止' });
+  assert.deepEqual(Object.keys(en.validationState), Object.keys(zh.validationState));
+  // The cycle's state comes first; only a run in progress in a running cycle is running.
+  const runs = (...states) => states.map((state, i) => ({ group: 'g', seed: i, state }));
+  const retry = { group: 'g', seed: 9, state: 'failed', retryable: true };
+  assert.deepEqual([
+    validationState({ n: 2, state: 'planned', plan: { groups: [{ id: 'g' }] } }, 'g'),
+    validationState({ state: 'running', runs: runs('waitingQuick', 'queued') }, 'g'),
+    validationState({ state: 'running', runs: runs('done', 'running') }, 'g'),
+    validationState({ state: 'running', runs: runs('done', 'queued') }, 'g'),
+    validationState({ state: 'running', runs: [...runs('done'), retry] }, 'g'),
+    validationState({ state: 'interrupted', runs: [...runs('done'), retry] }, 'g'),
+    validationState({ state: 'interrupted', runs: runs('done', 'done') }, 'g'),
+    validationState({ state: 'aborting', runs: runs('done', 'running') }, 'g'),
+    validationState({ state: 'aborted', runs: runs('done', 'cancelled') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'failed') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'cancelled') }, 'g'),
+    validationState({ state: 'interrupted', skipped: { g: { reason: 'Not needed' } }, runs: runs('skipped') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'done') }, 'g'),
+  ], ['queued', 'queued', 'running', 'queued', 'queued', 'interrupted', 'done', 'aborted', 'aborted', 'failed', 'cancelled', 'skipped', 'done']);
+});
+
+// Codex review of 6bccdb09: a void must spend only its own reserve, whatever legal reason and actor it carries.
+test('explorations: records filled to the budget can all be voided with the widest legal reason, actor and timestamp, and the shard stays under the host limit', async (t) => {
+  const { exploration, VOID_ROOM } = await import('../dist/explorations.js');
+  const { LIMIT } = await import('../dist/store.js');
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  // Under the checks every accepted character takes at most 3 serialized bytes; the characters JSON escapes take 2.
+  const reason = '中'.repeat(400), widest = { by: '中'.repeat(160), owner: true }, latest = -Number.MAX_SAFE_INTEGER;
+  assert.ok(bytes('"\\\t\n\r'.repeat(80)) < bytes(reason));
+  // The reserve is exactly what the widest void adds to a record that already has a revision.
+  const probe = { objective: { id: 'obj-reserve' }, rounds: [], hypotheses: [] };
+  const one = exploration(probe, 'record', probeInput(), widest, 1).exploration;
+  assert.deepEqual(exploration(probe, 'revise', { id: one.id, outcome: 'falsified' }, widest, 2).changed, ['outcome']);
+  const before = bytes(probe.explorations[0]);
+  assert.equal(exploration(probe, 'void', { id: one.id, reason }, widest, latest).ok, true);
+  assert.equal(bytes(probe.explorations[0]) - before, VOID_ROOM);
+  // Legal records until the budget refuses one, then every record voided the widest way.
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const d = { objective: { id: o.id }, rounds: [], hypotheses: [] }, shard = () => bytes({ objective: o.id, items: d.explorations });
+  let refused;
+  for (let i = 0; i < 2000 && !refused; i++) refused = exploration(d, 'record', probeInput({ summary: '"\\'.repeat(i % 4) }), widest, i).error;
+  assert.match(refused, /at their storage limit/);
+  assert.ok(d.explorations.length > 250, String(d.explorations.length));
+  for (const x of [...d.explorations]) assert.equal(exploration(d, 'void', { id: x.id, reason }, widest, latest).ok, true, `void ${x.no}`);
+  assert.ok(shard() <= LIMIT, String(shard()));
+  // Through the store too: a member's records filled to the budget, the last voids committed next to the fullest shard.
+  const author = { by: 'codex', member: true };
+  const stored = { objective: { id: o.id }, rounds: [], hypotheses: [] };
+  for (let i = 0; i < 2000; i++) if (exploration(stored, 'record', probeInput(), author, i).error) break;
+  const last = stored.explorations.slice(-3).map((x) => x.id);
+  for (const x of stored.explorations.slice(0, -3)) assert.equal(exploration(stored, 'void', { id: x.id, reason }, author, Date.now()).ok, true);
+  await retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].explorations = stored.explorations; });
+  for (const id of last) {
+    const voided = await f.tool('explore', { op: 'void', id, reason }, 'codex', o.thread);
+    assert.equal(voided.ok, true, JSON.stringify(voided));
+  }
+  const entries = await f.storage.list(), key = entries[ownerKey('owner')].value.shards.experiments[o.id].explorations;
+  assert.ok(bytes(entries[key].value) <= LIMIT);
+  assert.ok((await f.read()).experiments[o.id].explorations.every((x) => x.state === 'voided'));
+});
+
+// Codex review of 6bccdb09: one seed done, the next pending a retry after a stop is not "running".
+test('explorations: a link to a group whose cycle was interrupted reads 中断，待恢复 until the resumed group finishes', async (t) => {
+  const { parse } = await import('yaml');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await writeFile(join(f.project, 'simulate.mjs'), script.replace('if(config.holdForRelease) {', 'if(config.holdForRelease && Number(seed) === 23) {'));
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { holdForRelease: true }, control: true }], seeds: [17, 23] });
+  const probe = await f.tool('explore', probeInput(), 'codex', o.thread);
+  const link = async () => (await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' })).explorations[0].validations[0].state;
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.some((r) => r.seed === 23 && r.state === 'running'), 'second seed running');
+  assert.equal((await f.tool('explore', { op: 'link', id: probe.exploration.id, validationRefs: [{ cycle: 1, groupId: 'control' }] }, 'codex', o.thread)).ok, true);
+  const attempt = (await f.read()).experiments[o.id].rounds[0].runs.find((r) => r.seed === 23);
+  await until(() => readFile(join(attempt.directory, 'pid'), 'utf8').catch(() => ''), Boolean, 'second child process start');
+  assert.equal(await link(), 'running');
+  // The plugin stops during the second seed and starts again: the cycle is interrupted with one seed done.
+  await f.activation().stop();
+  await rm(join(f.project, 'active-run'), { recursive: true, force: true });
+  f.start();
+  await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
+  const round = (await f.read()).experiments[o.id].rounds[0];
+  assert.deepEqual([round.state, round.runs.map((r) => [r.state, !!r.retryable])], ['interrupted', [['done', false], ['failed', true]]]);
+  assert.equal(await link(), 'interrupted');
+  const zh = parse(await readFile(new URL('../console/i18n/zh.yaml', import.meta.url), 'utf8')).exploration.validationState;
+  const en = parse(await readFile(new URL('../console/i18n/en.yaml', import.meta.url), 'utf8')).exploration.validationState;
+  assert.deepEqual([zh.interrupted, en.interrupted, zh.aborted, en.aborted], ['中断，待恢复', 'Interrupted, will resume', '已中止', 'Aborted']);
+  // Resumed, the group finishes and the link reads 已完成.
+  await writeFile(join(f.project, 'release-run'), 'yes');
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'resumed cycle settled');
+  assert.equal(await link(), 'done');
+});

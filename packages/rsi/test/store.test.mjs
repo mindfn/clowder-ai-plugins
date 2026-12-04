@@ -376,3 +376,44 @@ test('readonly views and statusAction never mutate cached RsiState (deep-frozen 
   statusAction(state, {}, ctx);
   assert.equal(JSON.stringify(state), before);
 });
+
+test('explorations: records live in their own shard, each kind of write reuses the other shard, and inline records from 877603cb move there without loss', async () => {
+  const storage = memStorage();
+  const key = ownerKey('explore-owner');
+  await load(storage, key, async () => {});
+  const items = [{ id: 'exp-1a2b3c4d', no: 1, hypothesisId: null, title: 'Probe', change: 'Bucket by length', outcome: 'promising', summary: '', links: [],
+    validationRefs: [], state: 'active', created: { at: 1, by: 'codex' }, revisions: [] }];
+  await retain(storage, key, (state) => { state.experiments['cp-converge'].explorations = clone(items); });
+  const manifest = async (s = storage) => (await s.get(key)).value.shards.experiments['cp-converge'];
+  const first = await manifest();
+  assert.match(first.explorations, /:x:/);
+  assert.deepEqual(storage.entries.get(first.explorations).value, { objective: 'cp-converge', items });
+  assert.equal('explorations' in storage.entries.get(first.key).value, false);
+  // A cycle-side write reuses the records' shard; a record write reuses the objective's shard.
+  await retain(storage, key, (state) => { state.experiments['cp-converge'].objective.name = 'Renamed'; });
+  const second = await manifest();
+  assert.deepEqual([second.explorations === first.explorations, second.key === first.key], [true, false]);
+  storage.writes.length = 0;
+  await retain(storage, key, (state) => { state.experiments['cp-converge'].explorations[0].summary = 'Edited'; });
+  const third = await manifest();
+  assert.deepEqual([third.key === second.key, third.explorations === second.explorations], [true, false]);
+  assert.deepEqual(storage.writes, [third.explorations, key]);
+  assert.equal((await readState(storage, key)).value.experiments['cp-converge'].explorations[0].summary, 'Edited');
+  // 877603cb kept records inline in the objective's shard: they are read as before and move to their own shard on the next write.
+  const legacy = memStorage();
+  for (const [k, v] of storage.entries) legacy.entries.set(k, clone(v));
+  const legacyMeta = legacy.entries.get(key).value.shards.experiments['cp-converge'];
+  const inline = legacy.entries.get(legacyMeta.explorations).value.items;
+  legacy.entries.get(legacyMeta.key).value.explorations = inline;
+  legacy.entries.delete(legacyMeta.explorations);
+  delete legacyMeta.explorations;
+  assert.deepEqual((await readState(legacy, key)).value.experiments['cp-converge'].explorations, inline);
+  await retain(legacy, key, () => {});
+  const moved = await manifest(legacy);
+  assert.deepEqual(legacy.entries.get(moved.explorations).value, { objective: 'cp-converge', items: inline });
+  assert.equal('explorations' in legacy.entries.get(moved.key).value, false);
+  assert.deepEqual((await readState(legacy, key)).value.experiments['cp-converge'].explorations, inline);
+  // Deleting the objective retires its records' shard with the rest after the grace window.
+  await retain(storage, key, (state) => { delete state.experiments['cp-converge']; });
+  assert.ok((await storage.get(key)).value.gc.some((g) => g.key === third.explorations));
+});

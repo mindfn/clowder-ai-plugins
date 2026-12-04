@@ -3,7 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { createRsiMcpServer } from '../dist/mcp-server.js';
-import { toolAction } from '../dist/tools.js';
+import { exploreAction, toolAction } from '../dist/tools.js';
 import { viewModel } from '../dist/views.js';
 import { buildCloseoutReport, finishCycle, orderedPairs, validPlan } from '../dist/cycles.js';
 import { fixture } from './helpers.mjs';
@@ -29,7 +29,7 @@ function createMemoryPair() {
   };
 }
 
-test('native RSI MCP server declares 8 flat strong-typed tools with zero oneOf and completes MCP handshake', async () => {
+test('native RSI MCP server declares 9 flat strong-typed tools with zero oneOf and completes MCP handshake', async () => {
   const manifest = parse(readFileSync(new URL('../plugin.yaml', import.meta.url), 'utf8'));
   const mcpDecl = manifest.contributions.find((c) => c.type === 'mcp' && c.id === 'rsi-native');
   assert.ok(mcpDecl);
@@ -74,10 +74,21 @@ test('native RSI MCP server declares 8 flat strong-typed tools with zero oneOf a
 
   const listRes = await pair.rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(listRes.result.tools.map((t) => t.name), [
-    'rsi_task', 'rsi_submit', 'rsi_executor', 'rsi_version', 'rsi_conclude', 'rsi_propose', 'rsi_status', 'rsi_operate',
+    'rsi_task', 'rsi_submit', 'rsi_executor', 'rsi_version', 'rsi_conclude', 'rsi_propose', 'rsi_status', 'rsi_operate', 'rsi_explore',
   ]);
   const versionTool = listRes.result.tools.find((t) => t.name === 'rsi_version');
   assert.deepEqual(versionTool.inputSchema.properties.order.enum, ['grouped', 'interleaved', 'balanced']);
+  // Exploration records: one flat call per record; outcomes, link kinds and HTTPS-only links match the export shape.
+  const explore = listRes.result.tools.find((t) => t.name === 'rsi_explore').inputSchema;
+  assert.deepEqual([explore.additionalProperties, explore.required, explore.properties.op.enum], [false, ['op'], ['record', 'revise', 'void', 'link']]);
+  assert.deepEqual(explore.properties.outcome.enum, ['falsified', 'promising', 'needs_validation']);
+  assert.deepEqual(explore.properties.links.items.properties.kind.enum, ['commit', 'branch', 'package', 'report', 'artifact']);
+  assert.equal(explore.properties.links.items.properties.url.pattern, '^https://');
+  assert.deepEqual([explore.properties.links.items.required, explore.properties.observations.items.required, explore.properties.validationRefs.items.required],
+    [['kind', 'title', 'url'], ['label', 'value'], ['cycle', 'groupId']]);
+  assert.deepEqual([explore.properties.title.maxLength, explore.properties.change.maxLength, explore.properties.method.maxLength, explore.properties.summary.maxLength,
+    explore.properties.reason.maxLength, explore.properties.observations.maxItems, explore.properties.links.maxItems], [120, 400, 400, 1000, 400, 20, 20]);
+  assert.deepEqual(explore.properties.hypothesisId.type, ['string', 'null']);
   // No fragile oneOf constructs anywhere in native MCP schemas
   assert.equal(JSON.stringify(listRes.result.tools).includes('"oneOf"'), false);
 
@@ -344,4 +355,35 @@ test('closeout keeps earlier scales and milestone readings out of the current-sc
   assert.match(md, /推进版本 v3·C3·E2 实测/);
   assert.match(md, /长稳P99 76\.01 ms/);
   assert.match(md, /长稳错误 0 笔/);
+});
+
+test('rsi_explore reaches rsi.explore through the native MCP server and returns refused records as tool errors', async () => {
+  const f = fixture();
+  await f.seed();
+  const id = await f.newObjective();
+  const state = await f.read();
+  const exp = state.experiments[id];
+  exp.objective.thread = 'th-explore';
+  exp.objective.projectPath = '/tmp/demo';
+  const ctx = { catId: exp.members.find((m) => m.role === 'prepare').catId, threadId: 'th-explore', userId: 'u-1', invocationId: 'inv-explore', async assertCurrent() {} };
+  const methods = [];
+  const server = createRsiMcpServer({ async invoke(method, input) { methods.push(method); return exploreAction(state, input, ctx, state.now + 1); } });
+  const pair = createMemoryPair();
+  await server.connect(pair.serverTransport);
+  const call = async (args, rpcId) => {
+    const res = await pair.rpc({ jsonrpc: '2.0', id: rpcId, method: 'tools/call', params: { name: 'rsi_explore', arguments: args } });
+    return { isError: !!res.result.isError, body: JSON.parse(res.result.content[0].text) };
+  };
+  // Some runtimes pass nested arguments as JSON text; they are read as the structures they describe.
+  // Text fields stay text even when they look like JSON.
+  const recorded = await call({ op: 'record', title: '[A2] probe', change: 'One change', outcome: 'falsified', summary: '{"qps":12}', observations: '[{"label":"QPS","value":12}]' }, 1);
+  assert.equal(recorded.isError, false, JSON.stringify(recorded));
+  assert.deepEqual([recorded.body.exploration.no, recorded.body.exploration.observations], [1, [{ label: 'QPS', value: 12, unit: '' }]]);
+  assert.deepEqual([recorded.body.exploration.title, recorded.body.exploration.summary], ['[A2] probe', '{"qps":12}']);
+  const refused = await call({ op: 'record', title: 'Probe', change: 'One change', outcome: 'falsified', links: [{ kind: 'commit', title: 'c', url: 'http://example.com/c' }] }, 2);
+  assert.deepEqual([refused.isError, refused.body.status], [true, 400]);
+  assert.match(refused.body.error, /links\[0\]\.url must be an https:\/\//);
+  assert.deepEqual(methods, ['rsi.explore', 'rsi.explore']);
+  assert.equal(exp.explorations.length, 1);
+  await server.close();
 });

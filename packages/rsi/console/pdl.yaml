@@ -365,6 +365,8 @@ views:
                 label: t:rsi.exp.sec.execute
               - v: hypotheses
                 label: t:rsi.hypothesis.pool
+              - v: explorations
+                label: t:rsi.exploration.title
             act: plugSet
             args:
               k: expSec
@@ -535,6 +537,26 @@ views:
                                       when: "!@pick"
                                       label: "@label"
                               - type: toolbar
+                                when: "@hasExplorations"
+                                left:
+                                  - type: each
+                                    from: "@explorations"
+                                    control:
+                                      type: chip
+                                      label:
+                                        t: rsi.exploration.entry
+                                        args:
+                                          - "@no"
+                                          - "@title"
+                                          - t: rsi.exploration.outcome
+                                            args:
+                                              - "@outcome"
+                                      faint: "@voided"
+                                      act: plugSet
+                                      args:
+                                        k: expSec
+                                        v: explorations
+                              - type: toolbar
                                 left:
                                   - type: each
                                     from: "@recentVersions"
@@ -670,6 +692,26 @@ views:
                                   t: rsi.hypothesis.rejectedBy
                                   args:
                                     - "@rejectionReason"
+                              - type: toolbar
+                                when: "@hasExplorations"
+                                left:
+                                  - type: each
+                                    from: "@explorations"
+                                    control:
+                                      type: chip
+                                      label:
+                                        t: rsi.exploration.entry
+                                        args:
+                                          - "@no"
+                                          - "@title"
+                                          - t: rsi.exploration.outcome
+                                            args:
+                                              - "@outcome"
+                                      faint: "@voided"
+                                      act: plugSet
+                                      args:
+                                        k: expSec
+                                        v: explorations
                               - type: toolbar
                                 left:
                                   - type: each
@@ -1008,6 +1050,34 @@ views:
                         text: t:rsi.hypothesis.unlinked
                         faint: true
                   - type: section
+                    when: "@hasExplorations"
+                    title: t:rsi.exploration.related
+                    blocks:
+                      - type: each
+                        from: "@explorations"
+                        blocks:
+                          - type: toolbar
+                            left:
+                              - type: button
+                                label:
+                                  t: rsi.exploration.head
+                                  args:
+                                    - "@no"
+                                    - "@title"
+                                act: plugSet
+                                args:
+                                  k: expSec
+                                  v: explorations
+                            right:
+                              - type: status
+                                text:
+                                  t: rsi.exploration.outcome
+                                  args:
+                                    - "@outcome"
+                              - type: chip
+                                when: "@voided"
+                                label: t:rsi.exploration.voided
+                  - type: section
                     title: t:rsi.hypothesis.children
                     blocks:
                       - type: each
@@ -1045,6 +1115,202 @@ views:
                       - type: text
                         text: "@note"
                         when: "@note"
+      - type: each
+        from:
+          - {}
+        when:
+          of: $.exp.section
+          map:
+            explorations: true
+            _: false
+        blocks:
+          - type: section
+            title: t:rsi.exploration.title
+            actions:
+              - type: button
+                label: t:rsi.exploration.record
+                when: $.exp.projectPath
+                act: dialog
+                args:
+                  kind: rsiExploration
+                  objective: $.exp.id
+                  action: record
+                  hypotheses: $.exp.explorationHypotheses
+            blocks:
+              - type: notice
+                tone: info
+                text: t:rsi.exploration.notice
+              - type: list
+                id: rsi-explorations
+                from: $.exp.explorations
+                empty: t:rsi.exploration.empty
+                expand: many
+                row:
+                  layout: two
+                  key: "@id"
+                  title:
+                    - text:
+                        t: rsi.exploration.head
+                        args:
+                          - "@no"
+                          - "@title"
+                      faint: "@voided"
+                  titleWrap: open
+                  inline:
+                    - status:
+                        of: "@outcome"
+                        map:
+                          falsified:
+                            tone: danger
+                            text: t:rsi.exploration.outcome.falsified
+                          promising:
+                            tone: ok
+                            text: t:rsi.exploration.outcome.promising
+                          needs_validation:
+                            tone: info
+                            text: t:rsi.exploration.outcome.needs_validation
+                    - chip: t:rsi.exploration.voided
+                      when: "@voided"
+                  sub:
+                    sep: " · "
+                    parts:
+                      - text:
+                          t: rsi.exploration.voidReason
+                          args:
+                            - "@voidReason"
+                        tone: danger
+                        when: "@voided"
+                      - text:
+                          t: rsi.exploration.hypothesis
+                          args:
+                            - "@hypothesisTitle"
+                        when: "@hypothesisTitle"
+                      - text:
+                          of: "@byOwner"
+                          map:
+                            "true": t:rsi.exploration.owner
+                            _: "@author"
+                      - text:
+                          t: rsi.exploration.readingCount
+                          args:
+                            - "@readingCount"
+                        when: "@readingCount"
+                  cols:
+                    - v:
+                        text:
+                          of: "@at"
+                          fmt: stamp
+                      w: time
+                  expand:
+                    - type: kv
+                      from:
+                        - k: t:rsi.exploration.change
+                          v: "@change"
+                        - k: t:rsi.exploration.method
+                          v: "@method"
+                          when: "@method"
+                        - k: t:rsi.exploration.revisions
+                          v:
+                            t: rsi.exploration.revised
+                            args:
+                              - "@revisionCount"
+                          when: "@revisionCount"
+                    - type: text
+                      when: "@summary"
+                      text: "@summary"
+                    - type: toolbar
+                      when: "@readingCount"
+                      left:
+                        - type: text
+                          text: t:rsi.exploration.readings
+                      right:
+                        - type: status
+                          tone: warn
+                          text: t:rsi.exploration.unmeasured
+                    - type: kv
+                      from: "@readings"
+                      when: "@readingCount"
+                    - type: each
+                      from: "@links"
+                      blocks:
+                        - type: text
+                          parts:
+                            - text:
+                                t: rsi.exploration.linkKind
+                                args:
+                                  - "@kind"
+                            - text: "@title"
+                            - text: "@url"
+                              faint: true
+                    - type: each
+                      from: "@validations"
+                      blocks:
+                        - type: toolbar
+                          left:
+                            - type: button
+                              when: "@pick"
+                              label:
+                                t: rsi.exploration.validatedBy
+                                args:
+                                  - "@cycle"
+                                  - "@label"
+                              act: plugSet
+                              args:
+                                k: selO
+                                v: "@pick"
+                                also:
+                                  expSec: execute
+                                  tab: version
+                            - type: text
+                              when: "!@pick"
+                              text:
+                                t: rsi.exploration.validatedBy
+                                args:
+                                  - "@cycle"
+                                  - "@label"
+                          right:
+                            - type: status
+                              tone:
+                                of: "@state"
+                                map:
+                                  done: ok
+                                  running: info
+                                  failed: danger
+                                  cancelled: warn
+                                  skipped: warn
+                                  interrupted: warn
+                                  aborted: warn
+                                  _: ""
+                              text:
+                                t: rsi.exploration.validationState
+                                args:
+                                  - "@state"
+                    - type: toolbar
+                      when: "@active"
+                      right:
+                        - type: button
+                          label: t:rsi.exploration.edit
+                          act: dialog
+                          args:
+                            kind: rsiExploration
+                            objective: $.exp.id
+                            action: revise
+                            id: "@id"
+                            title: "@title"
+                            change: "@change"
+                            method: "@method"
+                            outcome: "@outcome"
+                            summary: "@summary"
+                            hypothesisId: "@hypothesisId"
+                            hypotheses: $.exp.explorationHypotheses
+                        - type: button
+                          label: t:rsi.exploration.void
+                          danger: true
+                          act: dialog
+                          args:
+                            kind: rsiExplorationVoid
+                            objective: $.exp.id
+                            id: "@id"
       - type: each
         from:
           - {}
@@ -7544,6 +7810,82 @@ views:
       request: hypothesis
       objective: $.objective
       hypothesisId: $.hypothesisId
+  dlg.rsiExploration:
+    title: t:rsi.exploration.dialog
+    help: t:rsi.exploration.dialogHelp
+    fields:
+      - id: dlg-exploration-title
+        label: t:rsi.exploration.titleField
+        value: $.title
+        req: true
+        max: '120'
+        arg: title
+      - id: dlg-exploration-change
+        label: t:rsi.exploration.change
+        value: $.change
+        req: true
+        max: '400'
+        arg: change
+      - id: dlg-exploration-method
+        label: t:rsi.exploration.method
+        value: $.method
+        max: '400'
+        arg: method
+      - id: dlg-exploration-outcome
+        label: t:rsi.exploration.outcomeField
+        value: $.outcome
+        req: true
+        arg: outcome
+        options:
+          - v: falsified
+            label: t:rsi.exploration.outcome.falsified
+          - v: promising
+            label: t:rsi.exploration.outcome.promising
+          - v: needs_validation
+            label: t:rsi.exploration.outcome.needs_validation
+      - id: dlg-exploration-summary
+        label: t:rsi.exploration.summary
+        value: $.summary
+        area: true
+        rows: 3
+        max: '1000'
+        arg: summary
+      - id: dlg-exploration-hypothesis
+        label: t:rsi.exploration.hypothesisField
+        value: $.hypothesisId
+        arg: hypothesisId
+        options:
+          - v: ""
+            label: t:rsi.exploration.noHypothesis
+          - from: $.hypotheses
+            item:
+              v: "@id"
+              label: "@title"
+    ok: t:rsi.common.save
+    okAct: plugin
+    okArgs:
+      request: exploration
+      objective: $.objective
+      action: $.action
+      id: $.id
+  dlg.rsiExplorationVoid:
+    title: t:rsi.exploration.void
+    danger: true
+    help: t:rsi.exploration.voidHelp
+    fields:
+      - id: dlg-exploration-void-reason
+        label: t:rsi.exploration.voidReasonField
+        req: true
+        max: '400'
+        area: true
+        rows: 3
+        arg: reason
+    ok: t:rsi.exploration.void
+    okAct: plugin
+    okArgs:
+      request: explorationVoid
+      objective: $.objective
+      id: $.id
   dlg.rsiThreadRebind:
     title: t:rsi.threadRebind.title
     help: t:rsi.threadRebind.help
@@ -9501,6 +9843,29 @@ requests:
       objective: "@objective"
       hypothesisId: "@hypothesisId"
       archived: "@archived"
+  exploration:
+    path: rsi/act
+    method: POST
+    body:
+      op: exploration
+      objective: "@objective"
+      action: "@action"
+      id: "@id"
+      title: "@title"
+      change: "@change"
+      method: "@method"
+      outcome: "@outcome"
+      summary: "@summary"
+      hypothesisId: "@hypothesisId"
+  explorationVoid:
+    path: rsi/act
+    method: POST
+    body:
+      op: exploration
+      action: void
+      objective: "@objective"
+      id: "@id"
+      reason: "@reason"
   governPreparation:
     path: rsi/act
     method: POST

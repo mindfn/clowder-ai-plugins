@@ -6,6 +6,7 @@ import { activeGroups, canSkipGroup, controlSkipped, groupSkip } from './groups.
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
 import { hypothesisRefreshState, hypothesisViews } from './hypotheses.js';
+import { OWNER, validationState } from './explorations.js';
 import { tiersOf } from './tiers.js';
 import { progressView } from './progress.js';
 import { AUTO, autoKey, clipTitle, REPAIR_DEFAULT, repairText, stepMemberOf, stopText } from './init.js';
@@ -1042,7 +1043,7 @@ function exp(): any {
       });
     });
   };
-  const expSection = ['manage', 'execute', 'hypotheses'].includes(S.rsiExpSec) ? S.rsiExpSec : (rounds.length === 0 ? 'manage' : 'execute');
+  const expSection = ['manage', 'execute', 'hypotheses', 'explorations'].includes(S.rsiExpSec) ? S.rsiExpSec : (rounds.length === 0 ? 'manage' : 'execute');
   const snapshot = {
     version: cur.id,
     change: cur.change,
@@ -1932,7 +1933,24 @@ function exp(): any {
       recentVersions: h.versions.slice(-3).map((id: string) => ({ id, pick: key(id) })), moreVersions: Math.max(0, h.versions.length - 3),
       stages: tiersOf(d).map(t => { const x = linkedRounds.filter((r: Data) => r.tier === t.id).at(-1);
         return { id: t.id, label: t.label, verdict: x?.report?.verdict || null, state: x?.state || null }; }),
+      explorations: h.explorations.map((x: Data) => ({ ...x, voided: x.state === 'voided' })), hasExplorations: h.explorations.length > 0,
     };
+  });
+  // Exploration records, newest first, each with its own readings; nothing here feeds a cycle, comparison or hypothesis status.
+  const authorOf = (by: string) => nameOf(by) !== by ? nameOf(by) : d.policy?.manager?.catId === by && d.policy.manager.name || by;
+  const explorations = [...(d.explorations || [])].sort((a: Data, b: Data) => b.created.at - a.created.at || b.no - a.no).map((x: Data) => {
+    const readings = (x.observations || []).map((o: Data) => ({ k: o.label, v: o.unit ? `${o.value} ${o.unit}` : String(o.value) }));
+    return { id: x.id, no: x.no, title: x.title, change: x.change, method: x.method || '', outcome: x.outcome, summary: x.summary,
+      hypothesisId: x.hypothesisId || '', hypothesisTitle: d.hypotheses?.find((h: Data) => h.id === x.hypothesisId)?.title || '',
+      author: authorOf(x.created.by), byOwner: x.created.by === OWNER, at: x.created.at,
+      active: x.state === 'active', voided: x.state === 'voided', voidReason: x.voided?.reason || '',
+      readings, readingCount: readings.length, links: x.links, revisionCount: x.revisions.length,
+      // A validation link names the formal group meant to test the probe; its state comes from that group's runs, never a verdict.
+      validations: x.validationRefs.map((ref: Data) => {
+        const round = d.rounds.find((r: Data) => r.n === ref.cycle);
+        return { cycle: ref.cycle, groupId: ref.groupId, pick: roundEvalPick(ref.cycle), state: validationState(round, ref.groupId),
+          label: round?.plan?.groups?.find((g: Data) => g.id === ref.groupId)?.label || ref.groupId };
+      }) };
   });
   const groupOrder: Record<string, number> = { active: 0, queued: 1, closed: 2, parked: 3 };
   const categoryMap = new Map<string, Data[]>();
@@ -1964,6 +1982,7 @@ function exp(): any {
     championSummary,
     hypothesisRefresh: o.projectPath ? { state: hypothesisRefreshState(d.hypothesisRefresh, liveNow),
       added: d.hypothesisRefresh?.added || 0, updated: d.hypothesisRefresh?.updated || 0 } : null,
+    explorations, explorationHypotheses: hypotheses.map((h: Data) => ({ id: h.id, title: h.title })),
     hypotheses, hypothesis: hypotheses.find((h: Data) => h.id === S.rsiHypothesis) || null,
     hypothesisDetail: hypotheses.filter((h: Data) => h.id === S.rsiHypothesis),
     hypView: S.rsiHypView,
