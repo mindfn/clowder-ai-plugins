@@ -411,7 +411,7 @@
     "adoptionDecision": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["decisionId", "sequence", "decidedAt", "mode", "sourceGroupId", "adoptedVersionId", "previousVersionId"],
+      "required": ["decisionId", "sequence", "decidedAt", "mode", "sourceGroupId", "adoptedVersionId", "adoptedVersionParentId", "previousVersionId"],
       "properties": {
         "decisionId": { "$ref": "#/$defs/id" },
         "sequence": { "$ref": "#/$defs/positiveInteger" },
@@ -419,6 +419,7 @@
         "mode": { "enum": ["automatic_confirmation", "manual_adoption"] },
         "sourceGroupId": { "$ref": "#/$defs/id" },
         "adoptedVersionId": { "$ref": "#/$defs/id" },
+        "adoptedVersionParentId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "previousVersionId": { "$ref": "#/$defs/id" }
       }
     }

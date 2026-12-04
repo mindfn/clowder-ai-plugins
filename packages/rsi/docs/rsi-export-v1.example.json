@@ -301,9 +301,10 @@
         "decisionId": "adoption-008",
         "sequence": 8,
         "decidedAt": "2026-12-03T07:20:00Z",
-        "mode": "automatic_confirmation",
+        "mode": "manual_adoption",
         "sourceGroupId": "change",
-        "adoptedVersionId": "v2",
+        "adoptedVersionId": "v3",
+        "adoptedVersionParentId": "v2",
         "previousVersionId": "v1"
       }
     ]
@@ -582,9 +583,10 @@
         "decisionId": "adoption-008",
         "sequence": 8,
         "decidedAt": "2026-12-03T07:20:00Z",
-        "mode": "automatic_confirmation",
+        "mode": "manual_adoption",
         "sourceGroupId": "change",
-        "adoptedVersionId": "v2",
+        "adoptedVersionId": "v3",
+        "adoptedVersionParentId": "v2",
         "previousVersionId": "v1"
       }
     ]
