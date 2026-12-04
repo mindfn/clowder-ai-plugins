@@ -7214,6 +7214,10 @@ test('explorations: a promising probe claiming far better readings changes no co
   const { viewModel } = await import('../dist/views.js');
   const f = await fixture(t), o = await f.create({ repair: '0' });
   const hyp = await f.http('POST', { op: 'hypothesis', objective: o.id, title: 'Length buckets raise the score' });
+  // A hypothesis id that happens to contain "1e9" as text must not look like the probe's reading (codex review of 7108a8d7).
+  const ordinaryHypothesisId = 'h-749fe671-11e9-41de-951f-245a00b30d0e';
+  await retain(f.host.storage, ownerKey('owner'), state => { state.experiments[o.id].hypotheses.find(x => x.id === hyp.hypothesisId).id = ordinaryHypothesisId; });
+  hyp.hypothesisId = ordinaryHypothesisId;
   await f.initialize(o, { ...losing, hypothesisIds: [hyp.hypothesisId] });
   const probe = await f.tool('explore', probeInput({ hypothesisId: hyp.hypothesisId, summary: 'Far above the control',
     observations: [{ label: 'Score', value: 1e9, unit: 'points' }], links: [{ kind: 'report', title: 'Probe log', url: 'https://example.com/probe' }] }), 'codex', o.thread);
@@ -7248,7 +7252,10 @@ test('explorations: a promising probe claiming far better readings changes no co
   // The formal readings decide: the change lost to the control, so the probe's claim elects nothing.
   assert.equal(a.candidate, null);
   assert.equal(a.hypotheses.find((h) => h.id === hyp.hypothesisId).status, 'tested');
-  assert.doesNotMatch(JSON.stringify(a), /1000000000|1e\+?9|Bucket probe|Far above the control|example\.com\/probe/);
+  assert.doesNotMatch(JSON.stringify(a), /Bucket probe|Far above the control|example\.com\/probe/);
+  // The probe's reading is looked for as a number, so ids or text that merely contain "1e9" cannot trip the check.
+  const hasProbeReading = (value) => value === 1e9 || !!value && typeof value === 'object' && Object.values(value).some(hasProbeReading);
+  assert.equal(hasProbeReading(a), false);
   // The plugin's own conclusion agrees with the twin that holds the record.
   await report(f, o, 'keep');
   const real = (await f.read()).experiments[o.id], realRound = real.rounds.find((x) => x.n === round.n);
