@@ -1,0 +1,588 @@
+[
+  {
+    "schemaVersion": 1,
+    "sourceId": "rsi-demo-publisher",
+    "objectiveId": "obj-demo-throughput",
+    "sourceRevision": 41,
+    "facts": {
+      "kind": "exploration",
+      "explorationId": "explore-001",
+      "hypothesisId": "hyp-queue-padding",
+      "recordedAt": "2026-12-03T06:00:00Z",
+      "evidenceClass": "exploratory",
+      "title": "队列填充探针",
+      "change": "按输入长度分桶",
+      "outcome": "promising",
+      "summary": "短探针显示填充量下降，待用正式配对验证端到端吞吐。",
+      "observations": [
+        {"label": "探针 QPS", "value": 1250, "unit": "req/s"}
+      ],
+      "links": [
+        {"kind": "report", "title": "探索记录", "url": "https://example.com/rsi-demo/probe"}
+      ]
+    },
+    "assessment": null,
+    "report": null,
+    "adoptionDecisions": []
+  },
+  {
+    "schemaVersion": 1,
+    "sourceId": "rsi-demo-publisher",
+    "objectiveId": "obj-demo-throughput",
+    "sourceRevision": 42,
+    "facts": {
+      "kind": "cycle",
+      "cycle": 7,
+      "phase": "done",
+      "tier": "confirm",
+      "startedAt": "2026-12-03T07:00:00Z",
+      "endedAt": "2026-12-03T07:16:00Z",
+      "metricScale": {
+        "version": "E1",
+        "metrics": [
+          {"key": "qps", "label": "吞吐", "unit": "req/s", "direction": "up"},
+          {"key": "avg_ms", "label": "平均延迟", "unit": "ms", "direction": "down"},
+          {"key": "p99_ms", "label": "P99 延迟", "unit": "ms", "direction": "down"},
+          {"key": "failed_requests", "label": "失败请求", "unit": "次", "direction": "down"}
+        ],
+        "curves": [
+          {"tableId": "load", "axisLabel": "并发", "axisUnit": "请求"}
+        ]
+      },
+      "questions": [
+        {
+          "questionId": "version",
+          "text": "同负载下候选比当前版本多跑多少 QPS？",
+          "variedKeys": ["version"]
+        }
+      ],
+      "groups": [
+        {
+          "groupId": "control",
+          "armNo": 3,
+          "name": "当前版本",
+          "versionId": "v1",
+          "role": "control",
+          "labels": {"dataset": "demo-mix", "tokens": 64},
+          "method": "闭环并发扫描",
+          "state": "done",
+          "runs": [
+            {
+              "runId": "C7-control-s202",
+              "seed": 202,
+              "state": "done",
+              "evidenceEligible": true,
+              "metrics": {"failed_requests": 0},
+              "curves": [
+                {
+                  "tableId": "load",
+                  "points": [
+                    {
+                      "at": 16,
+                      "values": {"qps": 1100, "avg_ms": 22, "p99_ms": 29}
+                    },
+                    {
+                      "at": 32,
+                      "values": {"qps": 1120, "avg_ms": 27, "p99_ms": 36}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "change",
+          "armNo": 4,
+          "name": "队列分桶",
+          "versionId": "v2",
+          "role": "experiment",
+          "labels": {"dataset": "demo-mix", "tokens": 64},
+          "method": "闭环并发扫描",
+          "state": "done",
+          "runs": [
+            {
+              "runId": "C7-change-s202",
+              "seed": 202,
+              "state": "done",
+              "evidenceEligible": true,
+              "metrics": {"failed_requests": 0},
+              "curves": [
+                {
+                  "tableId": "load",
+                  "points": [
+                    {
+                      "at": 16,
+                      "values": {"qps": 1080, "avg_ms": 20, "p99_ms": 28}
+                    },
+                    {
+                      "at": 32,
+                      "values": {"qps": 1230, "avg_ms": 25, "p99_ms": 46}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "assessment": {
+      "delivery": {
+        "version": "7daf6f1395bb1e37a7ccef6a3e8a5a5ba4cf4c2f923ce4780c9a388f30b02a25",
+        "revision": 1,
+        "tableId": "load",
+        "best": "qps",
+        "limits": [
+          {"metricKey": "avg_ms", "direction": "down", "threshold": 30}
+        ],
+        "readouts": ["qps", "avg_ms", "p99_ms"]
+      },
+      "groups": [
+        {
+          "groupId": "control",
+          "keyMetrics": [
+            {"metricKey": "qps", "n": 1, "mean": 1120, "sd": null},
+            {"metricKey": "avg_ms", "n": 1, "mean": 27, "sd": null},
+            {"metricKey": "p99_ms", "n": 1, "mean": 36, "sd": null}
+          ],
+          "selectedPoints": [
+            {
+              "seed": 202,
+              "runId": "C7-control-s202",
+              "status": "measured",
+              "at": 32,
+              "values": {"qps": 1120, "avg_ms": 27, "p99_ms": 36}
+            }
+          ],
+          "guardrails": [
+            {
+              "metricKey": "failed_requests",
+              "direction": "down",
+              "threshold": 0,
+              "value": 0,
+              "status": "passed",
+              "runId": "C7-control-s202"
+            }
+          ]
+        },
+        {
+          "groupId": "change",
+          "keyMetrics": [
+            {"metricKey": "qps", "n": 1, "mean": 1230, "sd": null},
+            {"metricKey": "avg_ms", "n": 1, "mean": 25, "sd": null},
+            {"metricKey": "p99_ms", "n": 1, "mean": 46, "sd": null}
+          ],
+          "selectedPoints": [
+            {
+              "seed": 202,
+              "runId": "C7-change-s202",
+              "status": "measured",
+              "at": 32,
+              "values": {"qps": 1230, "avg_ms": 25, "p99_ms": 46}
+            }
+          ],
+          "guardrails": [
+            {
+              "metricKey": "failed_requests",
+              "direction": "down",
+              "threshold": 0,
+              "value": 0,
+              "status": "passed",
+              "runId": "C7-change-s202"
+            }
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "questionId": "version",
+          "groupId": "change",
+          "reference": {"cycle": 7, "groupId": "control", "armNo": 3},
+          "metricKey": "qps",
+          "delta": 110,
+          "kind": "same_cycle_measured",
+          "beatsReference": true,
+          "evidenceEligible": true
+        }
+      ]
+    },
+    "report": {
+      "recordedAt": "2026-12-03T07:20:00Z",
+      "verdict": "keep",
+      "summary": "按平均延迟 ≤ 30 ms 的口径，候选为 1230 QPS，对照为 1120 QPS，失败请求均为零。",
+      "assessmentAtReport": {
+        "delivery": {
+          "version": "7daf6f1395bb1e37a7ccef6a3e8a5a5ba4cf4c2f923ce4780c9a388f30b02a25",
+          "revision": 1,
+          "tableId": "load",
+          "best": "qps",
+          "limits": [
+            {"metricKey": "avg_ms", "direction": "down", "threshold": 30}
+          ],
+          "readouts": ["qps", "avg_ms", "p99_ms"]
+        },
+        "groups": [
+          {
+            "groupId": "control",
+            "keyMetrics": [
+              {"metricKey": "qps", "n": 1, "mean": 1120, "sd": null},
+              {"metricKey": "avg_ms", "n": 1, "mean": 27, "sd": null},
+              {"metricKey": "p99_ms", "n": 1, "mean": 36, "sd": null}
+            ],
+            "selectedPoints": [
+              {
+                "seed": 202,
+                "runId": "C7-control-s202",
+                "status": "measured",
+                "at": 32,
+                "values": {"qps": 1120, "avg_ms": 27, "p99_ms": 36}
+              }
+            ],
+            "guardrails": [
+              {
+                "metricKey": "failed_requests",
+                "direction": "down",
+                "threshold": 0,
+                "value": 0,
+                "status": "passed",
+                "runId": "C7-control-s202"
+              }
+            ]
+          },
+          {
+            "groupId": "change",
+            "keyMetrics": [
+              {"metricKey": "qps", "n": 1, "mean": 1230, "sd": null},
+              {"metricKey": "avg_ms", "n": 1, "mean": 25, "sd": null},
+              {"metricKey": "p99_ms", "n": 1, "mean": 46, "sd": null}
+            ],
+            "selectedPoints": [
+              {
+                "seed": 202,
+                "runId": "C7-change-s202",
+                "status": "measured",
+                "at": 32,
+                "values": {"qps": 1230, "avg_ms": 25, "p99_ms": 46}
+              }
+            ],
+            "guardrails": [
+              {
+                "metricKey": "failed_requests",
+                "direction": "down",
+                "threshold": 0,
+                "value": 0,
+                "status": "passed",
+                "runId": "C7-change-s202"
+              }
+            ]
+          }
+        ],
+        "comparisons": [
+          {
+            "questionId": "version",
+            "groupId": "change",
+            "reference": {"cycle": 7, "groupId": "control", "armNo": 3},
+            "metricKey": "qps",
+            "delta": 110,
+            "kind": "same_cycle_measured",
+            "beatsReference": true,
+            "evidenceEligible": true
+          }
+        ]
+      }
+    },
+    "adoptionDecisions": [
+      {
+        "decisionId": "adoption-008",
+        "sequence": 8,
+        "decidedAt": "2026-12-03T07:20:00Z",
+        "mode": "automatic_confirmation",
+        "sourceGroupId": "change",
+        "adoptedVersionId": "v2",
+        "previousVersionId": "v1"
+      }
+    ]
+  },
+  {
+    "schemaVersion": 1,
+    "sourceId": "rsi-demo-publisher",
+    "objectiveId": "obj-demo-throughput",
+    "sourceRevision": 43,
+    "facts": {
+      "kind": "cycle",
+      "cycle": 7,
+      "phase": "done",
+      "tier": "confirm",
+      "startedAt": "2026-12-03T07:00:00Z",
+      "endedAt": "2026-12-03T07:16:00Z",
+      "metricScale": {
+        "version": "E1",
+        "metrics": [
+          {"key": "qps", "label": "吞吐", "unit": "req/s", "direction": "up"},
+          {"key": "avg_ms", "label": "平均延迟", "unit": "ms", "direction": "down"},
+          {"key": "p99_ms", "label": "P99 延迟", "unit": "ms", "direction": "down"},
+          {"key": "failed_requests", "label": "失败请求", "unit": "次", "direction": "down"}
+        ],
+        "curves": [
+          {"tableId": "load", "axisLabel": "并发", "axisUnit": "请求"}
+        ]
+      },
+      "questions": [
+        {
+          "questionId": "version",
+          "text": "同负载下候选比当前版本多跑多少 QPS？",
+          "variedKeys": ["version"]
+        }
+      ],
+      "groups": [
+        {
+          "groupId": "control",
+          "armNo": 3,
+          "name": "当前版本",
+          "versionId": "v1",
+          "role": "control",
+          "labels": {"dataset": "demo-mix", "tokens": 64},
+          "method": "闭环并发扫描",
+          "state": "done",
+          "runs": [
+            {
+              "runId": "C7-control-s202",
+              "seed": 202,
+              "state": "done",
+              "evidenceEligible": true,
+              "metrics": {"failed_requests": 0},
+              "curves": [
+                {
+                  "tableId": "load",
+                  "points": [
+                    {
+                      "at": 16,
+                      "values": {"qps": 1100, "avg_ms": 22, "p99_ms": 29}
+                    },
+                    {
+                      "at": 32,
+                      "values": {"qps": 1120, "avg_ms": 27, "p99_ms": 36}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "groupId": "change",
+          "armNo": 4,
+          "name": "队列分桶",
+          "versionId": "v2",
+          "role": "experiment",
+          "labels": {"dataset": "demo-mix", "tokens": 64},
+          "method": "闭环并发扫描",
+          "state": "done",
+          "runs": [
+            {
+              "runId": "C7-change-s202",
+              "seed": 202,
+              "state": "done",
+              "evidenceEligible": true,
+              "metrics": {"failed_requests": 0},
+              "curves": [
+                {
+                  "tableId": "load",
+                  "points": [
+                    {
+                      "at": 16,
+                      "values": {"qps": 1080, "avg_ms": 20, "p99_ms": 28}
+                    },
+                    {
+                      "at": 32,
+                      "values": {"qps": 1230, "avg_ms": 25, "p99_ms": 46}
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "assessment": {
+      "delivery": {
+        "version": "e65598f09dbc9ed452b0dbe4c5511619e838c84a171a8d52a290d8a9ccac4c5a",
+        "revision": 2,
+        "tableId": "load",
+        "best": "qps",
+        "limits": [
+          {"metricKey": "p99_ms", "direction": "down", "threshold": 30}
+        ],
+        "readouts": ["qps", "avg_ms", "p99_ms"],
+        "revisedAt": "2026-12-03T09:00:00Z",
+        "revisionReason": "查看尾延迟要求下的交付吞吐。"
+      },
+      "groups": [
+        {
+          "groupId": "control",
+          "keyMetrics": [
+            {"metricKey": "qps", "n": 1, "mean": 1100, "sd": null},
+            {"metricKey": "avg_ms", "n": 1, "mean": 22, "sd": null},
+            {"metricKey": "p99_ms", "n": 1, "mean": 29, "sd": null}
+          ],
+          "selectedPoints": [
+            {
+              "seed": 202,
+              "runId": "C7-control-s202",
+              "status": "measured",
+              "at": 16,
+              "values": {"qps": 1100, "avg_ms": 22, "p99_ms": 29}
+            }
+          ],
+          "guardrails": [
+            {
+              "metricKey": "failed_requests",
+              "direction": "down",
+              "threshold": 0,
+              "value": 0,
+              "status": "passed",
+              "runId": "C7-control-s202"
+            }
+          ]
+        },
+        {
+          "groupId": "change",
+          "keyMetrics": [
+            {"metricKey": "qps", "n": 1, "mean": 1080, "sd": null},
+            {"metricKey": "avg_ms", "n": 1, "mean": 20, "sd": null},
+            {"metricKey": "p99_ms", "n": 1, "mean": 28, "sd": null}
+          ],
+          "selectedPoints": [
+            {
+              "seed": 202,
+              "runId": "C7-change-s202",
+              "status": "measured",
+              "at": 16,
+              "values": {"qps": 1080, "avg_ms": 20, "p99_ms": 28}
+            }
+          ],
+          "guardrails": [
+            {
+              "metricKey": "failed_requests",
+              "direction": "down",
+              "threshold": 0,
+              "value": 0,
+              "status": "passed",
+              "runId": "C7-change-s202"
+            }
+          ]
+        }
+      ],
+      "comparisons": [
+        {
+          "questionId": "version",
+          "groupId": "change",
+          "reference": {"cycle": 7, "groupId": "control", "armNo": 3},
+          "metricKey": "qps",
+          "delta": -20,
+          "kind": "same_cycle_measured",
+          "beatsReference": false,
+          "evidenceEligible": true
+        }
+      ]
+    },
+    "report": {
+      "recordedAt": "2026-12-03T07:20:00Z",
+      "verdict": "keep",
+      "summary": "按平均延迟 ≤ 30 ms 的口径，候选为 1230 QPS，对照为 1120 QPS，失败请求均为零。",
+      "assessmentAtReport": {
+        "delivery": {
+          "version": "7daf6f1395bb1e37a7ccef6a3e8a5a5ba4cf4c2f923ce4780c9a388f30b02a25",
+          "revision": 1,
+          "tableId": "load",
+          "best": "qps",
+          "limits": [
+            {"metricKey": "avg_ms", "direction": "down", "threshold": 30}
+          ],
+          "readouts": ["qps", "avg_ms", "p99_ms"]
+        },
+        "groups": [
+          {
+            "groupId": "control",
+            "keyMetrics": [
+              {"metricKey": "qps", "n": 1, "mean": 1120, "sd": null},
+              {"metricKey": "avg_ms", "n": 1, "mean": 27, "sd": null},
+              {"metricKey": "p99_ms", "n": 1, "mean": 36, "sd": null}
+            ],
+            "selectedPoints": [
+              {
+                "seed": 202,
+                "runId": "C7-control-s202",
+                "status": "measured",
+                "at": 32,
+                "values": {"qps": 1120, "avg_ms": 27, "p99_ms": 36}
+              }
+            ],
+            "guardrails": [
+              {
+                "metricKey": "failed_requests",
+                "direction": "down",
+                "threshold": 0,
+                "value": 0,
+                "status": "passed",
+                "runId": "C7-control-s202"
+              }
+            ]
+          },
+          {
+            "groupId": "change",
+            "keyMetrics": [
+              {"metricKey": "qps", "n": 1, "mean": 1230, "sd": null},
+              {"metricKey": "avg_ms", "n": 1, "mean": 25, "sd": null},
+              {"metricKey": "p99_ms", "n": 1, "mean": 46, "sd": null}
+            ],
+            "selectedPoints": [
+              {
+                "seed": 202,
+                "runId": "C7-change-s202",
+                "status": "measured",
+                "at": 32,
+                "values": {"qps": 1230, "avg_ms": 25, "p99_ms": 46}
+              }
+            ],
+            "guardrails": [
+              {
+                "metricKey": "failed_requests",
+                "direction": "down",
+                "threshold": 0,
+                "value": 0,
+                "status": "passed",
+                "runId": "C7-change-s202"
+              }
+            ]
+          }
+        ],
+        "comparisons": [
+          {
+            "questionId": "version",
+            "groupId": "change",
+            "reference": {"cycle": 7, "groupId": "control", "armNo": 3},
+            "metricKey": "qps",
+            "delta": 110,
+            "kind": "same_cycle_measured",
+            "beatsReference": true,
+            "evidenceEligible": true
+          }
+        ]
+      }
+    },
+    "adoptionDecisions": [
+      {
+        "decisionId": "adoption-008",
+        "sequence": 8,
+        "decidedAt": "2026-12-03T07:20:00Z",
+        "mode": "automatic_confirmation",
+        "sourceGroupId": "change",
+        "adoptedVersionId": "v2",
+        "previousVersionId": "v1"
+      }
+    ]
+  }
+]
