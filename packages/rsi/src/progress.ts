@@ -4,6 +4,7 @@ import { planAssociations } from './hypotheses.js';
 import { tierOf, tierBlocker, tiersOf } from './tiers.js';
 import { prepSettled, stepMemberOf } from './init.js';
 import { cycleVarsConflicts, explicitSeedIssue, freshSeeds, hasCycleVars, rerunControlChanged, validPlan, reservedSeedIssue } from './cycles.js';
+import { questionReferenceIssue } from './questions.js';
 import { insideWindow, withinWindowLimit } from './schedule.js';
 import type { Data, Experiment } from './types.js';
 
@@ -105,12 +106,21 @@ export function progress(d: Experiment, now: number) {
             return group;
           });
         const confirming = !d.policy.tiers && plan.tier === 'confirm' || others.some((g: Data) => g.confirm);
-        plan.groups = !confirming && tier?.requireControl === false && plan.skipControl === true && others.length ? others
-          : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false,
-              // The control's test set and spec belong to the plan, not to a version: they survive a version change before the run.
-              ...(declared?.comparison ? { comparison: declared.comparison } : {}),
-              ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}),
-              ...(declared?.slots !== undefined && (!declared.version || declared.version === current.id) ? { slots: declared.slots } : {}) }, ...others];
+        const hasQuestions = Array.isArray(plan.questions) && plan.questions.length > 0;
+        if (hasQuestions && !declared && others.length) {
+          plan.groups = others;
+        } else {
+          plan.groups = !confirming && tier?.requireControl === false && plan.skipControl === true && others.length ? others
+            : [{ id: 'control', label: '当前版本对照', version: current.id, vars: structuredClone(vars), control: true, confirm: false,
+                // The control's test set and spec belong to the plan, not to a version: they survive a version change before the run.
+                ...(declared?.comparison ? { comparison: declared.comparison } : {}),
+                ...(declared?.role === 'baseline' && (!declared.version || declared.version === current.id) ? { role: 'baseline' } : {}),
+                ...(declared?.slots !== undefined && (!declared.version || declared.version === current.id) ? { slots: declared.slots } : {}) }, ...others];
+        }
+        if (hasQuestions && tier?.requireControl) {
+          const refIssue = questionReferenceIssue(d, plan);
+          if (refIssue) add('questionReference', refIssue.error, 'prepare', 'plan', 'all', { detail: refIssue.error });
+        }
         if (plan.groups.some((g: Data) => !d.versions.some((v: Data) => v.id === g.version))) add('groupVersion', 'Unknown group version', 'iterate', 'version');
         const slotIssue = slotPlanIssue(d, plan);
         if (slotIssue) add('slots', slotIssue, 'prepare', 'plan', 'all', { detail: slotIssue });

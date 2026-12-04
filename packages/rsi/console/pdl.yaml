@@ -3740,6 +3740,13 @@ views:
                         args:
                           k: cmpStats
                           v: ""
+                  - type: notice
+                    when: $.exp.cycle.compare.newRule
+                    tone: warn
+                    text:
+                      t: rsi.cmp.newRuleNotice
+                      args:
+                        - $.exp.cycle.compare.newRule.summary
                   - type: component
                     use: plugin:official.rsi/rsiCompareMatrix
                     props:

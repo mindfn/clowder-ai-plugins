@@ -96,7 +96,7 @@ const testedVersionId = (plan: Data): string | undefined => {
   return (groups.find((g: Data) => !g.control && g.role !== 'baseline' && g.version && g.version !== control?.version) || control || groups[0])?.version;
 };
 
-function frozenRevisionFor(targetRound: Data | undefined, ver: Data): number {
+export function frozenRevisionFor(targetRound: Data | undefined, ver: Data): number {
   if (!targetRound) return ver.revisions?.at(-1)?.rev ?? 0;
   if (record(targetRound.frozenExecutionRevisions) && Object.hasOwn(targetRound.frozenExecutionRevisions, ver.id)) {
     return Number(targetRound.frozenExecutionRevisions[ver.id]) || 0;

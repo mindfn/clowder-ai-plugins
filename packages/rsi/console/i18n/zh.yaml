@@ -1200,6 +1200,7 @@ cmp:
   tierConfirm: 正式确认
   hasCrossRef: 含跨周期参考
   hasDiffScale: 含不同量尺
+  newRuleNotice: "历史判定原样保留 · 按新规则不可比：{0}"
   colControl: 对照
   colSingle: 本轮
   colCandidate: 候选

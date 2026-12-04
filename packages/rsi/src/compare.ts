@@ -1,6 +1,8 @@
-import { activeRuns, controlSkipped } from './groups.js';
+import { activeRuns, controlSkipped, isAppendedUnpaired } from './groups.js';
 import { short, signed, testedVersion } from './cycles.js';
+import { historicalNewRuleAssessment } from './questions.js';
 import { record, text } from './store.js';
+import { gatedCompare, workloadChange, workloadMismatch } from './workload.js';
 import type { Data, Experiment } from './types.js';
 
 export interface SliceStatSpec {
@@ -394,6 +396,8 @@ interface ResolvedCols {
   hasPair: boolean;
   pairSameScale: boolean;
   pairReferenceOnly: boolean;
+  pairBlockedReason: string | null;
+  pairDisplayOnly: boolean;
 }
 
 function primaryGroupOfRound(r: Data): Data | null {
@@ -585,7 +589,52 @@ function resolveColumnSelection(
   const hasPair = !controlSkipped(round) && !!(anchorCol && compareCol);
   const pairSameCycle = !!(hasPair && anchorCol!.sameCycle && compareCol!.sameCycle);
   const pairSameScale = !!(hasPair && anchorCol!.metricVersion === compareCol!.metricVersion);
-  const pairReferenceOnly = !!(hasPair && (!pairSameCycle || !sameCycleCtrlCol));
+  let pairBlockedReason: string | null = null;
+  let pairDisplayOnly = false;
+  let pairMatchedByQuestion = false;
+  if (hasPair && anchorCol && compareCol) {
+    if (pairSameCycle) {
+      const wl = workloadMismatch(round, compareCol.group, anchorCol.group);
+      if (wl) {
+        pairBlockedReason = wl;
+      } else if ((compareCol.group.method ?? null) !== (anchorCol.group.method ?? null)) {
+        pairBlockedReason = `测法不同（${compareCol.group.method || '默认'} 对 ${anchorCol.group.method || '默认'}）`;
+      } else if (isAppendedUnpaired(round, compareCol.group) || isAppendedUnpaired(round, anchorCol.group)) {
+        pairBlockedReason = '追加，未与已跑组时间配对';
+      } else {
+        const storedCmp = round.report?.compare;
+        const hasQuestions = Array.isArray(storedCmp?.questions) && storedCmp.questions.length > 0;
+        if (hasQuestions) {
+          const gated = gatedCompare(round);
+          const matchedPair = (gated?.evidence || []).find((e: Data) =>
+            (e.group === compareCol.groupId && e.reference === anchorCol.groupId)
+            || (e.group === anchorCol.groupId && e.reference === compareCol.groupId));
+          if (!matchedPair || matchedPair.delta === null || matchedPair.delta === undefined) {
+            pairBlockedReason = matchedPair?.conditionDrift || matchedPair?.workload || matchedPair?.diffReason || '未在同一问题下配对，仅并排看绝对值';
+          } else {
+            pairMatchedByQuestion = !!matchedPair.comparable;
+          }
+        } else if (storedCmp && !storedCmp.against) {
+          pairDisplayOnly = true;
+          pairBlockedReason = '无共同对照或本轮问题，仅并排看绝对值';
+        } else if (storedCmp?.against && anchorCol.groupId === storedCmp.against) {
+          const gated = gatedCompare(round);
+          const entry = (gated?.groups || []).find((g: Data) => g.group === compareCol.groupId);
+          if (entry && (entry.workload || entry.methodMismatch)) {
+            pairBlockedReason = entry.workload || entry.methodMismatch;
+          }
+        }
+      }
+    } else {
+      const crossWl = workloadChange(anchorCol.round, anchorCol.group, compareCol.round, compareCol.group, d);
+      if (crossWl) {
+        pairBlockedReason = crossWl;
+      } else if ((compareCol.group.method ?? null) !== (anchorCol.group.method ?? null)) {
+        pairBlockedReason = `测法不同（${compareCol.group.method || '默认'} 对 ${anchorCol.group.method || '默认'}）`;
+      }
+    }
+  }
+  const pairReferenceOnly = !!(hasPair && (!pairSameCycle || (!sameCycleCtrlCol && !pairMatchedByQuestion)));
 
   const columns = selectedCols.map((c) => {
     const { label, groupTag } = colDisplayLabel(c, hasControlInCycle, dupVerCounts);
@@ -638,6 +687,8 @@ function resolveColumnSelection(
     hasPair,
     pairSameScale,
     pairReferenceOnly,
+    pairBlockedReason,
+    pairDisplayOnly,
   };
 }
 
@@ -720,7 +771,7 @@ function buildScalarComparison(
     let better = '';
     let deltaSuppressed = false;
     if (cols.hasPair && anchorCell && compareCell) {
-      if (!cols.pairSameScale) {
+      if (!cols.pairSameScale || cols.pairBlockedReason) {
         deltaSuppressed = true;
       } else if (typeof anchorCell.rawMean === 'number' && typeof compareCell.rawMean === 'number') {
         const diff = compareCell.rawMean - anchorCell.rawMean;
@@ -746,7 +797,11 @@ function buildScalarComparison(
     } else if (!evalHasValue) {
       status = 'missing'; statusKey = 'missing'; statusText = '本轮未测';
     } else if (role === 'main') {
-      if (cols.pairReferenceOnly) {
+      if (cols.pairBlockedReason) {
+        status = 'warn';
+        statusKey = 'incomparable';
+        statusText = cols.pairDisplayOnly ? '仅绝对值' : '不可比';
+      } else if (cols.pairReferenceOnly) {
         status = better === 'better' ? 'info' : better === 'worse' ? 'warn' : 'info';
         statusKey = !cols.pairSameScale ? 'diffScale' : 'crossRef';
         statusText = !cols.pairSameScale ? '量尺不同' : '跨周期参考';
@@ -758,7 +813,8 @@ function buildScalarComparison(
       else if (better === 'same') { status = 'info'; statusKey = 'same'; statusText = '持平'; }
       else { status = 'info'; statusKey = 'baseline'; statusText = '基线'; }
     } else if (cols.hasPair) {
-      if (!cols.pairSameScale) { status = 'muted'; statusKey = 'diffScale'; statusText = '量尺不同'; }
+      if (cols.pairBlockedReason) { status = 'muted'; statusKey = 'incomparable'; statusText = cols.pairDisplayOnly ? '仅绝对值' : '不可比'; }
+      else if (!cols.pairSameScale) { status = 'muted'; statusKey = 'diffScale'; statusText = '量尺不同'; }
       else if (cols.pairReferenceOnly) { status = 'info'; statusKey = 'ref'; statusText = '参考'; }
       else if (better === 'better') { status = 'pass'; statusKey = 'better'; statusText = '更好'; }
       else if (better === 'worse') { status = 'warn'; statusKey = 'worse'; statusText = '更差'; }
@@ -1044,7 +1100,7 @@ function buildSliceComparison(
       const bCol = colCells.find((x) => x.colId === cols.compareCol!.id);
       const aVal = aCol?.stats.find((s) => s.statId === primaryStat.id)?.rawMean ?? null;
       const bVal = bCol?.stats.find((s) => s.statId === primaryStat.id)?.rawMean ?? null;
-      if (!cols.pairSameScale) {
+      if (!cols.pairSameScale || cols.pairBlockedReason) {
         diff = { suppressed: true, delta: null, ratio: '', better: '', ref: cols.pairReferenceOnly };
       } else if (typeof aVal === 'number' && typeof bVal === 'number') {
         const dVal = bVal - aVal;
@@ -1127,6 +1183,7 @@ export function buildComparisonTable(
   const lead = items.find((m: Data) => !m.guard) || items[0];
   const ctrlGroup = (round.plan?.groups || []).find((g: Data) => g.control) || null;
   const nonCtrlGroups = (round.plan?.groups || []).filter((g: Data) => !g.control);
+  const newRule = historicalNewRuleAssessment(d, round);
 
   return {
     tier: round.plan?.tier || '',
@@ -1137,6 +1194,9 @@ export function buildComparisonTable(
     hasPair: cols.hasPair,
     pairSameScale: cols.pairSameScale,
     pairReferenceOnly: cols.pairReferenceOnly,
+    pairBlockedReason: cols.pairBlockedReason,
+    pairDisplayOnly: cols.pairDisplayOnly,
+    ...(newRule ? { newRule } : {}),
     anchorColId: cols.anchorCol?.id || null,
     compareColId: cols.compareCol?.id || null,
     controlGroup: ctrlGroup ? { id: ctrlGroup.id, version: ctrlGroup.version, label: ctrlGroup.label } : null,
@@ -1257,6 +1317,7 @@ export function formatComparisonMarkdown(d: Experiment, round: Data): string {
       for (const p of q.pairs) {
         const deltaText = typeof p.delta === 'number' ? signed(p.delta) : '—';
         const status = p.beats ? '胜出'
+          : p.conditionDrift ? p.conditionDrift
           : p.crossCycleReference ? '跨周期参考'
           : p.workload || p.diffReason || p.missingReference?.description || (p.unpaired ? '未配对' : '未胜出');
         lines.push(`- ${title} · ${p.group} vs ${p.reference || '缺失参照'}：Δ=${deltaText}（${status}）`);

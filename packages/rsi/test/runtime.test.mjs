@@ -7969,7 +7969,26 @@ test('S5: end-to-end multi-question cycle via MCP rsi_operate/rsi_task/rsi_concl
     d.executor.commands.collect = '{run}/metrics.json';
   });
 
-  // Submit 3 groups with 1 valid question (instances: 3 vs 2 on 64 token) + 1 blocked workload question (dataset).
+  // In requireControl tier ('confirm'), omitting the LoCoMo reference arm is rejected with 409.
+  const missingRefSub = await f.tool('operate', {
+    op: 'submitGroups',
+    objectiveId: o.id,
+    tier: 'confirm',
+    questions: [
+      { id: 'q-inst', label: '实例数 3 对 2', key: 'instances', reference: 2 },
+      { id: 'q-bad-ds', label: '跨测试集非法问题', key: 'dataset', reference: '64 token' },
+    ],
+    groups: [
+      { id: 'i2-64', label: '2实例 64t', version: 'v1', vars: { instances: 2, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 1' } },
+      { id: 'i3-64', label: '3实例 64t', version: 'v1', vars: { instances: 3, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 2' } },
+      { id: 'i3-locomo', label: '3实例 LoCoMo', version: 'v1', vars: { instances: 3, tokens: 512 }, comparison: { dataset: 'LoCoMo' } },
+    ],
+    seeds: [11],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(missingRefSub.status, 409, JSON.stringify(missingRefSub));
+  assert.match(missingRefSub.error, /i3-locomo/);
+
+  // Submit paired arms on both workloads (64 token and LoCoMo) + 1 blocked workload question (dataset).
   const sub = await f.tool('operate', {
     op: 'submitGroups',
     objectiveId: o.id,
@@ -7981,6 +8000,7 @@ test('S5: end-to-end multi-question cycle via MCP rsi_operate/rsi_task/rsi_concl
     groups: [
       { id: 'i2-64', label: '2实例 64t', version: 'v1', vars: { instances: 2, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 1' } },
       { id: 'i3-64', label: '3实例 64t', version: 'v1', vars: { instances: 3, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 2' } },
+      { id: 'i2-locomo', label: '2实例 LoCoMo', version: 'v1', vars: { instances: 2, tokens: 512 }, comparison: { dataset: 'LoCoMo' } },
       { id: 'i3-locomo', label: '3实例 LoCoMo', version: 'v1', vars: { instances: 3, tokens: 512 }, comparison: { dataset: 'LoCoMo' } },
     ],
     seeds: [11],
@@ -7997,16 +8017,18 @@ test('S5: end-to-end multi-question cycle via MCP rsi_operate/rsi_task/rsi_concl
   assert.equal(cmp.questions.find((q) => q.id === 'q-bad-ds').blocked, true);
   assert.match(cmp.questions.find((q) => q.id === 'q-bad-ds').reason, /不同测试集是不同负载/);
   const qInst = cmp.questions.find((q) => q.id === 'q-inst');
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-64').reference, 'i2-64');
   assert.equal(qInst.pairs.find((p) => p.group === 'i3-64').delta, 100);
   assert.equal(qInst.pairs.find((p) => p.group === 'i3-64').beats, true);
-  assert.equal(qInst.pairs.find((p) => p.group === 'i3-locomo').delta, null);
-  assert.match(qInst.pairs.find((p) => p.group === 'i3-locomo').workload, /不同负载，不比较/);
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-locomo').reference, 'i2-locomo');
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-locomo').delta, 100);
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-locomo').beats, true);
 
   // Conclude with explicit candidate evidence -> elects i3-64 with provenance { questionId, group, reference }.
   const conc = await f.tool('conclude', {
     cycle: 1,
     verdict: 'keep',
-    findings: ['64 token 下 3 实例相比 2 实例提升 +100，LoCoMo 不同负载未配对。'],
+    findings: ['64 token 与 LoCoMo 各自独立配对均提升 +100，显式选定 64 token 下的 i3-64 进入确认。'],
     candidate: { group: 'i3-64', questionId: 'q-inst', reference: 'i2-64' },
     options: [{ k: 'confirm-i3', title: '确认 3 实例', why: '同负载显著提升' }],
   }, 'cat-b5ddoo9l', o.thread, 'eval-s5');
@@ -8014,6 +8036,130 @@ test('S5: end-to-end multi-question cycle via MCP rsi_operate/rsi_task/rsi_concl
   const saved = (await f.read()).experiments[o.id];
   assert.equal(saved.candidate.id, 'i3-64');
   assert.deepEqual(saved.candidate.evidence, { questionId: 'q-inst', group: 'i3-64', reference: 'i2-64' });
+  assert.deepEqual(saved.upcoming.questions.map((q) => q.id), ['q-inst']);
+  assert.deepEqual(saved.upcoming.groups.map((g) => g.id), ['i2-64', 'i3-64']);
+});
+
+test('S5 r1 regression (Finding 1 E2E): confirmation cycle preserves selected question & reference arm (rejects when reference beats candidate, confirms when candidate beats reference)', async (t) => {
+  const f = await fixture(t);
+
+  // Case A: reference beats candidate on fresh confirmation seeds -> rejected (must NOT fall back to control instances=1).
+  const oRej = await f.create();
+  await f.initialize(oRej, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [1] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[oRej.id];
+    d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const score=c.seed===1?(c.instances===3?200:100):(c.instances===2?300:c.instances===3?200:100);fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: oRej.id, tier: 'confirm',
+    questions: [{ id: 'inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'i2', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'i3', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+    seedCount: 1,
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[oRej.id].rounds[0]?.state === 'evaluating', 'rej c1 done');
+  assert.equal((await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', oRej.thread, 'eval-c1')).evaluate.cycle, 1);
+  const c1Rej = await f.tool('conclude', {
+    cycle: 1, verdict: 'keep', findings: ['i3 beat i2 on seed 1'],
+    candidate: { group: 'i3', questionId: 'inst', reference: 'i2' },
+    options: [{ k: 'confirm', title: 'confirm i3', why: 'verify on fresh seed' }],
+  }, 'cat-b5ddoo9l', oRej.thread, 'eval-c1');
+  assert.equal(c1Rej.ok, true, JSON.stringify(c1Rej));
+  const afterC1Rej = (await f.read()).experiments[oRej.id];
+  assert.deepEqual(afterC1Rej.upcoming.questions.map((q) => q.id), ['inst']);
+  assert.deepEqual(afterC1Rej.upcoming.groups.map((g) => g.id), ['i2', 'i3']);
+
+  await decide(f, oRej);
+  const c2Rej = await execute(f, oRej);
+  assert.deepEqual(c2Rej.plan.groups.map((g) => g.id), ['i2', 'i3']);
+  assert.equal((await f.tool('task', { cycle: 2 }, 'cat-b5ddoo9l', oRej.thread, 'eval-c2')).evaluate.cycle, 2);
+  const concRej = await f.tool('conclude', {
+    cycle: 2, verdict: 'keep', findings: ['i2 beat i3 on confirmation seed 2'],
+    options: [{ k: 'done', title: 'keep v1', why: 'candidate did not hold against i2', cites: [`${oRej.id}-cycle-1`] }],
+  }, 'cat-b5ddoo9l', oRej.thread, 'eval-c2');
+  assert.equal(concRej.ok, true, JSON.stringify(concRej));
+  assert.equal(concRej.confirmation.status, 'rejected');
+  const afterC2Rej = (await f.read()).experiments[oRej.id];
+  assert.equal(afterC2Rej.objective.currentVersion, 'v1');
+  assert.equal(afterC2Rej.upcoming.questions, undefined);
+
+  // Case B: candidate truly beats reference on fresh confirmation seeds -> confirmed & adopted as v2 (with custom tiers).
+  const oPass = await f.create();
+  await f.initialize(oPass, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [1] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[oPass.id];
+    d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    d.policy.tiers = [{ id: 'confirm', name: 'Confirm', requireControl: true, seedPolicy: 'fresh', adoption: true }];
+    d.hypotheses = [{ id: 'h-inst', title: '3 instances beats 2 instances', status: 'active', source: { kind: 'manual', by: 'owner' }, createdAt: 1000 }];
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const score=c.instances===3?260:c.instances===2?150:100;fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: oPass.id, tier: 'confirm', hypothesisIds: ['h-inst'],
+    questions: [{ id: 'inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'i2', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'i3', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+    seedCount: 1,
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[oPass.id].rounds[0]?.state === 'evaluating', 'pass c1 done');
+  assert.equal((await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', oPass.thread, 'eval-p1')).evaluate.cycle, 1);
+  const c1Pass = await f.tool('conclude', {
+    cycle: 1, verdict: 'keep', findings: ['i3 beat i2 on seed 1'],
+    candidate: { group: 'i3', questionId: 'inst', reference: 'i2' },
+    options: [{ k: 'confirm', title: 'confirm i3', why: 'verify on fresh seed' }],
+  }, 'cat-b5ddoo9l', oPass.thread, 'eval-p1');
+  assert.equal(c1Pass.ok, true, JSON.stringify(c1Pass));
+  assert.equal(c1Pass.confirmation.status, 'candidate');
+  await decide(f, oPass);
+  const c2Pass = await execute(f, oPass);
+  assert.deepEqual(c2Pass.plan.groups.map((g) => g.id), ['i2', 'i3']);
+  assert.equal((await f.tool('task', { cycle: 2 }, 'cat-b5ddoo9l', oPass.thread, 'eval-p2')).evaluate.cycle, 2);
+  const concPass = await f.tool('conclude', {
+    cycle: 2, verdict: 'keep', findings: ['i3 beat i2 again on confirmation seed 2'],
+    options: [{ k: 'next', title: 'adopt i3', why: 'held against i2 on fresh seed', cites: [`${oPass.id}-cycle-1`] }],
+  }, 'cat-b5ddoo9l', oPass.thread, 'eval-p2');
+  assert.equal(concPass.ok, true, JSON.stringify(concPass));
+  assert.equal(concPass.confirmation.status, 'confirmed');
+  const afterC2Pass = (await f.read()).experiments[oPass.id];
+  assert.equal(afterC2Pass.objective.currentVersion, 'v2');
+  assert.equal(afterC2Pass.versions.find((v) => v.id === 'v2').vars.instances, 3);
+});
+
+test('S5 r1 regression (Finding 2 E2E): runtime preflight config drift blocks question delta and eligibility while preserving absolute readings', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [1] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    d.executor.commands.preflight = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));c.mode=c.instances===3?'boost':'base';fs.writeFileSync(process.argv[1],JSON.stringify(c))" {config}`;
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const score=c.mode==='boost'?200:100;fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: o.id, tier: 'confirm',
+    questions: [{ id: 'inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'a', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'b', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+    seeds: [1],
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'evaluating', 'drift c1 done');
+  const task = await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', o.thread, 'eval-drift');
+  const pair = task.evaluate.comparison.questions[0].pairs[0];
+  assert.equal(pair.mean, 200);
+  assert.equal(pair.referenceMean, 100);
+  assert.equal(pair.delta, null);
+  assert.equal(pair.eligible, false);
+  assert.equal(pair.beats, false);
+  assert.equal(pair.comparable, false);
+  assert.match(pair.conditionDrift, /实测条件偏离计划声明/);
 });
 
 test('explorations: get reads one record back in full without writing; unknown ids, a missing id and outsiders are refused', async (t) => {

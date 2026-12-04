@@ -16,7 +16,7 @@ import { insideWindow, windowEnd, windowStart } from './schedule.js';
 import { groupNeed, slotPlanIssue, slotPolicy } from './slots.js';
 import { cycleResult, record, text } from './store.js';
 import { inheritExecutionRevision } from './versions.js';
-import { buildSideBySide, evaluateQuestions, hasQuestionReferenceInPlan, normalizeQuestions, validGroupNotes, validQuestions } from './questions.js';
+import { buildSideBySide, evaluateQuestions, normalizeQuestions, questionReferenceIssue, validGroupNotes, validQuestions } from './questions.js';
 import type { Data, Experiment, RsiState } from './types.js';
 
 export const RUN_ORDERS = ['grouped', 'interleaved', 'balanced'] as const;
@@ -107,12 +107,12 @@ export function controlGroup(d: Experiment): Data {
 // effective test set, spec and non-resource workload variables are frozen into the plan and both groups inherit them,
 // without using cycleVars (which holds single-round leases/resources and gates requireCycleVars).
 function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group: Data, tier: string, seeds: number[]): Data {
-  const { appended: _dropAppended, ...cleanGroup } = group;
+  const { appended: _dropAppended, reuse: _dropReuse, ...cleanGroup } = group;
   const { questions: _dropQuestions, ...cleanBase } = basePlan;
   const source = d.rounds.find((r: Data) => r.n === candidate.cycle);
   if (!source) return { ...cleanBase, tier, skipControl: false, groups: [controlGroup(d), { ...cleanGroup, control: false, confirm: true }], seeds };
   const { comparison: _cyclePlan, workloadVars: _oldWorkloadVars, ...plan } = cleanBase;
-  const inherit = ({ comparison: _own, appended: _app, ...rest }: Data): Data => rest;
+  const inherit = ({ comparison: _own, appended: _app, reuse: _r, ...rest }: Data): Data => rest;
   const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || cleanGroup);
   const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
   const resources = resourceKeys(source.plan);
@@ -125,6 +125,22 @@ function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group:
   const workloadVars = vars
     ? Object.fromEntries(Object.entries(vars).filter(([key]) => !resources.includes(key) && Object.hasOwn(cycleAssigned, key)))
     : {};
+  const evRef = candidate.evidence?.questionId && candidate.evidence?.reference ? candidate.evidence : null;
+  const srcQuestion = evRef ? source.plan?.questions?.find((q: Data) => q.id === evRef.questionId) : null;
+  const srcRef = evRef ? source.plan?.groups?.find((g: Data) => g.id === evRef.reference) : null;
+  if (srcQuestion && srcRef) {
+    const refArm = { ...inherit(structuredClone(srcRef)), control: false, confirm: false };
+    return {
+      ...plan,
+      ...(Object.keys(workload).length ? { comparison: workload } : {}),
+      ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}),
+      questions: [structuredClone(srcQuestion)],
+      tier,
+      skipControl: false,
+      groups: [refArm, { ...inherit(cleanGroup), control: false, confirm: true }],
+      seeds,
+    };
+  }
   return { ...plan, ...(Object.keys(workload).length ? { comparison: workload } : {}),
     ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}), tier, skipControl: false,
     groups: [inherit(controlGroup(d)), { ...inherit(cleanGroup), control: false, confirm: true }], seeds };
@@ -617,10 +633,7 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
   if (!validQuick(quick)) return { error: 'Invalid quick configuration', status: 400 };
   const comparisonScope = input.comparison !== undefined ? (input.comparison === null ? undefined : structuredClone(input.comparison)) : (templatePlan.comparison ? structuredClone(templatePlan.comparison) : undefined);
   if (!validComparisonScope(comparisonScope)) return { error: 'Invalid comparison scope', status: 400 };
-  const hasQuestionRef = parsedQuestions.questions
-    ? hasQuestionReferenceInPlan(d, { groups, questions: parsedQuestions.questions, ...(comparisonScope ? { comparison: comparisonScope } : {}) })
-    : false;
-  if (tier.requireControl && !hasSameCycleControl && !hasQuestionRef) {
+  if (tier.requireControl && !parsedQuestions.questions && !hasSameCycleControl) {
     if (groups.some((g) => g.id === 'control')) {
       return { error: '该层级需要同周期实跑对照组，不能用引用组占名为 control', status: 400 };
     }
@@ -651,6 +664,15 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
 
   const cv = validateInlineCycleVars(d, groups, input.cycleVars);
   if ('error' in cv) return cv;
+  if (tier.requireControl && parsedQuestions.questions) {
+    const refIssue = questionReferenceIssue(d, {
+      groups,
+      questions: parsedQuestions.questions,
+      ...(comparisonScope ? { comparison: comparisonScope } : {}),
+      ...(cv.vars ? { cycleVars: cv.vars } : {}),
+    });
+    if (refIssue) return refIssue;
+  }
   const plan: Data = {
     baseline: false,
     tier: tier.id,
@@ -1303,6 +1325,7 @@ export function comparison(d: Experiment, round: Data) {
           delta: p.delta,
           eligible: p.eligible,
           beatsControl: p.beats,
+          ...(p.conditionDrift ? { conditionDrift: p.conditionDrift } : {}),
           ...(p.crossCycleReference ? { crossCycleReference: true } : {}),
           ...(p.workload ? { workload: p.workload } : {}),
           ...(p.diffReason ? { diffReason: p.diffReason } : {}),
@@ -1321,6 +1344,7 @@ export function comparison(d: Experiment, round: Data) {
             delta: p.delta,
             eligible: p.eligible,
             beats: p.beats,
+            ...(p.conditionDrift ? { conditionDrift: p.conditionDrift } : {}),
             ...(p.crossCycleReference ? { crossCycleReference: true } : {}),
             ...(p.workload ? { workload: p.workload } : {}),
             ...(p.diffReason ? { diffReason: p.diffReason } : {}),
@@ -1895,7 +1919,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   const candidate = d.candidate;
   let confirmation: Data | null = null;
   const hadReservedSeeds = Array.isArray(round.plan.reservedSeeds) && round.plan.reservedSeeds.length > 0;
-  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...rawBasePlan } = round.plan;
+  const { reservedSeeds: _dropReserved, explicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, questions: _dropQuestions, ...rawBasePlan } = round.plan;
   const basePlan: Data = { ...rawBasePlan, ...(Array.isArray(rawBasePlan.groups) ? { groups: stripAppendedGroups(rawBasePlan.groups) } : {}) };
   if (explicitSeeds) basePlan.requiresExplicitPlan = 'explicitSeeds';
   if (!isExplore && !round.aborted && candidate) {
@@ -1903,14 +1927,26 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     const source = d.rounds.find((r: Data) => r.n === candidate.cycle), sourceGroup = source?.plan?.groups?.find((g: Data) => g.id === candidate.id);
     const baseVersion = d.versions.find((v: Data) => v.id === candidate.version);
     const nextVars = adoptedVars(baseVersion, candidate);
+    const evRef = candidate.evidence?.questionId && candidate.evidence?.reference ? candidate.evidence : null;
+    const expectedRefId = evRef?.reference || 'control';
+    const refGroup = round.plan.groups.find((g: Data) => g.id === expectedRefId);
+    const confirmPair = evRef && Array.isArray(compared.evidence)
+      ? compared.evidence.find((e: Data) => e.questionId === evRef.questionId && e.group === group?.id && e.reference === expectedRefId)
+      : null;
     // A re-test that is not comparable here, or not on the candidate's own workload, says nothing either way.
     const workload = group ? compared.groups.find((g: Data) => g.group === group.id)?.workload || (source ? workloadChange(source, sourceGroup, round, group) : null) : null;
     const configDrift = !workload && group && baseVersion ? adoptionConfigIssue(d, baseVersion, round, group, nextVars) : null;
-    const reason = workload || configDrift;
-    const missing = !group || !compared.comparable || !!reason || !!groupSkip(round, group.id) || activeRuns(round).some((r: Data) => (r.group === 'control' || r.group === group?.id) && r.error?.kind === 'env');
-    const holds = !missing && group && winner?.group === group.id && round.plan.seeds.every((s: number) => !candidate.seeds.includes(s))
-      && (!d.policy.tiers || tierEvidence(d, { ...round.plan, groups: activeGroups(round) }, round.tier, undefined, activeRuns(round)).includes(candidate.cycle));
-    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n, ...(reason ? { reason } : {}) };
+    const pairReason = confirmPair?.conditionDrift || confirmPair?.workload || confirmPair?.diffReason || null;
+    const reason = workload || configDrift || pairReason;
+    const missing = !group || !compared.comparable || !!reason || !!groupSkip(round, group.id)
+      || (evRef ? (!refGroup || !!groupSkip(round, refGroup.id) || !confirmPair || !confirmPair.comparable) : false)
+      || activeRuns(round).some((r: Data) => (r.group === expectedRefId || r.group === group?.id) && r.error?.kind === 'env');
+    const pairBeats = evRef
+      ? !!(confirmPair && confirmPair.eligible === true && confirmPair.beats === true && !confirmPair.crossCycleReference)
+      : (winner?.group === group?.id);
+    const holds = !missing && !!group && pairBeats && round.plan.seeds.every((s: number) => !candidate.seeds.includes(s))
+      && (!d.policy.tiers || tierEvidence(d, { ...round.plan, groups: [group] }, round.tier, undefined, activeRuns(round)).includes(candidate.cycle));
+    confirmation = { status: holds ? 'confirmed' : missing ? 'insufficient' : 'rejected', group: group?.id, version: candidate.version, selectedCycle: candidate.cycle, cycle: round.n, ...(evRef ? { evidence: evRef } : {}), ...(reason ? { reason } : {}) };
     if (holds) {
       let version = baseVersion;
       if (version.id === d.objective.currentVersion) {

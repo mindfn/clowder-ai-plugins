@@ -1,5 +1,6 @@
+import { frozenRevisionFor } from './arms.js';
 import { isAppendedUnpaired, isReusedGroup, groupSkip } from './groups.js';
-import { fingerprint, resourceKeys, scientific } from './parameters.js';
+import { fingerprint, plannedParameters, resourceKeys, scientific } from './parameters.js';
 import { record, text } from './store.js';
 import { executionVersion, readVersionConfigSync } from './versions.js';
 import { workloadMismatch, workloadOf } from './workload.js';
@@ -204,24 +205,56 @@ function buildMissingReference(d: Experiment, round: Data, group: Data, question
   };
 }
 
-// Check whether a plan with questions already supplies a same-cycle executed reference group for every non-reused candidate.
-export function hasQuestionReferenceInPlan(d: Experiment, plan: Data): boolean {
+// Check whether a plan with questions supplies a same-cycle executed reference group for EVERY non-reused candidate
+// (DESIGN §0.3 第 8 条): partial coverage is rejected with 409 naming the first uncovered group and its missing reference.
+export function questionReferenceIssue(
+  d: Experiment,
+  plan: Data,
+): { error: string; status: number; missingReference?: Data } | null {
   const questions: CycleQuestion[] = Array.isArray(plan?.questions) ? plan.questions : [];
-  if (!questions.length) return false;
-  const groups: Data[] = Array.isArray(plan?.groups) ? plan.groups : [];
-  const fakeRound: Data = { plan, runs: [] };
-  for (const q of questions) {
-    if (questionKeyBlockReason(d, plan, q.key)) continue;
-    const refs = groups.filter((g) => !g.reuse && sameVal(groupKeyValue(d, plan, g, q.key), q.reference));
-    const targets = groups.filter((g) => !g.reuse && !sameVal(groupKeyValue(d, plan, g, q.key), q.reference) && groupKeyValue(d, plan, g, q.key) !== undefined);
-    if (refs.length && targets.some((g) => refs.some((ref) => {
-      const diff = nonQuestionConditionDiffs(d, fakeRound, g, ref, q.key);
-      return !diff.workload && diff.others.length === 0;
-    }))) {
-      return true;
-    }
+  if (!questions.length) return null;
+  const activeQuestions = questions.filter((q) => !questionKeyBlockReason(d, plan, q.key));
+  if (!activeQuestions.length) {
+    return { error: '该层级需要同周期有效参照组，当前本轮问题均不可比较', status: 409 };
   }
-  return false;
+  const groups: Data[] = Array.isArray(plan?.groups) ? plan.groups : [];
+  const executed = groups.filter((g) => !g.reuse);
+  const fakeRound: Data = { plan, runs: [] };
+  let coveredTargets = 0;
+
+  for (const g of executed) {
+    if (g.role === 'baseline') continue;
+    const targetQuestions = activeQuestions.filter((q) => {
+      const v = groupKeyValue(d, plan, g, q.key);
+      return v !== undefined && !sameVal(v, q.reference);
+    });
+    const isRefForSome = activeQuestions.some((q) => sameVal(groupKeyValue(d, plan, g, q.key), q.reference));
+    if (!targetQuestions.length && isRefForSome) continue;
+
+    const covered = targetQuestions.some((q) =>
+      executed.some((ref) => {
+        if (ref.id === g.id) return false;
+        if (!sameVal(groupKeyValue(d, plan, ref, q.key), q.reference)) return false;
+        const diff = nonQuestionConditionDiffs(d, fakeRound, g, ref, q.key);
+        return !diff.workload && diff.others.length === 0;
+      }),
+    );
+    if (!covered) {
+      const q = targetQuestions[0] || activeQuestions[0];
+      const missingReference = buildMissingReference(d, fakeRound, g, q);
+      return {
+        error: `该层级要求每个候选组均有同周期同条件参照组，组 ${g.id} 缺少参照（${missingReference.description}）`,
+        status: 409,
+        missingReference,
+      };
+    }
+    coveredTargets++;
+  }
+
+  if (coveredTargets === 0) {
+    return { error: '该层级声明了本轮问题，但缺少可与参照组同周期比较的候选组', status: 409 };
+  }
+  return null;
 }
 
 // When a cycle declares neither questions nor a control group, find groups differing by exactly one label
@@ -267,6 +300,100 @@ function deltaPasses(main: Data, delta: number): boolean {
   return main.margin !== undefined
     ? (main.dir === 'up' ? delta >= -main.margin : delta <= main.margin)
     : (main.dir === 'up' ? delta > 0 && delta >= (main.minDelta || 0) : delta < 0 && -delta >= (main.minDelta || 0));
+}
+
+function expectedEffectiveFingerprint(d: Experiment, targetRound: Data, group: Data): { effective?: string; unreadable?: boolean } {
+  const plan = targetRound?.plan || {};
+  const ver = versionOf(d, group);
+  const execVer = ver ? executionVersion(ver, frozenRevisionFor(targetRound, ver)) : { vars: {}, config: {} };
+  const planned = plannedParameters(execVer, group, plan);
+  if (typeof planned.effective === 'string') return { effective: planned.effective };
+  const resources = resourceKeys(plan);
+  const overrides: Data = {
+    ...(record(execVer.vars) ? execVer.vars : {}),
+    ...(group.vars ?? group.overrides),
+    ...(record(plan.workloadVars) ? plan.workloadVars : {}),
+    ...plan.cycleVars,
+  };
+  if (typeof execVer.config === 'string') {
+    const cfg = ver ? readVersionConfigSync(d, ver, execVer) : null;
+    if (!record(cfg)) return { unreadable: true };
+    return { effective: fingerprint(scientific({ ...cfg, ...overrides }, resources)) };
+  }
+  const base = record(execVer.config) ? execVer.config : {};
+  return { effective: fingerprint(scientific({ ...base, ...overrides }, resources)) };
+}
+
+// Verify actual execution fingerprints (run.parameters format=3) so runtime config/env/measurement drift
+// never slips past static plan declarations (DESIGN §0.3 第 2、8 条).
+function measuredConditionIssue(
+  d: Experiment,
+  round: Data,
+  group: Data,
+  ref: Data,
+  questionKey: string,
+): string | null {
+  const runsFor = (g: Data): { targetRound: Data; targetGroup: Data; runs: Data[] } => {
+    if (isReusedGroup(g)) {
+      const srcRound = d.rounds?.find((r: Data) => r.n === g.reuse.cycle);
+      const srcGroup = srcRound?.plan?.groups?.find((x: Data) => x.id === g.reuse.group) || g;
+      const srcRuns = (srcRound?.runs || []).filter((r: Data) => r.group === g.reuse.group && r.state === 'done' && !r.error);
+      return { targetRound: srcRound || round, targetGroup: srcGroup, runs: srcRuns };
+    }
+    const ownRuns = (round.runs || []).filter((r: Data) => r.group === g.id && r.state === 'done' && !r.error);
+    return { targetRound: round, targetGroup: g, runs: ownRuns };
+  };
+
+  const gSide = runsFor(group);
+  const rSide = runsFor(ref);
+  const anyStructured = [...gSide.runs, ...rSide.runs].some((r: Data) => r.parameters?.format === 3);
+  if (!anyStructured) return null;
+
+  const inspectSide = (side: { targetRound: Data; targetGroup: Data; runs: Data[] }): { snap?: Data; error?: string } => {
+    if (!side.runs.length) return {};
+    if (!side.runs.every((r: Data) => r.parameters?.format === 3 && typeof r.parameters.effective === 'string')) {
+      return { error: '部分实测运行缺少有效条件指纹，仅保留绝对读数' };
+    }
+    const first = side.runs[0].parameters;
+    for (const r of side.runs) {
+      if (
+        r.parameters.effective !== first.effective
+        || r.parameters.definition !== first.definition
+        || r.parameters.measurement !== first.measurement
+        || r.parameters.revision !== first.revision
+      ) {
+        return { error: `组 ${side.targetGroup.id} 不同种子的实测条件不一致，仅保留绝对读数` };
+      }
+    }
+    const expected = expectedEffectiveFingerprint(d, side.targetRound, side.targetGroup);
+    if (expected.unreadable) {
+      return { error: `无法核实组 ${side.targetGroup.id} 配置文件中的实测非问题条件，仅保留绝对读数` };
+    }
+    if (expected.effective && first.effective !== expected.effective) {
+      return { error: `组 ${side.targetGroup.id} 实测条件偏离计划声明（非问题变量或配置在执行期变化），仅保留绝对读数` };
+    }
+    return { snap: first };
+  };
+
+  const gCheck = inspectSide(gSide);
+  if (gCheck.error) return gCheck.error;
+  const rCheck = inspectSide(rSide);
+  if (rCheck.error) return rCheck.error;
+
+  if (gCheck.snap && rCheck.snap) {
+    if (gCheck.snap.measurement && rCheck.snap.measurement && gCheck.snap.measurement !== rCheck.snap.measurement) {
+      return '实测测量链路不一致，仅保留绝对读数';
+    }
+    if (questionKey !== 'version') {
+      if (gCheck.snap.revision && rCheck.snap.revision && gCheck.snap.revision !== rCheck.snap.revision) {
+        return '实测代码检出不一致，仅保留绝对读数';
+      }
+      if (gCheck.snap.definition && rCheck.snap.definition && gCheck.snap.definition !== rCheck.snap.definition) {
+        return '实测版本定义不一致，仅保留绝对读数';
+      }
+    }
+  }
+  return null;
 }
 
 export function evaluateQuestions(
@@ -363,10 +490,11 @@ export function evaluateQuestions(
       const refUnpaired = isAppendedUnpaired(round, matchedRef);
       const unpaired = gUnpaired || refUnpaired;
       const crossCycleReference = isReusedGroup(g) || isReusedGroup(matchedRef);
+      const conditionDrift = measuredConditionIssue(d, round, g, matchedRef, q.key);
       const refValid = !isReusedGroup(matchedRef) && !groupSkip(round, matchedRef.id) && groupValidOf(matchedRef);
       const gValid = !isReusedGroup(g) && !groupSkip(round, g.id) && groupValidOf(g);
-      const sameCycleComparable = !crossCycleReference && !unpaired && refValid && gValid;
-      const delta = !unpaired && typeof gMean === 'number' && typeof refMean === 'number' ? gMean - refMean : null;
+      const sameCycleComparable = !conditionDrift && !crossCycleReference && !unpaired && refValid && gValid;
+      const delta = !conditionDrift && !unpaired && typeof gMean === 'number' && typeof refMean === 'number' ? gMean - refMean : null;
       const eligible = sameCycleComparable && gGuardrails.every((x: Data) => x.pass);
       const beats = eligible && delta !== null && g.role !== 'baseline' && deltaPasses(main, delta);
 
@@ -385,6 +513,7 @@ export function evaluateQuestions(
         eligible,
         beats,
         comparable: sameCycleComparable,
+        ...(conditionDrift ? { conditionDrift } : {}),
         ...(crossCycleReference ? { crossCycleReference: true } : {}),
         ...(unpaired ? { unpaired: true, unpairedNote: '追加，未与已跑组时间配对' } : {}),
         ...(isReusedGroup(g) ? { reusedFrom: g.reuse } : {}),
@@ -447,10 +576,17 @@ export function historicalNewRuleAssessment(d: Experiment, round: Data): Data | 
   }
 
   if (!items.length) return null;
+  const summary = items.map((it) => {
+    const deltaPart = typeof it.historicalDelta === 'number'
+      ? `（Δ=${it.historicalDelta >= 0 ? '+' : ''}${it.historicalDelta}）`
+      : '';
+    return `${it.group}${it.reference ? ` 对 ${it.reference}` : ''}：${it.historicalBeatsControl ? '历史记录为胜出' : '历史记录有差值'}${deltaPart}，${it.label}（${it.reason}）`;
+  }).join('；');
   return {
     cycle: round.n,
     label: '按新规则不可比',
     hasIncomparableWin,
+    summary,
     items,
   };
 }

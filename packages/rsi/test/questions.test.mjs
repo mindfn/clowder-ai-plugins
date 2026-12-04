@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { seedState } from '../dist/fixtures.js';
 import { appendGroups, comparison, conclude, submitGroups, validPlan } from '../dist/cycles.js';
-import { formatComparisonMarkdown } from '../dist/compare.js';
+import { buildComparisonTable, formatComparisonMarkdown } from '../dist/compare.js';
 import { armOf } from '../dist/arms.js';
-import { executionParameters, measurementOf } from '../dist/parameters.js';
+import { executionParameters, fingerprint, measurementOf } from '../dist/parameters.js';
 import { manualPromotionEvidence } from '../dist/promotion.js';
 import { historicalNewRuleAssessment } from '../dist/questions.js';
 import { tierEvidence } from '../dist/tiers.js';
@@ -304,8 +304,9 @@ test('S5: two questions record independent evidence, conclude never blindly pick
   assert.equal(pickRes.ok, true, JSON.stringify(pickRes));
   assert.equal(d.candidate.id, 'v2-2k');
   assert.deepEqual(d.candidate.evidence, { questionId: 'q-ver', group: 'v2-2k', reference: 'v1-2k' });
-  // Confirmation plan strips old cycle questions so Cycle 2 confirms against control cleanly!
-  assert.equal(d.upcoming.questions, undefined);
+  // Confirmation plan preserves the selected question (q-ver) and its exact reference arm (v1-2k) on the elected workload!
+  assert.deepEqual(d.upcoming.questions.map((q) => q.id), ['q-ver']);
+  assert.deepEqual(d.upcoming.groups.map((g) => g.id), ['v1-2k', 'v2-2k']);
 
   // 3) Head-to-head question between non-current versions (v3 vs v2 when currentVersion=v1) records evidence
   //    but does NOT auto-elect d.candidate against currentVersion v1!
@@ -487,14 +488,94 @@ test('S5: historical cross-workload wins stay preserved in report, never roll ba
   assert.equal(assessment.items[0].comparable, false);
   assert.match(assessment.items[0].reason, /不同负载，不比较/);
 
-  // View model exposes newRule alongside preserved historical report, without rolling back currentVersion!
+  // View model exposes newRule alongside preserved historical report, without rolling back currentVersion,
+  // and console/pdl.yaml binds $.exp.cycle.compare.newRule for visible rendering.
   const vm = viewModel(state, 'exp', { project, pick: `obj:${id}`, cycle: '1' });
   assert.equal(vm.cycle.compare.newRule.label, '按新规则不可比');
+  assert.ok(vm.cycle.compare.newRule.summary.includes('按新规则不可比'));
+  assert.equal(vm.cycle.compare.table.newRule.label, '按新规则不可比');
   assert.equal(d.objective.currentVersion, 'v2');
   assert.equal(d.rounds[0].report.compare.groups[1].beatsControl, true);
+  const pdlText = readFileSync(new URL('../console/pdl.yaml', import.meta.url), 'utf8');
+  assert.ok(pdlText.includes('$.exp.cycle.compare.newRule'), 'console/pdl.yaml must bind $.exp.cycle.compare.newRule');
+  assert.ok(pdlText.includes('rsi.cmp.newRuleNotice'), 'console/pdl.yaml must reference rsi.cmp.newRuleNotice');
 
   // Evidence gate still blocks it from qualifying for new promotion/tiers!
   const gated = gatedCompare(d.rounds[0]);
   assert.equal(gated.groups[1].beatsControl, false);
   assert.equal(gated.groups[1].delta, null);
+});
+
+test('S5 r1 regression (Finding 2 unit): question pairing blocks delta when measured run.parameters.effective drifts from declared conditions', (t) => {
+  const { state, d } = makeRealState(t);
+  d.versions[0].vars = { mode: 'base' };
+  const res = submitGroups(state, d, {
+    tier: 'explore',
+    questions: [{ id: 'q-inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'a', label: 'i2', version: 'v1', vars: { instances: 2 } },
+      { id: 'b', label: 'i3', version: 'v1', vars: { instances: 3 } },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(res.ok, true);
+  const round = d.rounds[0];
+  finishRuns(d, round, { a: 100, b: 150 }, 1100);
+  const aRun = round.runs.find((r) => r.group === 'a');
+  const bRun = round.runs.find((r) => r.group === 'b');
+  aRun.parameters = { format: 3, definition: 'd', effective: fingerprint({ instances: 2, mode: 'base' }), measurement: 'm', revision: 'r' };
+  bRun.parameters = { format: 3, definition: 'd', effective: fingerprint({ instances: 3, mode: 'changed-at-runtime' }), measurement: 'm', revision: 'r' };
+
+  const cmp = comparison(d, round);
+  const pair = cmp.questions[0].pairs[0];
+  assert.equal(pair.mean, 150);
+  assert.equal(pair.referenceMean, 100);
+  assert.equal(pair.delta, null);
+  assert.equal(pair.eligible, false);
+  assert.equal(pair.beats, false);
+  assert.equal(pair.comparable, false);
+  assert.match(pair.conditionDrift, /实测条件偏离计划声明/);
+});
+
+test('S5 r1 regression (Finding 4 unit): requireControl rejects partial question reference coverage with 409 naming uncovered candidate', (t) => {
+  const { state, d } = makeRealState(t);
+  d.policy.tiers = [{ id: 'formal', name: 'Formal', requireControl: true, seedPolicy: 'fresh', adoption: true }];
+  const res = submitGroups(state, d, {
+    tier: 'formal',
+    questions: [{ id: 'bs', key: 'batch_size', reference: 16 }],
+    groups: [
+      { id: 'a-ref', label: '64t bs=16', version: 'v1', vars: { batch_size: 16 }, comparison: { spec: '64t' } },
+      { id: 'a-test', label: '64t bs=32', version: 'v1', vars: { batch_size: 32 }, comparison: { spec: '64t' } },
+      { id: 'b-test', label: '512t bs=32', version: 'v1', vars: { batch_size: 32 }, comparison: { spec: '512t' } },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(res.status, 409);
+  assert.match(res.error, /b-test/);
+  assert.match(res.missingReference.description, /512t/);
+  assert.match(res.missingReference.description, /batch_size=16/);
+});
+
+test('S5 r1 regression (Finding 3 unit): console buildComparisonTable suppresses cross-workload delta on side-by-side cycles', (t) => {
+  const { state, d } = makeRealState(t);
+  const res = submitGroups(state, d, {
+    tier: 'explore',
+    groups: [
+      { id: 'g-locomo', label: 'v1 LoCoMo', version: 'v1', vars: { bs: 16 }, comparison: { dataset: 'LoCoMo' } },
+      { id: 'g-64t', label: 'v1 64t', version: 'v1', vars: { bs: 16 }, comparison: { dataset: '64 token' } },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(res.ok, true);
+  const round = d.rounds[0];
+  finishRuns(d, round, { 'g-locomo': 300, 'g-64t': 1200 }, 1100);
+  const cmp = comparison(d, round);
+  round.state = 'done';
+  round.report = { verdict: 'keep', headline: 'h', summary: 's', matrix: cmp.matrix, compare: cmp };
+  const table = buildComparisonTable(d, round, [round], {});
+  const mainRow = table.sections.find((s) => s.k === 'main').rows[0];
+  assert.equal(mainRow.delta, null);
+  assert.equal(mainRow.deltaSuppressed, true);
+  assert.notEqual(mainRow.status, 'win');
+  assert.match(table.pairBlockedReason, /不同负载/);
 });
