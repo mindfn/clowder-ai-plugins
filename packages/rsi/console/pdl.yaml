@@ -1278,6 +1278,8 @@ views:
                                   failed: danger
                                   cancelled: warn
                                   skipped: warn
+                                  interrupted: warn
+                                  aborted: warn
                                   _: ""
                               text:
                                 t: rsi.exploration.validationState

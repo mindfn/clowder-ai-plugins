@@ -1506,6 +1506,8 @@ exploration:
     skipped: 跳过
     failed: 失败
     cancelled: 已取消
+    interrupted: 中断，待恢复
+    aborted: 已中止
   edit: 修改
   void: 作废
   related: 关联探索

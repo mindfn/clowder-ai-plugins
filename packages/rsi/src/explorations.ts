@@ -11,21 +11,31 @@ export const EXPLORATION_LINKS = ['commit', 'branch', 'package', 'report', 'arti
 const REVISABLE = ['title', 'change', 'method', 'observations', 'outcome', 'summary', 'links', 'hypothesisId'];
 // The console writes as the owner, under the marker every other console record uses.
 export const OWNER = '你';
-// Records live in their own shard (store.ts), never in the one the objective's cycles need, and are never deleted. Growth stops
-// EDIT_ROOM short of that shard's limit and every active record keeps VOID_ROOM for its own void (a reason of 400 ordinary
-// characters plus the audit fields; EDIT_ROOM absorbs heavily escaped ones), so a void, or a revision that only adds its
-// audit entry, always fits.
-export const VOID_ROOM = 2048, EDIT_ROOM = 64 * 1024;
+// Actors are cat ids (the host caps them at 160 characters) or the owner marker.
+const ACTOR_MAX = 160, REASON_MAX = 400;
 
 export interface Actor { by: string; owner?: boolean; member?: boolean; manager?: boolean }
 type Check<T> = { value: T } | { error: string };
 
 const fail = (error: string, status = 400) => ({ error, status });
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+// JSON spells control characters and unpaired surrogates with six bytes; refusing them (tab and line breaks take two) keeps
+// every stored character at three serialized bytes at most, which the void reserve below counts on.
+const UNSAFE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
+const widest = (n: number) => '\u0800'.repeat(n);
+// Records live in their own shard (store.ts), never in the one the objective's cycles need, and are never deleted. Every
+// active record keeps VOID_ROOM, the most its void can add: the `voided` entry and its revision with the longest timestamp
+// (Date.now() is a safe integer), actor and reason. `{"voided":…}` counts two braces where the record gains a comma; the
+// revision entry gains a comma it does not count. Growth stops EDIT_ROOM short of the limit; only edits use that room.
+const LONGEST_AT = -Number.MAX_SAFE_INTEGER;
+export const VOID_ROOM = bytes({ voided: { at: LONGEST_AT, by: widest(ACTOR_MAX), reason: widest(REASON_MAX) } })
+  + bytes({ at: LONGEST_AT, by: widest(ACTOR_MAX), fields: ['state'] });
+export const EDIT_ROOM = 64 * 1024;
 
 function line(value: unknown, field: string, min: number, max: number): Check<string> {
   const s = typeof value === 'string' ? value.trim() : null;
-  return s !== null && s.length >= min && s.length <= max ? { value: s } : { error: `${field} must be a string of ${min ? `${min}–${max}` : `at most ${max}`} characters` };
+  if (s === null || s.length < min || s.length > max) return { error: `${field} must be a string of ${min ? `${min}–${max}` : `at most ${max}`} characters` };
+  return UNSAFE.test(s) ? { error: `${field} must not contain control characters or unpaired surrogates` } : { value: s };
 }
 
 function readings(value: unknown): Check<Data[]> {
@@ -45,7 +55,7 @@ function readings(value: unknown): Check<Data[]> {
 
 // Only plain HTTPS links are kept (the export publishes ^https:// links); credentials in a URL never leave the host.
 function https(url: string) {
-  if (!url.startsWith('https://') || url.length > 2048 || /\s/.test(url)) return false;
+  if (!url.startsWith('https://') || url.length > 2048 || /\s/.test(url) || UNSAFE.test(url)) return false;
   try { const u = new URL(url); return u.protocol === 'https:' && !!u.hostname && !u.username && !u.password; } catch { return false; }
 }
 
@@ -99,12 +109,13 @@ function field(d: Experiment, key: string, value: unknown): Check<unknown> {
   }
 }
 
-const room = (list: Data[]) => LIMIT - 1024 - bytes(list) - list.filter((x) => x.state === 'active').length * VOID_ROOM;
+// What the records' shard ({ objective, items }, store.ts) has left once every active record's void is set aside.
+const room = (d: Experiment, list: Data[]) => LIMIT - bytes({ objective: d.objective?.id ?? '', items: list }) - list.filter((x) => x.state === 'active').length * VOID_ROOM;
 
 // A change that grows the records must leave `keep` bytes of room; nothing changes when it would not.
 function save(d: Experiment, before: Data | undefined, after: Data, keep: number) {
   const list: Data[] = d.explorations || [], next = before ? list.map((x) => x === before ? after : x) : [...list, after];
-  if (bytes(after) > (before ? bytes(before) : 0) && room(next) < keep) {
+  if (bytes(after) > (before ? bytes(before) : 0) && room(d, next) < keep) {
     return fail('Exploration records of this objective are at their storage limit; nothing was saved. Void or shorten records to make room', 507);
   }
   d.explorations = next;
@@ -152,6 +163,7 @@ function revise(d: Experiment, x: Data, input: Data, who: Actor, now: number) {
 
 // record / revise / void / link with one set of checks for the console (owner) and rsi_explore (members and the manager).
 export function exploration(d: Experiment, action: unknown, input: Data, who: Actor, now: number): Data {
+  if (typeof who.by !== 'string' || !who.by || who.by.length > ACTOR_MAX || UNSAFE.test(who.by)) return fail(`Actor id must be 1–${ACTOR_MAX} characters without control characters`);
   if (action === 'record') return create(d, input, who, now);
   if (!['revise', 'void', 'link'].includes(action as string)) return fail(`Unknown exploration op ${JSON.stringify(action)}; use record, revise, void or link`);
   const id = typeof input.id === 'string' ? input.id.trim() : '';
@@ -162,7 +174,7 @@ export function exploration(d: Experiment, action: unknown, input: Data, who: Ac
   if (x.state === 'voided') return fail(`Exploration ${x.no} is voided and can no longer change`, 409);
   if (action === 'revise') return revise(d, x, input, who, now);
   if (action === 'void') {
-    const reason = line(input.reason, 'reason', 1, 400);
+    const reason = line(input.reason, 'reason', 1, REASON_MAX);
     if ('error' in reason) return fail(reason.error);
     // A void spends the room its record kept for it.
     const next: Data = { ...structuredClone(x), state: 'voided', voided: { at: now, by: who.by, reason: reason.value } };
@@ -183,12 +195,17 @@ export function exploration(d: Experiment, action: unknown, input: Data, who: Ac
 // What status and the hypothesis pool list: the record's number, claim and state; its readings stay on its own page.
 export const explorationBrief = (x: Data) => ({ id: x.id, no: x.no, title: x.title, outcome: x.outcome, state: x.state });
 
-// What the records say about a group linked to validate a probe, at this moment: the link names that group and proves nothing.
+// What the records say about a group linked to validate a probe, at this moment; the link names that group and proves nothing.
+// The cycle comes first: an interrupted one resumes the group unless its runs are all done, an aborted one stopped it, and only
+// a run in progress in a running cycle is running.
 export function validationState(round: Data | undefined, group: string): string {
-  if (round && groupSkip(round, group)) return 'skipped';
   const runs: Data[] = (round?.runs || []).filter((run: Data) => run.group === group);
-  const waiting = runs.filter((run) => pendingRun(run) || run.state === 'waitingQuick');
-  if (runs.some((run) => run.state === 'running') || waiting.length && waiting.length < runs.length) return 'running';
-  if (!runs.length || waiting.length) return 'queued';
-  return runs.some((run) => run.state === 'failed') ? 'failed' : runs.some((run) => run.state === 'cancelled') ? 'cancelled' : 'done';
+  const done = runs.length > 0 && runs.every((run) => run.state === 'done');
+  if (round && groupSkip(round, group)) return 'skipped';
+  if (round?.state === 'interrupted' && !done) return 'interrupted';
+  if (round?.state === 'aborting' || round?.state === 'aborted') return 'aborted';
+  if (round?.state === 'running' && runs.some((run) => run.state === 'running')) return 'running';
+  if (done) return 'done';
+  if (!runs.length || runs.some((run) => pendingRun(run) || run.state === 'waitingQuick')) return 'queued';
+  return runs.some((run) => run.state === 'failed') ? 'failed' : 'cancelled';
 }

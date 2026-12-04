@@ -7113,6 +7113,10 @@ test('explorations: every field is checked and named, the same way from the cons
     [link('https://example.com/x', 'wiki'), /^links\[0\]\.kind must be one of commit, branch, package, report, artifact$/],
     [link('https://example.com/x', 'report', ''), /links\[0\]\.title/],
     [{ links: Array.from({ length: 21 }, () => ({ kind: 'report', title: 'r', url: 'https://example.com/r' })) }, /^links must be an array of up to 20/],
+    [{ title: 'Probe\u0000' }, /^title must not contain control characters or unpaired surrogates$/],
+    [{ summary: 'Half a pair \ud83d' }, /^summary must not contain control characters or unpaired surrogates$/],
+    [{ observations: [{ label: 'QPS\u0007', value: 1 }] }, /^observations\[0\]\.label must not contain control/],
+    [link('https://example.com/\u0001x'), /links\[0\]\.url/],
     [{ hypothesisId: 'h-missing' }, /^hypothesisId "h-missing" is not a hypothesis of this objective$/],
     [{ validationRefs: [{ cycle: 99, groupId: 'change' }] }, /^validationRefs\[0\]\.cycle 99 is not a cycle of this objective$/],
     [{ validationRefs: [{ cycle: round.n, groupId: 'nope' }] }, /^validationRefs\[0\]\.groupId "nope" is not a group of cycle 1$/],
@@ -7136,6 +7140,13 @@ test('explorations: every field is checked and named, the same way from the cons
   assert.deepEqual(edited.changed, ['method']);
   await same({ op: 'revise', id: a.exploration.id }, 400, /^Provide at least one of title, change, method, observations, outcome, summary, links, hypothesisId to revise$/);
   await same({ op: 'void', id: a.exploration.id, reason: ' ' }, 400, /^reason must be a string of 1–400 characters$/);
+  await same({ op: 'void', id: a.exploration.id, reason: 'Bad\u0000probe' }, 400, /^reason must not contain control characters or unpaired surrogates$/);
+  // Tab and line breaks stay allowed; an actor id past the host's 160 characters is refused before anything is read.
+  assert.equal((await viaTool({ op: 'revise', id: a.exploration.id, summary: 'Line one\n\tLine two' })).ok, true);
+  const longActor = `cat-${'x'.repeat(157)}`;
+  assert.equal((await f.http('POST', { op: 'stepMember', objective: o.id, k: 'goal', v: longActor, cats: [{ id: longActor, name: 'Long', model: 'm' }] })).status, 200);
+  const tooLong = await f.tool('explore', probeInput(), longActor, o.thread);
+  assert.deepEqual([tooLong.status, tooLong.error], [400, 'Actor id must be 1–160 characters without control characters']);
   await same({ op: 'link', id: a.exploration.id, validationRefs: [] }, 400, /^validationRefs must be a non-empty array/);
   // A voided record refuses every change the same way, even from its author.
   assert.equal((await viaConsole({ op: 'void', id: a.exploration.id, reason: 'Duplicate of the console record' })).status, 200);
@@ -7415,17 +7426,96 @@ test('explorations: a validation link names the group meant to test the probe an
   const i18n = async (lang) => parse(await readFile(new URL(`../console/i18n/${lang}.yaml`, import.meta.url), 'utf8')).exploration;
   const [zh, en] = await Promise.all([i18n('zh'), i18n('en')]);
   assert.deepEqual([zh.validatedBy, en.validatedBy], ['关联验证：第 {0} 周期 · 组 {1}', 'Validation link: cycle {0} · group {1}']);
-  assert.deepEqual(zh.validationState, { queued: '排队中', running: '运行中', done: '已完成', skipped: '跳过', failed: '失败', cancelled: '已取消' });
+  assert.deepEqual(zh.validationState, { queued: '排队中', running: '运行中', done: '已完成', skipped: '跳过', failed: '失败', cancelled: '已取消', interrupted: '中断，待恢复', aborted: '已中止' });
   assert.deepEqual(Object.keys(en.validationState), Object.keys(zh.validationState));
+  // The cycle's state comes first; only a run in progress in a running cycle is running.
   const runs = (...states) => states.map((state, i) => ({ group: 'g', seed: i, state }));
+  const retry = { group: 'g', seed: 9, state: 'failed', retryable: true };
   assert.deepEqual([
     validationState({ n: 2, state: 'planned', plan: { groups: [{ id: 'g' }] } }, 'g'),
-    validationState({ runs: runs('waitingQuick', 'queued') }, 'g'),
-    validationState({ runs: runs('done', 'queued') }, 'g'),
-    validationState({ runs: [...runs('done'), { group: 'g', state: 'failed', retryable: true }] }, 'g'),
-    validationState({ runs: runs('done', 'failed') }, 'g'),
-    validationState({ runs: runs('done', 'cancelled') }, 'g'),
-    validationState({ skipped: { g: { reason: 'Not needed' } }, runs: runs('skipped') }, 'g'),
-    validationState({ runs: runs('done', 'done') }, 'g'),
-  ], ['queued', 'queued', 'running', 'running', 'failed', 'cancelled', 'skipped', 'done']);
+    validationState({ state: 'running', runs: runs('waitingQuick', 'queued') }, 'g'),
+    validationState({ state: 'running', runs: runs('done', 'running') }, 'g'),
+    validationState({ state: 'running', runs: runs('done', 'queued') }, 'g'),
+    validationState({ state: 'running', runs: [...runs('done'), retry] }, 'g'),
+    validationState({ state: 'interrupted', runs: [...runs('done'), retry] }, 'g'),
+    validationState({ state: 'interrupted', runs: runs('done', 'done') }, 'g'),
+    validationState({ state: 'aborting', runs: runs('done', 'running') }, 'g'),
+    validationState({ state: 'aborted', runs: runs('done', 'cancelled') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'failed') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'cancelled') }, 'g'),
+    validationState({ state: 'interrupted', skipped: { g: { reason: 'Not needed' } }, runs: runs('skipped') }, 'g'),
+    validationState({ state: 'evaluating', runs: runs('done', 'done') }, 'g'),
+  ], ['queued', 'queued', 'running', 'queued', 'queued', 'interrupted', 'done', 'aborted', 'aborted', 'failed', 'cancelled', 'skipped', 'done']);
+});
+
+// Codex review of 6bccdb09: a void must spend only its own reserve, whatever legal reason and actor it carries.
+test('explorations: records filled to the budget can all be voided with the widest legal reason, actor and timestamp, and the shard stays under the host limit', async (t) => {
+  const { exploration, VOID_ROOM } = await import('../dist/explorations.js');
+  const { LIMIT } = await import('../dist/store.js');
+  const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  // Under the checks every accepted character takes at most 3 serialized bytes; the characters JSON escapes take 2.
+  const reason = '中'.repeat(400), widest = { by: '中'.repeat(160), owner: true }, latest = -Number.MAX_SAFE_INTEGER;
+  assert.ok(bytes('"\\\t\n\r'.repeat(80)) < bytes(reason));
+  // The reserve is exactly what the widest void adds to a record that already has a revision.
+  const probe = { objective: { id: 'obj-reserve' }, rounds: [], hypotheses: [] };
+  const one = exploration(probe, 'record', probeInput(), widest, 1).exploration;
+  assert.deepEqual(exploration(probe, 'revise', { id: one.id, outcome: 'falsified' }, widest, 2).changed, ['outcome']);
+  const before = bytes(probe.explorations[0]);
+  assert.equal(exploration(probe, 'void', { id: one.id, reason }, widest, latest).ok, true);
+  assert.equal(bytes(probe.explorations[0]) - before, VOID_ROOM);
+  // Legal records until the budget refuses one, then every record voided the widest way.
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  const d = { objective: { id: o.id }, rounds: [], hypotheses: [] }, shard = () => bytes({ objective: o.id, items: d.explorations });
+  let refused;
+  for (let i = 0; i < 2000 && !refused; i++) refused = exploration(d, 'record', probeInput({ summary: '"\\'.repeat(i % 4) }), widest, i).error;
+  assert.match(refused, /at their storage limit/);
+  assert.ok(d.explorations.length > 250, String(d.explorations.length));
+  for (const x of [...d.explorations]) assert.equal(exploration(d, 'void', { id: x.id, reason }, widest, latest).ok, true, `void ${x.no}`);
+  assert.ok(shard() <= LIMIT, String(shard()));
+  // Through the store too: a member's records filled to the budget, the last voids committed next to the fullest shard.
+  const author = { by: 'codex', member: true };
+  const stored = { objective: { id: o.id }, rounds: [], hypotheses: [] };
+  for (let i = 0; i < 2000; i++) if (exploration(stored, 'record', probeInput(), author, i).error) break;
+  const last = stored.explorations.slice(-3).map((x) => x.id);
+  for (const x of stored.explorations.slice(0, -3)) assert.equal(exploration(stored, 'void', { id: x.id, reason }, author, Date.now()).ok, true);
+  await retain(f.storage, ownerKey('owner'), (state) => { state.experiments[o.id].explorations = stored.explorations; });
+  for (const id of last) {
+    const voided = await f.tool('explore', { op: 'void', id, reason }, 'codex', o.thread);
+    assert.equal(voided.ok, true, JSON.stringify(voided));
+  }
+  const entries = await f.storage.list(), key = entries[ownerKey('owner')].value.shards.experiments[o.id].explorations;
+  assert.ok(bytes(entries[key].value) <= LIMIT);
+  assert.ok((await f.read()).experiments[o.id].explorations.every((x) => x.state === 'voided'));
+});
+
+// Codex review of 6bccdb09: one seed done, the next pending a retry after a stop is not "running".
+test('explorations: a link to a group whose cycle was interrupted reads 中断，待恢复 until the resumed group finishes', async (t) => {
+  const { parse } = await import('yaml');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await writeFile(join(f.project, 'simulate.mjs'), script.replace('if(config.holdForRelease) {', 'if(config.holdForRelease && Number(seed) === 23) {'));
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { holdForRelease: true }, control: true }], seeds: [17, 23] });
+  const probe = await f.tool('explore', probeInput(), 'codex', o.thread);
+  const link = async () => (await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' })).explorations[0].validations[0].state;
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.some((r) => r.seed === 23 && r.state === 'running'), 'second seed running');
+  assert.equal((await f.tool('explore', { op: 'link', id: probe.exploration.id, validationRefs: [{ cycle: 1, groupId: 'control' }] }, 'codex', o.thread)).ok, true);
+  const attempt = (await f.read()).experiments[o.id].rounds[0].runs.find((r) => r.seed === 23);
+  await until(() => readFile(join(attempt.directory, 'pid'), 'utf8').catch(() => ''), Boolean, 'second child process start');
+  assert.equal(await link(), 'running');
+  // The plugin stops during the second seed and starts again: the cycle is interrupted with one seed done.
+  await f.activation().stop();
+  await rm(join(f.project, 'active-run'), { recursive: true, force: true });
+  f.start();
+  await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}` });
+  const round = (await f.read()).experiments[o.id].rounds[0];
+  assert.deepEqual([round.state, round.runs.map((r) => [r.state, !!r.retryable])], ['interrupted', [['done', false], ['failed', true]]]);
+  assert.equal(await link(), 'interrupted');
+  const zh = parse(await readFile(new URL('../console/i18n/zh.yaml', import.meta.url), 'utf8')).exploration.validationState;
+  const en = parse(await readFile(new URL('../console/i18n/en.yaml', import.meta.url), 'utf8')).exploration.validationState;
+  assert.deepEqual([zh.interrupted, en.interrupted, zh.aborted, en.aborted], ['中断，待恢复', 'Interrupted, will resume', '已中止', 'Aborted']);
+  // Resumed, the group finishes and the link reads 已完成.
+  await writeFile(join(f.project, 'release-run'), 'yes');
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'resumed cycle settled');
+  assert.equal(await link(), 'done');
 });

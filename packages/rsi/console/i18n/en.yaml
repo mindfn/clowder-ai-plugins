@@ -1506,6 +1506,8 @@ exploration:
     skipped: Skipped
     failed: Failed
     cancelled: Cancelled
+    interrupted: Interrupted, will resume
+    aborted: Aborted
   edit: Edit
   void: Void
   related: Explorations
