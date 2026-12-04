@@ -4,7 +4,7 @@ import { createRuntime } from './runtime.js';
 import { invalidateProjects, mergeProjects, projectCatalog, threadProject, withLiveProjects } from './projects.js';
 import { isState, load, ownerKey, readState, record, update } from './store.js';
 import { canRebindThread, threadPicker } from './threads.js';
-import { exploreAction, operateAction, statusAction, toolAction } from './tools.js';
+import { exploreAction, exploreRead, operateAction, statusAction, toolAction } from './tools.js';
 import type { Data, Experiment, OwnerContext, RsiHost, ToolContext } from './types.js';
 export { ownerKey, readState } from './store.js';
 
@@ -122,6 +122,12 @@ export function createRsi(host: RsiHost) {
         const stored = await readState(host.storage, key, { readonly: true });
         if (!stored || !isState(stored.value)) return { error: 'No RSI objective for this owner', status: 404 };
         return statusAction(stored.value, input, ctx);
+      }
+      // Reading an exploration back stays out of the write path, like status: it never moves the root revision.
+      if (method === 'rsi.explore' && record(input) && input.op === 'get') {
+        const stored = await readState(host.storage, key, { readonly: true });
+        if (!stored || !isState(stored.value)) return { error: 'No RSI objective for this owner', status: 404 };
+        return exploreRead(stored.value, input, ctx);
       }
       if (!(await host.storage.get(key))) return { error: 'No RSI objective for this owner', status: 404 };
       const result = await update(host.storage, key, (state) => {

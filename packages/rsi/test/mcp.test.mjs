@@ -80,7 +80,7 @@ test('native RSI MCP server declares 9 flat strong-typed tools with zero oneOf a
   assert.deepEqual(versionTool.inputSchema.properties.order.enum, ['grouped', 'interleaved', 'balanced']);
   // Exploration records: one flat call per record; outcomes, link kinds and HTTPS-only links match the export shape.
   const explore = listRes.result.tools.find((t) => t.name === 'rsi_explore').inputSchema;
-  assert.deepEqual([explore.additionalProperties, explore.required, explore.properties.op.enum], [false, ['op'], ['record', 'revise', 'void', 'link']]);
+  assert.deepEqual([explore.additionalProperties, explore.required, explore.properties.op.enum], [false, ['op'], ['record', 'revise', 'void', 'link', 'get']]);
   assert.deepEqual(explore.properties.outcome.enum, ['falsified', 'promising', 'needs_validation']);
   assert.deepEqual(explore.properties.links.items.properties.kind.enum, ['commit', 'branch', 'package', 'report', 'artifact']);
   assert.equal(explore.properties.links.items.properties.url.pattern, '^https://');

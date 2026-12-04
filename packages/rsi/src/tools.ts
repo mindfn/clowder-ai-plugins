@@ -716,6 +716,18 @@ function projectStatus(d: Experiment, input: Data): Data {
   };
 }
 
+// Reading one exploration back in full: members and the delegated manager see what was recorded (readings, links,
+// validation links, revisions), not only the status index, without any write.
+export function exploreRead(state: RsiState, raw: Data, ctx: ToolContext): Data {
+  const d = findRealObjective(state, raw, ctx);
+  if (!d) return { error: text(raw?.objectiveId) ? `RSI objective ${JSON.stringify(raw.objectiveId)} not found` : 'No real RSI objective in this thread; pass objectiveId', status: 404 };
+  if (!memberOf(d, ctx.catId) && d.policy?.manager?.catId !== ctx.catId) return { error: 'Not an objective member', status: 403 };
+  const id = typeof raw?.id === 'string' ? raw.id.trim() : '';
+  if (!id) return { error: 'Provide the id of the exploration to get', status: 400 };
+  const x = (d.explorations || []).find((e: Data) => e.id === id);
+  return x ? { ok: true, exploration: structuredClone(x) } : { error: `Exploration ${JSON.stringify(id)} not found`, status: 404 };
+}
+
 // Exploration records (DESIGN §0.2 第 6 条): any member records in one call, in or across threads, without a turn, cycle or
 // confirmation; the author or the delegated manager edits. The console runs the same checks as the owner.
 export function exploreAction(state: RsiState, raw: Data, ctx: ToolContext, now: number): Data {

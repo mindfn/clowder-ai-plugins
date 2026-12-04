@@ -7526,3 +7526,22 @@ test('explorations: a link to a group whose cycle was interrupted reads 中断�
   await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'resumed cycle settled');
   assert.equal(await link(), 'done');
 });
+
+test('explorations: get reads one record back in full without writing; unknown ids, a missing id and outsiders are refused', async (t) => {
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }, { id: 'change', label: 'Bucketed', vars: { delta: 1 } }], seeds: [11, 23] });
+  const made = await f.tool('explore', probeInput({ method: '10-second closed loop', summary: 'Padding dropped',
+    observations: [{ label: 'Probe QPS', value: 1250, unit: 'req/s' }], links: [{ kind: 'commit', title: 'Bucketing', url: 'https://example.com/repo/commit/abc1234' }] }), 'codex', o.thread);
+  assert.equal(made.ok, true, JSON.stringify(made));
+  const revised = await f.tool('explore', { op: 'revise', id: made.exploration.id, outcome: 'falsified' }, 'codex', o.thread);
+  assert.equal(revised.ok, true, JSON.stringify(revised));
+  const root = async () => JSON.stringify(await f.host.storage.get(ownerKey('owner')));
+  const before = await root();
+  // Everything recorded comes back: readings, links, validation links and the revision history, not only the status index.
+  assert.deepEqual(await f.tool('explore', { op: 'get', id: made.exploration.id }, 'codex', o.thread), { ok: true, exploration: revised.exploration });
+  assert.equal(await root(), before, 'reading writes nothing');
+  assert.equal((await f.tool('explore', { op: 'get', id: 'exp-00000000' }, 'codex', o.thread)).status, 404);
+  assert.equal((await f.tool('explore', { op: 'get' }, 'codex', o.thread)).status, 400);
+  assert.equal((await f.tool('explore', { op: 'get', id: made.exploration.id }, 'stranger', o.thread)).status, 403);
+  assert.equal(await root(), before);
+});
