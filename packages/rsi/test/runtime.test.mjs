@@ -8277,7 +8277,68 @@ test('S5 r2 regression (Finding 1B E2E): auto confirmation preserves shared non-
   assert.equal(resLease.confirmation.status, 'confirmed');
   const adoptedLease = (await f.read()).experiments[oLease.id];
   assert.equal(adoptedLease.objective.currentVersion, 'v2');
+  assert.deepEqual(adoptedLease.versions.find((v) => v.id === 'v2').vars, { instances: 3, mode: 'source' });
   assert.equal(adoptedLease.versions.find((v) => v.id === 'v2').vars.lease, undefined);
+
+  // S5 r3 regression (Findings 1 & 2, custom tier): choosing "same" after adoption preserves C2's post-confirmation successor
+  // and runs C3 on the newly confirmed v2 default with fresh lease:'L3', reproducing the verified 260 score.
+  await decide(f, oLease);
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: oLease.id, vars: { lease: 'L3' } })).ok, true);
+  const c3Lease = await execute(f, oLease);
+  assert.equal(c3Lease.plan.questions, undefined);
+  const c3CtrlRun = c3Lease.runs.find((run) => c3Lease.plan.groups.find((g) => g.id === run.group)?.control);
+  assert.ok(c3CtrlRun, JSON.stringify(c3Lease.plan));
+  assert.equal(c3Lease.plan.groups.find((g) => g.control)?.version, 'v2');
+  assert.equal(c3CtrlRun.metrics.score, 260);
+});
+
+test('S5 r3 regression (Findings 1 & 2, default tier): adopting saves verified scientific vars, "same" runs C3 on new v2 default, and fresh v2 run reproduces score', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr-cat', name: 'Manager', handle: '@gemini' };
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const n=c.instances||1;const q=(c.mode==='source'?n*100:10);fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score:q}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: o.id, tier: 'confirm', seedCount: 1, cycleVars: { mode: 'source' },
+    questions: [{ id: 'q-inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'i2', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'i3', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'evaluating', 'r3 c1 done');
+  assert.equal((await report(f, o, 'keep')).confirmation.status, 'candidate');
+  await decide(f, o);
+  await execute(f, o);
+  const res = await report(f, o, 'keep');
+  assert.equal(res.confirmation.status, 'confirmed', JSON.stringify(res.confirmation));
+
+  const adopted = (await f.read()).experiments[o.id];
+  assert.equal(adopted.objective.currentVersion, 'v2');
+  assert.deepEqual(adopted.versions.find((v) => v.id === 'v2').vars, { instances: 3, mode: 'source' });
+
+  // Choosing "same" must NOT re-attach old questions onto the new control-only C3 plan.
+  await decide(f, o);
+  const c3Start = await f.http('POST', { op: 'runCycle', objective: o.id });
+  assert.equal(c3Start.status, 200, JSON.stringify(c3Start));
+  const c3 = (await until(f.read, (s) => s.experiments[o.id].rounds[2]?.state === 'evaluating', 'r3 c3 done')).experiments[o.id].rounds[2];
+  assert.equal(c3.plan.questions, undefined);
+  assert.equal(c3.plan.groups.find((g) => g.id === 'control')?.version, 'v2');
+  assert.equal(c3.runs.find((r) => r.group === 'control').metrics.score, 300);
+
+  // Conclude C3 and also verify a fresh submitGroups run of v2 with empty group vars reproduces 300.
+  await report(f, o, 'keep');
+  await decide(f, o);
+  const c4 = await f.tool('operate', {
+    op: 'submitGroups', objectiveId: o.id, tier: 'explore', seedCount: 1,
+    groups: [{ id: 'new-default', label: 'New default', version: 'v2', vars: {} }],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(c4.ok, true, JSON.stringify(c4));
+  const c4Done = (await until(f.read, (s) => s.experiments[o.id].rounds[3]?.state === 'evaluating', 'r3 c4 done')).experiments[o.id].rounds[3];
+  assert.equal(c4Done.runs.find((r) => r.group === 'new-default').metrics.score, 300);
 });
 
 test('explorations: get reads one record back in full without writing; unknown ids, a missing id and outsiders are refused', async (t) => {

@@ -59,9 +59,10 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
     const value = run.metrics?.[m.id];
     return typeof value !== 'number' || !Number.isFinite(value) || typeof m.threshold !== 'number' || (m.dir === 'up' ? value < m.threshold : value > m.threshold);
   }))) return null;
-  const vars = adoptedVars(version, group);
+  const baseVars = adoptedVars(version, group);
   // A one-cycle override must not silently replace the treatment being adopted.
-  if (Object.entries(round.plan.cycleVars || {}).some(([key,value]) => key in vars && fingerprint(value) !== fingerprint(vars[key]))) return null;
+  if (Object.entries(round.plan.cycleVars || {}).some(([key,value]) => key in baseVars && fingerprint(value) !== fingerprint(baseVars[key]))) return null;
+  const vars = adoptedVars(version, group, round, hasQuestions);
   const executionRevision = round.executionRevisions?.[versionId] ?? 0;
   const expected = plannedParameters({ ...executionVersion(version, executionRevision), vars }, { ...group, vars: {} }, round.plan);
   if (runs.some((run: Data) => run.parameters !== undefined && !parametersMatch(run.parameters, expected))) return null;
@@ -71,21 +72,39 @@ export function manualPromotionEvidence(d: Experiment, versionId: string, cycle?
 }
 
 // Effective version variables persisted on adoption: version defaults overlaid with the winning group's
-// overrides, leaving single-cycle leases/cycleVars scoped to their cycle.
-export function adoptedVars(version: Data | undefined, group: Data | undefined): Data {
-  return structuredClone({ ...(record(version?.vars) ? version.vars : {}), ...(record(group?.vars) ? group.vars : {}) });
+// overrides. For question-driven confirmation/adoption, also preserve shared non-resource scientific
+// variables from the verified cycle (while leaving per-cycle resource leases scoped to their cycle).
+export function adoptedVars(version: Data | undefined, group: Data | undefined, round?: Data, includeCycleScientific = false): Data {
+  const base = { ...(record(version?.vars) ? version.vars : {}), ...(record(group?.vars) ? group.vars : {}) };
+  if (!includeCycleScientific || !round?.plan) return structuredClone(base);
+  const resources = resourceKeys(round.plan);
+  const shared = scientific({
+    ...(record(round.plan.workloadVars) ? round.plan.workloadVars : {}),
+    ...(record(round.plan.cycleVars) ? round.plan.cycleVars : {}),
+  }, resources);
+  return structuredClone({ ...base, ...shared });
 }
 
 // Adoption promotes what the version will run now, not only what it ran then:
 // verify that the exact variables to be persisted, plus any file-backed config, still match the measured runs.
 export function adoptionConfigIssue(d: Experiment, version: Data, round: Data | undefined, group: Data | undefined,
-  nextVars: Data = adoptedVars(version, group)): string | null {
+  nextVars: Data = adoptedVars(version, group), requireSelfReproducible = false): string | null {
   if (!round || !group) return null;
   const runs = activeRuns(round).filter((run: Data) => run.group === group.id && run.state === 'done' && !run.error);
   if (!runs.length) return null;
   const adopted = { ...version, vars: nextVars };
   const frozenRev = round.frozenExecutionRevisions?.[version.id] ?? round.executionRevisions?.[version.id];
   const execVersion = executionVersion(adopted, frozenRev ?? version.revisions?.at(-1)?.rev);
+  if (requireSelfReproducible) {
+    const baseConfig = typeof execVersion.config === 'string'
+      ? readVersionConfigSync(d, version, execVersion)
+      : (record(execVersion.config) ? execVersion.config : {});
+    if (!baseConfig) return '目标版本的配置文件当前不可读或无法核实，不能采用；请重新验证后再采用';
+    const standaloneEffective = fingerprint(scientific({ ...baseConfig, ...nextVars }, resourceKeys(round.plan)));
+    if (runs.some((run: Data) => run.parameters?.format === 3 && run.parameters.effective !== standaloneEffective)) {
+      return '即将保存的默认版本配置无法独立复现实测条件，不能自动采用；请确认所有非资源科学变量已纳入版本配置';
+    }
+  }
   if (typeof execVersion.config === 'string') {
     const baseConfig = readVersionConfigSync(d, version, execVersion);
     if (!baseConfig) return '目标版本的配置文件当前不可读或无法核实，不能采用；请重新验证后再采用';

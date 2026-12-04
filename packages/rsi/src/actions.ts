@@ -47,13 +47,15 @@ function dispatchDecision(state: RsiState, d: Experiment, round: Data, now: numb
   // Legacy untyped decisions continue confirming a winner; an explicit typed direction starts its own experiment.
   if (round.decision.pick === 'same' || d.candidate && round.decision.pick === 'direction' && !direction?.kind) {
     // A same decision accepts the already prepared successor. It cannot replace the
-    // plan after an explicit cohort, whether it is still held or Step 5 has submitted it.
-    if (!d.candidate && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
-      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
+    // plan after an explicit cohort, nor overwrite a post-confirmation successor already prepared by conclude().
+    const settledConfirmation = ['confirmed', 'rejected'].includes(round.confirmation?.status || round.report?.confirmation?.status) && !!d.upcoming;
+    if (!d.candidate && !settledConfirmation && !round.plan.explicitSeeds && d.upcoming?.requiresExplicitPlan !== 'explicitSeeds') {
+      const { reservedSeeds: _dropReserved, explicitSeeds: _dropExplicitSeeds, requiresExplicitPlan: _dropReq, cycleVars: _dropCycleVars, workloadVars: _dropWorkloadVars, dataBlocks: _dropDataBlocks, rerunOf: _dropRerunOf, variablePrediction: _dropPrediction, slotsAA: _dropSlotsAA, slotPolicy: _dropSlotPolicy, frozen: _dropFrozen, ...basePlan } = round.plan;
       const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
+      const { questions: _dropQuestions, ...controlBasePlan } = basePlan;
       d.upcoming = d.policy.tiers
         ? { ...basePlan, groups: stripAppendedGroups(round.skipped ? activeGroups(round) : basePlan.groups), seeds: basePlan.tierRule?.seedPolicy === 'fixed' ? [...basePlan.seeds] : freshSeeds(d, basePlan.seeds.length) }
-        : { ...basePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
+        : { ...controlBasePlan, tier: 'confirm', skipControl: false, seeds: freshSeeds(d, confirmSeedCount), groups: [controlGroup(d)] };
     }
     const hypothesisIds = decideHypotheses(d, round, now);
     if (d.upcoming && d.upcoming.hypothesisIds === undefined && hypothesisIds.length) d.upcoming.hypothesisIds = hypothesisIds;
@@ -1099,8 +1101,15 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (candidateWorkload) {
         return { error: `候选版本 ${candidate.version} 在第 ${candidate.cycle} 周期与参照组${candidateWorkload}，不能采用；请在同一负载下复验。`, status: 409 };
       }
+      const requestedQuestionId = body.questionId === undefined
+        ? undefined
+        : (typeof body.questionId === 'string' && body.questionId.trim() ? body.questionId.trim() : null);
+      if (requestedQuestionId === null) return { error: 'questionId must be a non-empty string', status: 400 };
+      if (isCandidatePromote && requestedQuestionId && candidate?.evidence?.questionId !== requestedQuestionId) {
+        return { error: `候选版本 ${candidate.version} 的胜出证据不属于问题 ${requestedQuestionId}`, status: 409 };
+      }
       const manual = !isCandidatePromote && version.status === 'proposed'
-        ? manualPromotionEvidence(d, version.id, body.cycle, body.group, typeof body.questionId === 'string' ? body.questionId.trim() || undefined : undefined) : null;
+        ? manualPromotionEvidence(d, version.id, body.cycle, body.group, requestedQuestionId) : null;
       if (!isCandidatePromote && version.status !== 'confirmed') {
         if (!manual || !note) {
           return { error: 'Proposed adoption requires note and an unambiguous tested cycle/group with attributable keep evidence after any negative conclusion', status: 409 };
@@ -1112,17 +1121,17 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         const plan = { ...selected?.plan, tier: top.id, groups: [candidate], hypothesisIds: selected?.hypothesisIds, scenario: selected?.scenario };
         if (!tierEvidence(d, plan, top.id, undefined, selected ? activeRuns(selected) : undefined).length) return { error: 'Adoption requires completed highest-tier evidence for this candidate', status: 409 };
       }
-      const candidateVars = isCandidatePromote ? adoptedVars(version, candidate) : undefined;
+      const candidateRound = isCandidatePromote ? d.rounds.find((r: Data) => r.n === candidate.cycle) : undefined;
+      const candidateVars = isCandidatePromote ? adoptedVars(version, candidate, candidateRound, !!candidate?.evidence?.questionId) : undefined;
       if (isCandidatePromote) {
-        const selected = d.rounds.find((r: Data) => r.n === candidate.cycle);
-        const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === candidate.id) || candidate;
-        const drift = adoptionConfigIssue(d, version, selected, sourceGroup, candidateVars);
+        const sourceGroup = candidateRound?.plan?.groups?.find((g: Data) => g.id === candidate.id) || candidate;
+        const drift = adoptionConfigIssue(d, version, candidateRound, sourceGroup, candidateVars, !!candidate?.evidence?.questionId);
         if (drift) return { error: drift, status: 409 };
       }
       if (manual) {
         const selected = d.rounds.find((r: Data) => r.n === manual.source.cycle);
         const sourceGroup = selected?.plan?.groups?.find((g: Data) => g.id === manual.source.group);
-        const drift = adoptionConfigIssue(d, version, selected, sourceGroup, manual.vars);
+        const drift = adoptionConfigIssue(d, version, selected, sourceGroup, manual.vars, !!manual.source.questionId);
         if (drift) return { error: drift, status: 409 };
       }
       if (manual) {
@@ -1152,7 +1161,10 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       if (d.upcoming) {
         delete d.upcoming.cycleVars;
         delete d.upcoming.workloadVars;
-        const rest = (d.upcoming.groups || []).filter((g: Data) => !g.control && g.id !== 'control' && !(g.confirm && (g.version === requestedId || g.version === candidate?.version)));
+        if (isCandidatePromote && candidate?.evidence?.questionId) delete d.upcoming.questions;
+        const rest = (d.upcoming.groups || []).filter((g: Data) => !g.control && g.id !== 'control'
+          && !(g.confirm && (g.version === requestedId || g.version === candidate?.version))
+          && !(isCandidatePromote && candidate?.evidence?.reference && g.id === candidate.evidence.reference));
         if (!d.upcoming.rerunOf) d.upcoming.groups = [controlGroup(d), ...rest];
       }
       const lastRound = d.rounds.at(-1);

@@ -894,7 +894,7 @@ export function operateAction(state: RsiState, raw: Data, ctx: ToolContext, now:
     return act(state, { ...input, op, objective: d.objective.id, actorCatId: ctx.catId }, query, now, actor);
   }
   if (op === 'promote') {
-    return act(state, { op: 'promote', objective: d.objective.id, version: input.version, cycle: input.cycle, group: input.group, note: input.note }, query, now, actor);
+    return act(state, { op: 'promote', objective: d.objective.id, version: input.version, cycle: input.cycle, group: input.group, questionId: input.questionId, note: input.note }, query, now, actor);
   }
   return act(state, { op, objective: d.objective.id, ...(input.n !== undefined ? { n: input.n } : {}) }, query, now, actor);
 }

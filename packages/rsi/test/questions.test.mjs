@@ -12,6 +12,7 @@ import { executionParameters, fingerprint, measurementOf } from '../dist/paramet
 import { manualPromotionEvidence } from '../dist/promotion.js';
 import { historicalNewRuleAssessment } from '../dist/questions.js';
 import { tierEvidence } from '../dist/tiers.js';
+import { operateAction } from '../dist/tools.js';
 import { RSI_MCP_TOOLS } from '../dist/mcp-server.js';
 import { versionRevisionSync } from '../dist/versions.js';
 import { viewModel } from '../dist/views.js';
@@ -628,4 +629,40 @@ test('S5 r2 regression (Finding 2B unit): requireControl appendGroups blocks unc
     ],
   }, 'manager', 'cat-mgr', 1150);
   assert.equal(goodAppend.ok, true, JSON.stringify(goodAppend));
+});
+
+test('S5 r3 regression (Finding 3 unit): delegated operateAction promote honors explicit questionId and rejects mismatched question with 409', (t) => {
+  const { state, d } = makeRealState(t);
+  const res = submitGroups(state, d, {
+    tier: 'confirm',
+    questions: [
+      { id: 'q-inst', label: '64t 实例数：3 对 2', key: 'instances', reference: 2 },
+      { id: 'q-ver', label: '2048t 版本：v2 对 v1', key: 'version', reference: 'v1' },
+    ],
+    groups: [
+      { id: 'v1-64-i2', label: 'v1 64t 2实例', version: 'v1', vars: { instances: 2, tokens: 64 }, comparison: { dataset: '64 token' } },
+      { id: 'v1-64-i3', label: 'v1 64t 3实例', version: 'v1', vars: { instances: 3, tokens: 64 }, comparison: { dataset: '64 token' } },
+      { id: 'v1-2k', label: 'v1 2048t', version: 'v1', vars: { instances: 2, tokens: 2048 }, comparison: { dataset: '2048 token' } },
+      { id: 'v2-2k', label: 'v2 2048t', version: 'v2', vars: { instances: 2, tokens: 2048 }, comparison: { dataset: '2048 token' } },
+    ],
+    seeds: [1],
+  }, '墨墨', 'cat-mgr', 1000);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  finishRuns(d, d.rounds[0], { 'v1-64-i2': 100, 'v1-64-i3': 160, 'v1-2k': 200, 'v2-2k': 310 }, 1100);
+  d.rounds[0].state = 'evaluating';
+  assert.equal(conclude(state, d, {
+    cycle: 1, verdict: 'keep', findings: ['两条问题均出现胜出'],
+    options: [{ k: 'k1', title: '继续', why: '两路都有效' }],
+  }, 1200).ok, true);
+
+  const baseReq = { op: 'promote', objectiveId: d.objective.id, version: 'v2', cycle: 1, group: 'v2-2k', note: 'Explicit question adoption' };
+  const wrong = operateAction(state, { ...baseReq, questionId: 'q-inst' }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1300);
+  assert.equal(wrong.status, 409, JSON.stringify(wrong));
+  assert.equal(d.objective.currentVersion, 'v1');
+
+  const right = operateAction(state, { ...baseReq, questionId: 'q-ver' }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1310);
+  assert.equal(right.ok, true, JSON.stringify(right));
+  const promoted = d.versions.find((v) => v.id === d.objective.currentVersion);
+  assert.equal(promoted.promotedFrom.questionId, 'q-ver');
+  assert.equal(promoted.promotedFrom.reference, 'v1-2k');
 });

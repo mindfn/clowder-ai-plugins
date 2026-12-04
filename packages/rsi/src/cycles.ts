@@ -1936,8 +1936,8 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     const group = round.plan.groups.find((g: Data) => g.confirm && g.version === candidate.version && JSON.stringify(g.vars) === JSON.stringify(candidate.vars));
     const source = d.rounds.find((r: Data) => r.n === candidate.cycle), sourceGroup = source?.plan?.groups?.find((g: Data) => g.id === candidate.id);
     const baseVersion = d.versions.find((v: Data) => v.id === candidate.version);
-    const nextVars = adoptedVars(baseVersion, candidate);
     const evRef = candidate.evidence?.questionId && candidate.evidence?.reference ? candidate.evidence : null;
+    const nextVars = adoptedVars(baseVersion, candidate, round, !!evRef);
     const expectedRefId = evRef?.reference || 'control';
     const refGroup = round.plan.groups.find((g: Data) => g.id === expectedRefId);
     const confirmPair = evRef && Array.isArray(compared.evidence)
@@ -1945,7 +1945,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       : null;
     // A re-test that is not comparable here, or not on the candidate's own workload, says nothing either way.
     const workload = group ? compared.groups.find((g: Data) => g.group === group.id)?.workload || (source ? workloadChange(source, sourceGroup, round, group) : null) : null;
-    const configDrift = !workload && group && baseVersion ? adoptionConfigIssue(d, baseVersion, round, group, nextVars) : null;
+    const configDrift = !workload && group && baseVersion ? adoptionConfigIssue(d, baseVersion, round, group, nextVars, !!evRef) : null;
     const conditionDrift = evRef ? confirmationConditionIssue(d, source, round, candidate, group, refGroup) : null;
     const pairReason = confirmPair?.conditionDrift || confirmPair?.workload || confirmPair?.diffReason || null;
     const reason = workload || configDrift || conditionDrift || pairReason;
