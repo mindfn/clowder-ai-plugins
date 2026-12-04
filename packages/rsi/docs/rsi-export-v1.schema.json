@@ -1,0 +1,427 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "official.rsi export v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sourceId", "objectiveId", "sourceRevision"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "sourceId": { "$ref": "#/$defs/id" },
+    "objectiveId": { "$ref": "#/$defs/id" },
+    "sourceRevision": { "$ref": "#/$defs/positiveInteger" },
+    "index": { "$ref": "#/$defs/index" },
+    "facts": { "oneOf": [{ "$ref": "#/$defs/cycle" }, { "$ref": "#/$defs/exploration" }] },
+    "assessment": { "oneOf": [{ "$ref": "#/$defs/assessment" }, { "type": "null" }] },
+    "report": { "oneOf": [{ "$ref": "#/$defs/report" }, { "type": "null" }] },
+    "adoptionDecisions": { "type": "array", "items": { "$ref": "#/$defs/adoptionDecision" } }
+  },
+  "oneOf": [
+    {
+      "required": ["index"],
+      "properties": { "facts": false, "assessment": false, "report": false, "adoptionDecisions": false }
+    },
+    {
+      "required": ["facts", "assessment", "report", "adoptionDecisions"],
+      "properties": { "index": false }
+    }
+  ],
+  "if": { "required": ["facts"], "properties": { "facts": { "properties": { "kind": { "const": "exploration" } } } } },
+  "then": {
+    "properties": {
+      "assessment": { "type": "null" },
+      "report": { "type": "null" },
+      "adoptionDecisions": { "maxItems": 0 }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "positiveInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cycles", "explorations", "adoptionSequence"],
+      "properties": {
+        "cycles": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cycle", "revision"],
+            "properties": {
+              "cycle": { "$ref": "#/$defs/positiveInteger" },
+              "revision": { "$ref": "#/$defs/positiveInteger" }
+            }
+          }
+        },
+        "explorations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["explorationId", "revision"],
+            "properties": {
+              "explorationId": { "$ref": "#/$defs/id" },
+              "revision": { "$ref": "#/$defs/positiveInteger" }
+            }
+          }
+        },
+        "adoptionSequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+      }
+    },
+    "armNo": { "oneOf": [{ "$ref": "#/$defs/positiveInteger" }, { "type": "null" }] },
+    "time": { "type": "string", "format": "date-time" },
+    "direction": { "enum": ["up", "down"] },
+    "axisValue": { "type": ["number", "string"] },
+    "values": { "type": "object", "additionalProperties": { "type": "number" } },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "title", "url"],
+        "properties": {
+          "kind": { "enum": ["commit", "branch", "package", "report", "artifact"] },
+          "title": { "type": "string" },
+          "url": { "type": "string", "format": "uri", "pattern": "^https://" }
+        }
+      }
+    },
+    "exploration": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "explorationId", "explorationNo", "hypothesisId", "recordedAt", "evidenceClass", "title", "change", "state", "outcome", "summary", "links", "validationRefs"],
+      "properties": {
+        "kind": { "const": "exploration" },
+        "explorationId": { "$ref": "#/$defs/id" },
+        "explorationNo": { "$ref": "#/$defs/positiveInteger" },
+        "hypothesisId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "recordedAt": { "$ref": "#/$defs/time" },
+        "evidenceClass": { "const": "exploratory" },
+        "title": { "type": "string" },
+        "change": { "type": "string" },
+        "method": { "type": "string" },
+        "state": { "enum": ["active", "voided"] },
+        "outcome": { "enum": ["falsified", "promising", "needs_validation"] },
+        "summary": { "type": "string" },
+        "observations": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "value", "unit"],
+            "properties": {
+              "label": { "type": "string" },
+              "value": { "type": "number" },
+              "unit": { "type": "string" }
+            }
+          }
+        },
+        "links": { "$ref": "#/$defs/links" },
+        "validationRefs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/sourceRow" } }
+      }
+    },
+    "cycle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "cycle", "phase", "metricScale", "questions", "groups"],
+      "properties": {
+        "kind": { "const": "cycle" },
+        "cycle": { "$ref": "#/$defs/positiveInteger" },
+        "phase": { "enum": ["planned", "running", "evaluating", "done", "aborting", "aborted", "interrupted", "repairing", "repaired"] },
+        "tier": { "$ref": "#/$defs/id" },
+        "startedAt": { "$ref": "#/$defs/time" },
+        "endedAt": { "$ref": "#/$defs/time" },
+        "metricScale": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "metrics", "curves"],
+          "properties": {
+            "version": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+            "metrics": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key", "label", "unit", "direction"],
+                "properties": {
+                  "key": { "$ref": "#/$defs/id" },
+                  "label": { "type": "string" },
+                  "unit": { "type": "string" },
+                  "direction": { "$ref": "#/$defs/direction" }
+                }
+              }
+            },
+            "curves": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["tableId", "axisLabel", "axisUnit"],
+                "properties": {
+                  "tableId": { "$ref": "#/$defs/id" },
+                  "axisLabel": { "type": "string" },
+                  "axisUnit": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "questions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["questionId", "text", "variedKeys"],
+            "properties": {
+              "questionId": { "$ref": "#/$defs/id" },
+              "text": { "type": "string" },
+              "variedKeys": { "type": "array", "items": { "$ref": "#/$defs/id" } }
+            }
+          }
+        },
+        "groups": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/group" } }
+      }
+    },
+    "sourceRow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cycle", "groupId"],
+      "properties": {
+        "cycle": { "$ref": "#/$defs/positiveInteger" },
+        "groupId": { "$ref": "#/$defs/id" },
+        "armNo": { "$ref": "#/$defs/armNo" }
+      }
+    },
+    "group": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groupId", "armNo", "name", "versionId", "role", "labels", "state", "runs"],
+      "properties": {
+        "groupId": { "$ref": "#/$defs/id" },
+        "armNo": { "$ref": "#/$defs/armNo" },
+        "name": { "type": "string" },
+        "versionId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "role": { "enum": ["control", "baseline", "experiment"] },
+        "labels": { "type": "object", "additionalProperties": { "type": ["string", "number", "boolean"] } },
+        "method": { "type": "string" },
+        "state": { "enum": ["queued", "running", "done", "failed", "interrupted", "aborted", "skipped", "reference"] },
+        "statusReason": { "type": "string" },
+        "unpairedAppend": { "type": "boolean" },
+        "reference": { "$ref": "#/$defs/sourceRow" },
+        "runs": { "type": "array", "items": { "$ref": "#/$defs/run" } },
+        "links": { "$ref": "#/$defs/links" }
+      },
+      "if": { "properties": { "state": { "const": "reference" } } },
+      "then": { "required": ["reference"], "properties": { "runs": { "maxItems": 0 } } },
+      "else": { "properties": { "reference": false } }
+    },
+    "run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runId", "seed", "state", "metrics", "curves"],
+      "properties": {
+        "runId": { "$ref": "#/$defs/id" },
+        "seed": { "type": "integer" },
+        "state": { "enum": ["queued", "running", "done", "failed", "interrupted", "aborted", "skipped"] },
+        "startedAt": { "$ref": "#/$defs/time" },
+        "endedAt": { "$ref": "#/$defs/time" },
+        "statusReason": { "type": "string" },
+        "evidenceEligible": { "type": ["boolean", "null"] },
+        "fingerprintSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "metrics": { "$ref": "#/$defs/values" },
+        "curves": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["tableId", "points"],
+            "properties": {
+              "tableId": { "$ref": "#/$defs/id" },
+              "points": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["at", "values"],
+                  "properties": { "at": { "$ref": "#/$defs/axisValue" }, "values": { "$ref": "#/$defs/values" } }
+                }
+              }
+            }
+          }
+        },
+        "links": { "$ref": "#/$defs/links" }
+      }
+    },
+    "assessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["groups", "comparisons"],
+      "properties": {
+        "delivery": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["version", "revision", "tableId", "best", "limits", "readouts"],
+          "properties": {
+            "version": { "$ref": "#/$defs/id" },
+            "revision": { "$ref": "#/$defs/positiveInteger" },
+            "tableId": { "$ref": "#/$defs/id" },
+            "best": { "$ref": "#/$defs/id" },
+            "limits": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/limit" } },
+            "readouts": { "type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+            "revisedAt": { "$ref": "#/$defs/time" },
+            "revisionReason": { "type": "string" }
+          }
+        },
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["groupId", "keyMetrics", "selectedPoints", "guardrails"],
+            "properties": {
+              "groupId": { "$ref": "#/$defs/id" },
+              "keyMetrics": { "type": "array", "items": { "$ref": "#/$defs/stat" } },
+              "selectedPoints": { "type": "array", "items": { "$ref": "#/$defs/selectedPoint" } },
+              "guardrails": { "type": "array", "items": { "$ref": "#/$defs/guardrail" } }
+            }
+          }
+        },
+        "comparisons": { "type": "array", "items": { "$ref": "#/$defs/comparison" } }
+      }
+    },
+    "limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metricKey", "direction", "threshold"],
+      "properties": {
+        "metricKey": { "$ref": "#/$defs/id" },
+        "direction": { "$ref": "#/$defs/direction" },
+        "threshold": { "type": "number" }
+      }
+    },
+    "stat": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metricKey", "n", "mean", "sd"],
+      "properties": {
+        "metricKey": { "$ref": "#/$defs/id" },
+        "n": { "type": "integer", "minimum": 0 },
+        "mean": { "type": ["number", "null"] },
+        "sd": { "type": ["number", "null"], "minimum": 0 }
+      },
+      "allOf": [
+        { "if": { "properties": { "n": { "const": 0 } } }, "then": { "properties": { "mean": { "type": "null" } } }, "else": { "properties": { "mean": { "type": "number" } } } },
+        { "if": { "properties": { "n": { "maximum": 1 } } }, "then": { "properties": { "sd": { "type": "null" } } }, "else": { "properties": { "sd": { "type": "number" } } } }
+      ]
+    },
+    "selectedPoint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seed", "runId", "status"],
+      "properties": {
+        "seed": { "type": "integer" },
+        "runId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "status": { "enum": ["measured", "missing-curve", "missing-points", "outside-limits", "pending", "failed", "skipped", "no-evidence"] },
+        "at": { "$ref": "#/$defs/axisValue" },
+        "values": { "$ref": "#/$defs/values" },
+        "missing": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["at", "metricKeys"],
+            "properties": {
+              "at": { "$ref": "#/$defs/axisValue" },
+              "metricKeys": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/id" } }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "const": "measured" } } },
+          "then": { "required": ["at", "values"], "properties": { "runId": { "$ref": "#/$defs/id" } } },
+          "else": { "properties": { "at": false, "values": false } }
+        },
+        {
+          "if": { "properties": { "status": { "const": "missing-points" } } },
+          "then": { "required": ["missing"] },
+          "else": { "properties": { "missing": false } }
+        }
+      ]
+    },
+    "guardrail": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metricKey", "direction", "threshold", "value", "status"],
+      "properties": {
+        "metricKey": { "$ref": "#/$defs/id" },
+        "direction": { "$ref": "#/$defs/direction" },
+        "threshold": { "type": "number" },
+        "value": { "type": ["number", "null"] },
+        "status": { "enum": ["passed", "failed", "missing"] },
+        "runId": { "$ref": "#/$defs/id" }
+      },
+      "if": { "properties": { "status": { "const": "missing" } } },
+      "then": { "properties": { "value": { "type": "null" } } },
+      "else": { "properties": { "value": { "type": "number" } } }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["questionId", "groupId", "reference", "metricKey", "delta", "kind", "beatsReference", "evidenceEligible"],
+      "properties": {
+        "questionId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "groupId": { "$ref": "#/$defs/id" },
+        "reference": { "oneOf": [{ "$ref": "#/$defs/sourceRow" }, { "type": "null" }] },
+        "metricKey": { "$ref": "#/$defs/id" },
+        "delta": { "type": ["number", "null"] },
+        "kind": { "enum": ["same_cycle_measured", "cross_cycle_reference", "not_comparable"] },
+        "beatsReference": { "type": ["boolean", "null"] },
+        "evidenceEligible": { "type": "boolean" },
+        "reason": { "type": "string" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "not_comparable" } } },
+          "then": { "required": ["reason"], "properties": { "delta": { "type": "null" } } },
+          "else": { "properties": { "reference": { "$ref": "#/$defs/sourceRow" }, "delta": { "type": "number" } } }
+        },
+        {
+          "if": { "properties": { "kind": { "enum": ["cross_cycle_reference", "not_comparable"] } } },
+          "then": { "properties": { "beatsReference": { "type": "null" }, "evidenceEligible": { "const": false } } }
+        }
+      ]
+    },
+    "report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["recordedAt", "verdict", "summary", "assessmentAtReport"],
+      "properties": {
+        "recordedAt": { "oneOf": [{ "$ref": "#/$defs/time" }, { "type": "null" }] },
+        "verdict": { "enum": ["keep", "tune", "rollback", "insufficient", "baseline", "sunset"] },
+        "summary": { "type": "string" },
+        "assessmentAtReport": { "oneOf": [{ "$ref": "#/$defs/assessment" }, { "type": "null" }] },
+        "links": { "$ref": "#/$defs/links" }
+      }
+    },
+    "adoptionDecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decisionId", "sequence", "decidedAt", "mode", "sourceGroupId", "adoptedVersionId", "adoptedVersionParentId", "previousVersionId"],
+      "properties": {
+        "decisionId": { "$ref": "#/$defs/id" },
+        "sequence": { "$ref": "#/$defs/positiveInteger" },
+        "decidedAt": { "$ref": "#/$defs/time" },
+        "mode": { "enum": ["automatic_confirmation", "manual_adoption"] },
+        "sourceGroupId": { "$ref": "#/$defs/id" },
+        "adoptedVersionId": { "$ref": "#/$defs/id" },
+        "adoptedVersionParentId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+        "previousVersionId": { "$ref": "#/$defs/id" }
+      }
+    }
+  }
+}

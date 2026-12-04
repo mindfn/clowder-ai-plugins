@@ -17,6 +17,7 @@ import type { Data, Experiment, PrepItem, RsiState, Section, ToolContext } from 
 import { cycleDataNodes, parseDataBlocks } from './structured-data.js';
 import { platform } from 'node:os';
 import { executionVersion } from './versions.js';
+import { exploration, explorationBrief } from './explorations.js';
 
 const fields = ['preflight', 'submit', 'get', 'cancel', 'collect', 'analyze'];
 export function executorInput(input: Data): boolean {
@@ -161,14 +162,14 @@ function stampGovernance(round: Data, d: Experiment, catId: string, changes: Dat
 }
 
 const structured = (v: unknown) => { if (typeof v !== 'string' || !/^\s*[[{]/.test(v)) return v; try { return JSON.parse(v); } catch { return v; } };
+const memberOf = (d: Experiment, catId: string) => d.members.some((m) => m.catId === catId)
+  || Object.values<Data>(d.stepMembers || {}).some((m) => m?.catId === catId);
 
 export function toolAction(state: RsiState, method: string, raw: Data, ctx: ToolContext, now: number): Data {
   const input: Data = Object.fromEntries(Object.entries(raw || {}).map(([k, v]) => [k, structured(v)]));
   const d = Object.values(state.experiments).find((d) => d.objective.thread === ctx.threadId);
   if (!d?.objective.projectPath) return { error: 'No real RSI objective in this thread', status: 404 };
-  const isObjectiveMember = d.members.some((m) => m.catId === ctx.catId)
-    || Object.values<Data>(d.stepMembers || {}).some((m) => m?.catId === ctx.catId);
-  if (!isObjectiveMember) {
+  if (!memberOf(d, ctx.catId)) {
     if (method === 'rsi.propose') {
       const cycle = Number(input.cycle), round = d.rounds.find((r: Data) => r.n === cycle);
       if (round?.analysis?.turns?.[ctx.catId] === ctx.invocationId) {
@@ -635,6 +636,7 @@ function projectStatus(d: Experiment, input: Data): Data {
       change: brief ? clipTitle(v.change || '', 80, v.id) : (v.change || ''),
     };
   };
+  const explorations = (d.explorations || []).map(explorationBrief);
   const closeoutReport = d.objective.state === 'done'
     ? (d.closeoutReport || buildCloseoutReport(d, d.objective.stopReason?.at || Date.now(), d.objective.stopReason?.by || 'RSI'))
     : null;
@@ -671,6 +673,8 @@ function projectStatus(d: Experiment, input: Data): Data {
       active,
       versionsTotal: d.versions.length,
       versions: visibleVersions.map((v: Data) => mapVersion(v, true)),
+      explorationsTotal: explorations.length,
+      explorations: explorations.slice(-1),
       round: briefRound,
     };
   }
@@ -738,8 +742,22 @@ function projectStatus(d: Experiment, input: Data): Data {
     upcoming: d.upcoming || null,
     versionsTotal: d.versions.length,
     versions: visibleVersions.map((v: Data) => mapVersion(v, false)),
+    explorationsTotal: explorations.length,
+    explorations,
     round,
   };
+}
+
+// Exploration records (DESIGN §0.2 第 6 条): any member records in one call, in or across threads, without a turn, cycle or
+// confirmation; the author or the delegated manager edits. The console runs the same checks as the owner.
+export function exploreAction(state: RsiState, raw: Data, ctx: ToolContext, now: number): Data {
+  // Only the list fields may arrive as JSON text; a title or summary that starts with "[" stays text.
+  const input: Data = { ...raw, ...Object.fromEntries(['observations', 'links', 'validationRefs'].filter((k) => raw?.[k] !== undefined).map((k) => [k, structured(raw[k])])) };
+  const d = findRealObjective(state, input, ctx);
+  if (!d) return { error: text(input.objectiveId) ? `RSI objective ${JSON.stringify(input.objectiveId)} not found` : 'No real RSI objective in this thread; pass objectiveId', status: 404 };
+  const member = memberOf(d, ctx.catId), manager = d.policy?.manager?.catId === ctx.catId;
+  if (!member && !manager) return { error: 'Not an objective member', status: 403 };
+  return exploration(d, input.op, input, { by: ctx.catId, member, manager }, now);
 }
 
 const DELEGATED_OPS = new Set([

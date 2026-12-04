@@ -51,6 +51,8 @@ export interface Experiment extends Data {
   steps?: Partial<Record<Section, InitStep>>;
   exec?: Partial<Record<Section, InitExecution>>;
   seq?: number;
+  // Exploration records in recording order (explorations.ts); never read by comparisons, candidates or adoption.
+  explorations?: Data[];
 }
 
 export interface OutboxEntry extends Data {

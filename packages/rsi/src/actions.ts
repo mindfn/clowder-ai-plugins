@@ -8,6 +8,7 @@ import { canRebindThread, threadBindingIssue } from './threads.js';
 import { briefInput, parseBrief } from './brief.js';
 import { adoptedVars, adoptionConfigIssue, manualPromotionEvidence } from './promotion.js';
 import { decideHypotheses, editHypothesis, hypothesisRefreshState } from './hypotheses.js';
+import { exploration } from './explorations.js';
 import { tierEvidence, tiersOf } from './tiers.js';
 import { randomUUID } from 'node:crypto';
 import { short, signed } from './cycles.js';
@@ -75,6 +76,8 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
   const id = selected(state, body, query), o = summaryOf(state, id), d = state.experiments[id];
   switch (body.op) {
     case 'hypothesis': return d ? editHypothesis(d, body, actor, now) : { error: 'Experiment not found', status: 404 };
+    // The owner may record, revise, void or link any exploration; rsi_explore runs the same checks for members.
+    case 'exploration': return d?.objective.projectPath ? exploration(d, body.action, body, { by: actor, owner: true }, now) : { error: 'Real experimental objective not found', status: 404 };
     case 'brief': {
       if (!d) return { error: 'Experiment not found', status: 404 };
       const update = parseBrief(briefInput(body), d.objective.brief);

@@ -9,8 +9,8 @@ export const isState = (value: unknown): value is RsiState => record(value) && A
 
 // Host caps each storage value at 1 MiB. An owner's state is sharded across multiple keys under one atomic root manifest
 // (`rsi:<b64>`): root keeps lightweight metadata/outbox/index (~40 KB), while each experiment (`:e:`), each closed cycle
-// (`:r:`), built-in demo details (`:d:`), and each non-empty project library (`:l:`) live in their own keys. Unchanged
-// shards are reused across writes without rewriting; root CAS is the sole commit fence.
+// (`:r:`), each experiment's exploration records (`:x:`), built-in demo details (`:d:`), and each non-empty project library
+// (`:l:`) live in their own keys. Unchanged shards are reused across writes without rewriting; root CAS is the sole commit fence.
 export const LIMIT = 1024 * 1024, LOG_KEEP = 2000, CLOSED_LOG_KEEP = 400, ARCHIVED_LOG_KEEP = 120, AGENT_KEEP = 24 * 3600_000, MAX_MESSAGES = 60, MAX_HISTORY_REVS = 5, GC_GRACE_MS = 60_000;
 export const clip = (value: string) => value.length <= LOG_KEEP ? value : `${value.slice(0, LOG_KEEP / 4)}\n…\n${value.slice(-(LOG_KEEP * 3) / 4)}`;
 // What a cycle's library note keeps of its conclusion: the verdict, the confirmation and each group's mean of the main metric.
@@ -68,7 +68,8 @@ export const isOwnerKey = (key: string) => key.startsWith('rsi:') && !key.includ
 interface ShardManifest {
   details?: string;
   library: Record<string, string>;
-  experiments: Record<string, { key: string; rounds: Record<string, string> }>;
+  // explorations: the experiment's exploration records, kept apart so they never take the room its cycles need.
+  experiments: Record<string, { key: string; rounds: Record<string, string>; explorations?: string }>;
 }
 
 interface ShardedRoot extends Data {
@@ -111,6 +112,7 @@ function referencedShardKeys(shards: ShardManifest | undefined): Set<string> {
   for (const exp of Object.values(shards.experiments || {})) {
     keys.add(exp.key);
     for (const rk of Object.values(exp.rounds || {})) keys.add(rk);
+    if (exp.explorations) keys.add(exp.explorations);
   }
   return keys;
 }
@@ -139,7 +141,9 @@ function buildShardedState(
             ? values.get(meta.rounds[String(r.__roundRef)]) as Data
             : r)
       : rawExp.rounds;
-    experiments[expId] = { ...rawExp, ...(rounds !== undefined ? { rounds } : {}) };
+    // Records written before they had a shard are still inline in rawExp; the next write moves them.
+    const explorations = meta.explorations ? (values.get(meta.explorations) as Data)?.items : undefined;
+    experiments[expId] = { ...rawExp, ...(rounds !== undefined ? { rounds } : {}), ...(Array.isArray(explorations) ? { explorations } : {}) };
   }
   const { sharded: _s, seq: _q, shards: _m, gc: _g, ...meta } = root;
   const state = { ...meta, details, library, experiments } as RsiState;
@@ -294,9 +298,12 @@ async function commitSharded(
       roundMap[rk] = planShard(prevExp?.rounds?.[rk], `${key}:r:${shortId(expId)}:${rk}:${tag}`, r);
       return { __roundRef: r.n };
     });
-    const expBody = { ...exp, rounds: compactRounds };
+    const { explorations, ...rest } = exp;
+    const expBody = { ...rest, rounds: compactRounds };
     const expKey = planShard(prevExp?.key, `${key}:e:${shortId(expId)}:${tag}`, expBody);
-    nextShards.experiments[expId] = { key: expKey, rounds: roundMap };
+    const explorationKey = explorations?.length
+      ? planShard(prevExp?.explorations, `${key}:x:${shortId(expId)}:${tag}`, { objective: expId, items: explorations }) : undefined;
+    nextShards.experiments[expId] = { key: expKey, rounds: roundMap, ...(explorationKey ? { explorations: explorationKey } : {}) };
   }
 
   const now = Date.now();

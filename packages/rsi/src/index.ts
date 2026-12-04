@@ -20,6 +20,7 @@ export default {
             'rsi.propose': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.propose', input, ctx),
             'rsi.status': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.status', input, ctx),
             'rsi.operate': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.operate', input, ctx),
+            'rsi.explore': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.explore', input, ctx),
             'rsi.tick': () => handle.tick(),
             'rsi.delivery': (input: unknown) => handle.deliver(input),
           },

@@ -4,7 +4,7 @@ import { createRuntime } from './runtime.js';
 import { invalidateProjects, mergeProjects, projectCatalog, threadProject, withLiveProjects } from './projects.js';
 import { isState, load, ownerKey, readState, record, update } from './store.js';
 import { canRebindThread, threadPicker } from './threads.js';
-import { findRealObjective, operateAction, statusAction, toolAction } from './tools.js';
+import { exploreAction, findRealObjective, operateAction, statusAction, toolAction } from './tools.js';
 import type { Data, Experiment, OwnerContext, RsiHost, ToolContext } from './types.js';
 export { ownerKey, readState } from './store.js';
 
@@ -184,6 +184,7 @@ export function createRsi(host: RsiHost) {
           : input;
         const result = method === 'rsi.operate'
           ? operateAction(state, effectiveInput as Data, ctx, Date.now())
+          : method === 'rsi.explore' ? exploreAction(state, input, ctx, Date.now())
           : toolAction(state, method, effectiveInput as Data, ctx, Date.now());
         const resolvedAppendCycle = typeof result.previousCycle === 'number'
           ? result.previousCycle

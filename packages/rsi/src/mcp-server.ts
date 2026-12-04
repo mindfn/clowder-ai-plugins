@@ -375,6 +375,48 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       },
     },
   },
+  {
+    name: 'rsi_explore',
+    method: 'rsi.explore',
+    description:
+      '登记探索记录：十秒级探针、临时原型、快速证伪，或对话里已跑出的结果（外部导入）。一次调用一条，不走执行器、不开周期、不升版本、无需确认，评估项暂停时也可登记。读数一律标「探索读数，未经 RSI 测量」，永不进入差值、胜负、候选、晋升或采用，也不能在结论、讨论、报告里引用；正式结论只引用周期读数。op=record 新建（必填 title/change/outcome）；revise 按 id 只改传入的字段；void 按 id 作废（必填 reason，作废后不能再改，记录不删除）；link 按 id 关联用来正式验证它的周期与组（只表示关联，不代表已验证）。评估项成员都可登记；修改、作废、关联限作者或委托负责人。文本不可含控制字符（制表符与换行除外）。线程内可省略 objectiveId，跨线程传完整 ID。',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['op'],
+      properties: {
+        op: { type: 'string', enum: ['record', 'revise', 'void', 'link'], description: 'record 新建；revise 修改；void 作废；link 关联验证周期与组。' },
+        objectiveId: { type: 'string', minLength: 1, description: '可选评估项 ID（跨线程时传入完整 ID）。' },
+        id: { type: 'string', minLength: 1, description: 'revise / void / link 的记录 ID（record 返回的 exploration.id，或 rsi_status 的 explorations[].id）。' },
+        title: { type: 'string', minLength: 1, maxLength: 120, description: '一句话标题。' },
+        change: { type: 'string', minLength: 1, maxLength: 400, description: '改了什么，一句话；提交或分支放进 links。' },
+        method: { type: 'string', maxLength: 400, description: '可选：怎么测的。' },
+        observations: {
+          type: 'array', maxItems: 20, description: '可选读数，每项写标签、数值、单位（单位可省略）。只作展示，未经 RSI 测量。',
+          items: { type: 'object', additionalProperties: false, required: ['label', 'value'], properties: {
+            label: { type: 'string', minLength: 1, maxLength: 60 }, value: { type: 'number' }, unit: { type: 'string', maxLength: 20 },
+          } },
+        },
+        outcome: { type: 'string', enum: ['falsified', 'promising', 'needs_validation'], description: '结论：falsified 证伪 / promising 有希望 / needs_validation 待正式验证。' },
+        summary: { type: 'string', maxLength: 1000, description: '可选说明。' },
+        links: {
+          type: 'array', maxItems: 20, description: '可选证据链接（提交、分支、制品包、报告、制品），只收 HTTPS。',
+          items: { type: 'object', additionalProperties: false, required: ['kind', 'title', 'url'], properties: {
+            kind: { type: 'string', enum: ['commit', 'branch', 'package', 'report', 'artifact'] },
+            title: { type: 'string', minLength: 1, maxLength: 120 }, url: { type: 'string', pattern: '^https://', maxLength: 2048 },
+          } },
+        },
+        hypothesisId: { type: ['string', 'null'], description: '可选关联假设 ID；revise 传 null 取消关联。' },
+        reason: { type: 'string', minLength: 1, maxLength: 400, description: 'void 必填：作废原因。' },
+        validationRefs: {
+          type: 'array', minItems: 1, description: 'link 必填（record 可选）：用来正式验证这条探索的周期号与该周期计划里的组 ID；只表示关联，页面按该组运行记录显示排队中、运行中、已完成等状态。',
+          items: { type: 'object', additionalProperties: false, required: ['cycle', 'groupId'], properties: {
+            cycle: { type: 'integer', minimum: 1 }, groupId: { type: 'string', minLength: 1 },
+          } },
+        },
+      },
+    },
+  },
 ];
 
 const TOOL_BY_NAME = new Map<string, RsiMcpToolDef>();
