@@ -3,18 +3,29 @@
   "title": "official.rsi export v1",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schemaVersion", "sourceId", "objectiveId", "sourceRevision", "facts", "assessment", "report", "adoptionDecisions"],
+  "required": ["schemaVersion", "sourceId", "objectiveId", "sourceRevision"],
   "properties": {
     "schemaVersion": { "const": 1 },
     "sourceId": { "$ref": "#/$defs/id" },
     "objectiveId": { "$ref": "#/$defs/id" },
     "sourceRevision": { "$ref": "#/$defs/positiveInteger" },
+    "index": { "$ref": "#/$defs/index" },
     "facts": { "oneOf": [{ "$ref": "#/$defs/cycle" }, { "$ref": "#/$defs/exploration" }] },
     "assessment": { "oneOf": [{ "$ref": "#/$defs/assessment" }, { "type": "null" }] },
     "report": { "oneOf": [{ "$ref": "#/$defs/report" }, { "type": "null" }] },
     "adoptionDecisions": { "type": "array", "items": { "$ref": "#/$defs/adoptionDecision" } }
   },
-  "if": { "properties": { "facts": { "properties": { "kind": { "const": "exploration" } } } } },
+  "oneOf": [
+    {
+      "required": ["index"],
+      "properties": { "facts": false, "assessment": false, "report": false, "adoptionDecisions": false }
+    },
+    {
+      "required": ["facts", "assessment", "report", "adoptionDecisions"],
+      "properties": { "index": false }
+    }
+  ],
+  "if": { "required": ["facts"], "properties": { "facts": { "properties": { "kind": { "const": "exploration" } } } } },
   "then": {
     "properties": {
       "assessment": { "type": "null" },
@@ -25,6 +36,40 @@
   "$defs": {
     "id": { "type": "string", "minLength": 1, "maxLength": 256 },
     "positiveInteger": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cycles", "explorations", "adoptionSequence"],
+      "properties": {
+        "cycles": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["cycle", "revision"],
+            "properties": {
+              "cycle": { "$ref": "#/$defs/positiveInteger" },
+              "revision": { "$ref": "#/$defs/positiveInteger" }
+            }
+          }
+        },
+        "explorations": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["explorationId", "revision"],
+            "properties": {
+              "explorationId": { "$ref": "#/$defs/id" },
+              "revision": { "$ref": "#/$defs/positiveInteger" }
+            }
+          }
+        },
+        "adoptionSequence": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+      }
+    },
     "armNo": { "oneOf": [{ "$ref": "#/$defs/positiveInteger" }, { "type": "null" }] },
     "time": { "type": "string", "format": "date-time" },
     "direction": { "enum": ["up", "down"] },
@@ -37,7 +82,7 @@
         "additionalProperties": false,
         "required": ["kind", "title", "url"],
         "properties": {
-          "kind": { "enum": ["commit", "package", "report", "artifact"] },
+          "kind": { "enum": ["commit", "branch", "package", "report", "artifact"] },
           "title": { "type": "string" },
           "url": { "type": "string", "format": "uri", "pattern": "^https://" }
         }
@@ -46,15 +91,18 @@
     "exploration": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["kind", "explorationId", "hypothesisId", "recordedAt", "evidenceClass", "title", "change", "outcome", "summary", "links"],
+      "required": ["kind", "explorationId", "explorationNo", "hypothesisId", "recordedAt", "evidenceClass", "title", "change", "state", "outcome", "summary", "links", "validationRefs"],
       "properties": {
         "kind": { "const": "exploration" },
         "explorationId": { "$ref": "#/$defs/id" },
-        "hypothesisId": { "$ref": "#/$defs/id" },
+        "explorationNo": { "$ref": "#/$defs/positiveInteger" },
+        "hypothesisId": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
         "recordedAt": { "$ref": "#/$defs/time" },
         "evidenceClass": { "const": "exploratory" },
         "title": { "type": "string" },
         "change": { "type": "string" },
+        "method": { "type": "string" },
+        "state": { "enum": ["active", "voided"] },
         "outcome": { "enum": ["falsified", "promising", "needs_validation"] },
         "summary": { "type": "string" },
         "observations": {
@@ -70,7 +118,8 @@
             }
           }
         },
-        "links": { "$ref": "#/$defs/links" }
+        "links": { "$ref": "#/$defs/links" },
+        "validationRefs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/sourceRow" } }
       }
     },
     "cycle": {

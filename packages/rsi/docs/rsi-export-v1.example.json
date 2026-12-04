@@ -7,11 +7,14 @@
     "facts": {
       "kind": "exploration",
       "explorationId": "explore-001",
+      "explorationNo": 7,
       "hypothesisId": "hyp-queue-padding",
       "recordedAt": "2026-12-03T06:00:00Z",
       "evidenceClass": "exploratory",
       "title": "队列填充探针",
       "change": "按输入长度分桶",
+      "method": "十秒闭环探针",
+      "state": "active",
       "outcome": "promising",
       "summary": "短探针显示填充量下降，待用正式配对验证端到端吞吐。",
       "observations": [
@@ -19,7 +22,8 @@
       ],
       "links": [
         {"kind": "report", "title": "探索记录", "url": "https://example.com/rsi-demo/probe"}
-      ]
+      ],
+      "validationRefs": []
     },
     "assessment": null,
     "report": null,
@@ -584,5 +588,16 @@
         "previousVersionId": "v1"
       }
     ]
+  },
+  {
+    "schemaVersion": 1,
+    "sourceId": "rsi-demo-publisher",
+    "objectiveId": "obj-demo-throughput",
+    "sourceRevision": 43,
+    "index": {
+      "cycles": [{"cycle": 7, "revision": 43}],
+      "explorations": [{"explorationId": "explore-001", "revision": 41}],
+      "adoptionSequence": 8
+    }
   }
 ]
