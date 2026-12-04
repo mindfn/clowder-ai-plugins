@@ -15,6 +15,7 @@ import { projectOf, todoOf, cardsOf, libraryOf, tracesOf, runsOf, objectiveData,
 import { formatPolicy, maxRunsText, nextScheduledRuns, policiesOf, scheduleForm, scheduleSummary, timeRange, validatePolicy } from './schedule.js';
 import { analystsOf, buildCloseoutReport, canGovernPreparation, canStageSkippedRerun, resolveRsiParent, short, signed, testedVersion } from './cycles.js';
 import { buildComparisonTable, roundMetrics, roundMetricVersion } from './compare.js';
+import { historicalNewRuleAssessment } from './questions.js';
 
 const tc = (key: string, ...args: unknown[]) => ({ t: key, args });
 
@@ -477,7 +478,11 @@ function exp(): any {
       cmpStats: S.rsiCmpStats,
       cmpView: S.rsiCmpView,
     });
+    const newRule = historicalNewRuleAssessment(d, r);
     return { seeds: r.plan.seeds.length, single: r.plan.seeds.length === 1, metrics, table, group: conf?.group, version: conf?.version,
+      ...(report.compare?.questions ? { questions: report.compare.questions } : {}),
+      ...(report.compare?.sideBySide ? { sideBySide: report.compare.sideBySide } : {}),
+      ...(newRule ? { newRule } : {}),
       result: conf ? conf.status : !report.compare.groups ? '' : groups.length < 2 ? 'baseline' : !report.compare.comparable ? 'incomparable' : 'none',
       // The difference the stepper shows: that of the best group that beats the control; none when no group does.
       lead: winners.length ? metrics[0].items.find((x: Data) => x.id === winners[0].id)!.delta : null };

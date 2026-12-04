@@ -1241,5 +1241,27 @@ export function formatComparisonMarkdown(d: Experiment, round: Data): string {
     lines.push('');
     lines.push(table.guardSummary.text);
   }
+  const qList: Data[] = Array.isArray(round.report?.compare?.questions) ? round.report.compare.questions : [];
+  if (qList.length) {
+    lines.push('', '**本轮问题对比**');
+    for (const q of qList) {
+      const title = q.label || `${q.key}（参照 ${String(q.reference)}）`;
+      if (q.blocked) {
+        lines.push(`- ${title}：${q.reason}`);
+        continue;
+      }
+      if (!q.pairs?.length) {
+        lines.push(`- ${title}：无可比组`);
+        continue;
+      }
+      for (const p of q.pairs) {
+        const deltaText = typeof p.delta === 'number' ? signed(p.delta) : '—';
+        const status = p.beats ? '胜出'
+          : p.crossCycleReference ? '跨周期参考'
+          : p.workload || p.diffReason || p.missingReference?.description || (p.unpaired ? '未配对' : '未胜出');
+        lines.push(`- ${title} · ${p.group} vs ${p.reference || '缺失参照'}：Δ=${deltaText}（${status}）`);
+      }
+    }
+  }
   return lines.join('\n');
 }

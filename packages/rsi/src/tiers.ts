@@ -106,12 +106,16 @@ export function tierEvidence(d: Experiment, plan: Data, sourceTier: string, rule
     if (!groups.every((g: Data) => r.plan.seeds.every((seed: number) => runs.some((run: Data) => run.group === g.id && run.seed === seed && run.state === 'done' && run.evidence === true)))) return false;
     if (!sliceGuardsPass(metrics, r, runs)) return false;
     const candidates = groups.filter((g: Data) => !g.control && g.id !== 'control' && g.role !== 'baseline' && !isReusedGroup(g) && !isAppendedUnpaired(r, g));
+    const hasQuestions = Array.isArray(r.plan?.questions) && r.plan.questions.length > 0;
     const hasControl = groups.some((g: Data) => g.control || g.id === 'control');
     // A whole-cycle verdict only identifies an arm in a single-arm screen. With
-    // control, use the plugin's per-arm criterion; never borrow a control or peer's win.
-    const qualified = candidates.filter((g: Data) => hasControl
-      ? gatedCompare(r)?.groups?.some((c: Data) => c.group === g.id && c.eligible === true && c.beatsControl === true)
-      : candidates.length === 1 && r.plan.tierRule.requireControl === false);
+    // questions or control, use the plugin's per-arm criterion; never borrow a control or peer's win.
+    const gated = gatedCompare(r);
+    const qualified = candidates.filter((g: Data) => hasQuestions
+      ? gated?.evidence?.some((e: Data) => e.group === g.id && e.eligible === true && e.beats === true && !e.crossCycleReference)
+      : hasControl
+        ? gated?.groups?.some((c: Data) => c.group === g.id && c.eligible === true && c.beatsControl === true)
+        : candidates.length === 1 && r.plan.tierRule.requireControl === false);
     const targetRound = actualRuns
       ? { plan, runs: actualRuns.map((run: Data) => ({ ...run, state: run.state ?? 'done', error: run.error ?? null })) }
       : { plan };

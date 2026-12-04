@@ -7955,6 +7955,67 @@ test('explorations: a link to a group whose cycle was interrupted reads 中断�
   assert.equal(await link(), 'done');
 });
 
+test('S5: end-to-end multi-question cycle via MCP rsi_operate/rsi_task/rsi_conclude isolates blocked workload question and records explicit candidate evidence', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, {
+    groups: [{ id: 'control', label: 'Control', vars: {}, control: true }],
+    seeds: [1],
+  });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr-cat', name: '墨墨', handle: '@gemini' };
+    d.executor.workloadVars = ['tokens'];
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const q=(c.tokens||64)+(c.instances||1)*100;fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score:q}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+
+  // Submit 3 groups with 1 valid question (instances: 3 vs 2 on 64 token) + 1 blocked workload question (dataset).
+  const sub = await f.tool('operate', {
+    op: 'submitGroups',
+    objectiveId: o.id,
+    tier: 'confirm',
+    questions: [
+      { id: 'q-inst', label: '实例数 3 对 2', key: 'instances', reference: 2 },
+      { id: 'q-bad-ds', label: '跨测试集非法问题', key: 'dataset', reference: '64 token' },
+    ],
+    groups: [
+      { id: 'i2-64', label: '2实例 64t', version: 'v1', vars: { instances: 2, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 1' } },
+      { id: 'i3-64', label: '3实例 64t', version: 'v1', vars: { instances: 3, tokens: 64 }, comparison: { dataset: '64 token' }, notes: { memo: '备注 2' } },
+      { id: 'i3-locomo', label: '3实例 LoCoMo', version: 'v1', vars: { instances: 3, tokens: 512 }, comparison: { dataset: 'LoCoMo' } },
+    ],
+    seeds: [11],
+  }, 'mgr-cat', 'infra-thread');
+  assert.equal(sub.ok, true, JSON.stringify(sub));
+  assert.equal(sub.cycle, 1);
+
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'evaluating', 'S5 cycle finished');
+
+  // Evaluator claims cycle 1 via rsi_task and inspects per-question comparison.
+  const task = await f.tool('task', { cycle: 1 }, 'cat-b5ddoo9l', o.thread, 'eval-s5');
+  const cmp = task.evaluate.comparison;
+  assert.equal(cmp.questions.length, 2);
+  assert.equal(cmp.questions.find((q) => q.id === 'q-bad-ds').blocked, true);
+  assert.match(cmp.questions.find((q) => q.id === 'q-bad-ds').reason, /不同测试集是不同负载/);
+  const qInst = cmp.questions.find((q) => q.id === 'q-inst');
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-64').delta, 100);
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-64').beats, true);
+  assert.equal(qInst.pairs.find((p) => p.group === 'i3-locomo').delta, null);
+  assert.match(qInst.pairs.find((p) => p.group === 'i3-locomo').workload, /不同负载，不比较/);
+
+  // Conclude with explicit candidate evidence -> elects i3-64 with provenance { questionId, group, reference }.
+  const conc = await f.tool('conclude', {
+    cycle: 1,
+    verdict: 'keep',
+    findings: ['64 token 下 3 实例相比 2 实例提升 +100，LoCoMo 不同负载未配对。'],
+    candidate: { group: 'i3-64', questionId: 'q-inst', reference: 'i2-64' },
+    options: [{ k: 'confirm-i3', title: '确认 3 实例', why: '同负载显著提升' }],
+  }, 'cat-b5ddoo9l', o.thread, 'eval-s5');
+  assert.equal(conc.ok, true, JSON.stringify(conc));
+  const saved = (await f.read()).experiments[o.id];
+  assert.equal(saved.candidate.id, 'i3-64');
+  assert.deepEqual(saved.candidate.evidence, { questionId: 'q-inst', group: 'i3-64', reference: 'i2-64' });
+});
+
 test('explorations: get reads one record back in full without writing; unknown ids, a missing id and outsiders are refused', async (t) => {
   const f = await fixture(t), o = await f.create({ repair: '0' });
   await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }, { id: 'change', label: 'Bucketed', vars: { delta: 1 } }], seeds: [11, 23] });

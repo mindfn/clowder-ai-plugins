@@ -1100,7 +1100,7 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
         return { error: `候选版本 ${candidate.version} 在第 ${candidate.cycle} 周期与参照组${candidateWorkload}，不能采用；请在同一负载下复验。`, status: 409 };
       }
       const manual = !isCandidatePromote && version.status === 'proposed'
-        ? manualPromotionEvidence(d, version.id, body.cycle, body.group) : null;
+        ? manualPromotionEvidence(d, version.id, body.cycle, body.group, typeof body.questionId === 'string' ? body.questionId.trim() || undefined : undefined) : null;
       if (!isCandidatePromote && version.status !== 'confirmed') {
         if (!manual || !note) {
           return { error: 'Proposed adoption requires note and an unambiguous tested cycle/group with attributable keep evidence after any negative conclusion', status: 409 };

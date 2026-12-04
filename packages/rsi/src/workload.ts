@@ -104,7 +104,12 @@ export function workloadChange(from: Data, fromGroup: Data | undefined, to: Data
 // A candidate is evidence only if the arm it was elected from was comparable with its own cycle's reference.
 export function candidateSourceIssue(d: Data, candidate: Data | undefined): string | null {
   const source = candidate && d.rounds?.find((r: Data) => r.n === candidate.cycle);
-  return source ? workloadMismatch(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id), referenceOf(source)) : null;
+  if (!source) return null;
+  const group = source.plan?.groups?.find((g: Data) => g.id === candidate.id);
+  const ref = candidate?.evidence?.reference
+    ? source.plan?.groups?.find((g: Data) => g.id === candidate.evidence.reference)
+    : referenceOf(source);
+  return workloadMismatch(source, group, ref);
 }
 
 // The group a cycle's whole-round comparison was measured against.
@@ -117,16 +122,44 @@ export function referenceOf(round: Data, compare: Data | undefined = round?.repo
 // written before it existed can neither elect a candidate nor count for tiers, hypotheses or
 // adoption. It returns a copy; stored reports keep what was recorded, including absolute readings.
 export function gateCompare(round: Data, compare: Data): Data {
-  if (!Array.isArray(compare.groups)) return compare;
-  const reference = referenceOf(round, compare);
+  const planGroups: Data[] = round?.plan?.groups || [];
+  const byId = new Map<string, Data>(planGroups.map((g) => [g.id, g]));
   let changed = false;
-  const groups = compare.groups.map((entry: Data) => {
-    const reason = workloadMismatch(round, round.plan?.groups?.find((g: Data) => g.id === entry.group), reference);
-    if (!reason) return entry;
+
+  const gatePair = (pair: Data): Data => {
+    if (!pair?.reference) return pair;
+    const reason = workloadMismatch(round, byId.get(pair.group), byId.get(pair.reference));
+    if (!reason) return pair;
     changed = true;
-    return { ...entry, delta: null, eligible: false, beatsControl: false, workload: reason };
-  });
-  return changed ? { ...compare, groups } : compare;
+    return { ...pair, delta: null, eligible: false, beats: false, comparable: false, workload: reason };
+  };
+
+  let groups = compare.groups;
+  if (Array.isArray(compare.groups)) {
+    const reference = referenceOf(round, compare);
+    groups = compare.groups.map((entry: Data) => {
+      const ref = entry.reference ? byId.get(entry.reference) : reference;
+      const reason = workloadMismatch(round, byId.get(entry.group), ref);
+      if (!reason) return entry;
+      changed = true;
+      return { ...entry, delta: null, eligible: false, beatsControl: false, workload: reason };
+    });
+  }
+
+  let evidence = compare.evidence;
+  if (Array.isArray(compare.evidence)) {
+    evidence = compare.evidence.map(gatePair);
+  }
+
+  let questions = compare.questions;
+  if (Array.isArray(compare.questions)) {
+    questions = compare.questions.map((q: Data) => Array.isArray(q.pairs) ? { ...q, pairs: q.pairs.map(gatePair) } : q);
+  }
+
+  const comparable = changed && Array.isArray(evidence)
+    ? evidence.some((e: Data) => e.comparable)
+    : compare.comparable;
+  return changed ? { ...compare, comparable, ...(groups ? { groups } : {}), ...(evidence ? { evidence } : {}), ...(questions ? { questions } : {}) } : compare;
 }
 
 export const gatedCompare = (round: Data): Data | undefined => round?.report?.compare ? gateCompare(round, round.report.compare) : undefined;

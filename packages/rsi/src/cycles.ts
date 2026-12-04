@@ -16,6 +16,7 @@ import { insideWindow, windowEnd, windowStart } from './schedule.js';
 import { groupNeed, slotPlanIssue, slotPolicy } from './slots.js';
 import { cycleResult, record, text } from './store.js';
 import { inheritExecutionRevision } from './versions.js';
+import { buildSideBySide, evaluateQuestions, hasQuestionReferenceInPlan, normalizeQuestions, validGroupNotes, validQuestions } from './questions.js';
 import type { Data, Experiment, RsiState } from './types.js';
 
 export const RUN_ORDERS = ['grouped', 'interleaved', 'balanced'] as const;
@@ -45,12 +46,14 @@ export function validPlan(plan: unknown): plan is Data {
     && validQuick(plan.quick)
     && !parseDataBlocks(plan.dataBlocks).error
     && validComparisonScope(plan.comparison)
+    && validQuestions(plan.questions)
     && (plan.workloadVars === undefined || record(plan.workloadVars))
     && (plan.explicitSeeds === undefined || typeof plan.explicitSeeds === 'boolean')
     && (plan.slotsAA === undefined || ['solo', 'parallel'].includes(plan.slotsAA))
     && plan.groups.every((g: unknown) => record(g) && text(g.id) && /^[a-zA-Z0-9_-]+$/.test(g.id) && text(g.label) && record(g.vars ?? g.overrides)
       && (g.role === undefined || g.role === 'baseline') && validComparisonScope(g.comparison)
       && (g.method === undefined || text(g.method) && g.method.trim().length <= 240)
+      && validGroupNotes(g.notes)
       && validReuseRef(g.reuse)
       && (g.slots === undefined || Number.isSafeInteger(g.slots) && g.slots >= 1 && g.slots <= 64))
     && plan.groups.some((g: Data) => !g.reuse)
@@ -105,9 +108,10 @@ export function controlGroup(d: Experiment): Data {
 // without using cycleVars (which holds single-round leases/resources and gates requireCycleVars).
 function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group: Data, tier: string, seeds: number[]): Data {
   const { appended: _dropAppended, ...cleanGroup } = group;
+  const { questions: _dropQuestions, ...cleanBase } = basePlan;
   const source = d.rounds.find((r: Data) => r.n === candidate.cycle);
-  if (!source) return { ...basePlan, tier, skipControl: false, groups: [controlGroup(d), { ...cleanGroup, control: false, confirm: true }], seeds };
-  const { comparison: _cyclePlan, workloadVars: _oldWorkloadVars, ...plan } = basePlan;
+  if (!source) return { ...cleanBase, tier, skipControl: false, groups: [controlGroup(d), { ...cleanGroup, control: false, confirm: true }], seeds };
+  const { comparison: _cyclePlan, workloadVars: _oldWorkloadVars, ...plan } = cleanBase;
   const inherit = ({ comparison: _own, appended: _app, ...rest }: Data): Data => rest;
   const { dataset, spec, vars } = workloadOf(source, source.plan?.groups?.find((g: Data) => g.id === candidate.id) || cleanGroup);
   const workload = Object.fromEntries(Object.entries({ dataset, spec }).filter(([, value]) => value));
@@ -419,6 +423,7 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
     if (raw.slots !== undefined && !(Number.isSafeInteger(raw.slots) && raw.slots >= 1 && raw.slots <= 64)) return { error: `Invalid slots on group ${id}`, status: 400 };
     if (raw.method !== undefined && (!text(raw.method) || raw.method.trim().length > 240)) return { error: `Invalid method on group ${id}`, status: 400 };
     if (raw.comparison !== undefined && !validComparisonScope(raw.comparison)) return { error: `Invalid comparison on group ${id}`, status: 400 };
+    if (raw.notes !== undefined && !validGroupNotes(raw.notes)) return { error: `Invalid notes on group ${id}`, status: 400 };
     if (!validReuseRef(raw.reuse)) return { error: `Invalid reuse reference on group ${id}: expected { cycle, group }`, status: 400 };
     const comparison = raw.comparison !== undefined ? structuredClone(raw.comparison) : base.comparison;
     const method = raw.method !== undefined ? raw.method.trim() : base.method;
@@ -437,6 +442,7 @@ function normalizeSubmittedGroups(d: Experiment, rawGroups: unknown): { groups: 
       confirm: !!raw.confirm,
       ...(comparison ? { comparison } : {}),
       ...(method ? { method } : {}),
+      ...(raw.notes !== undefined ? { notes: structuredClone(raw.notes) } : {}),
       ...(raw.role ? { role: raw.role } : {}),
       ...(raw.slots !== undefined ? { slots: raw.slots } : {}),
       ...(raw.reuse ? { reuse: { cycle: Number(raw.reuse.cycle), group: String(raw.reuse.group).trim() } } : {}),
@@ -534,6 +540,7 @@ function submitPayloadSignature(input: Data): string {
     tier: input.tier ?? null,
     cycleVars: input.cycleVars ?? null,
     comparison: input.comparison ?? null,
+    questions: input.questions ?? null,
     scenario: input.scenario ?? null,
     hypothesisIds: input.hypothesisIds ?? null,
     quick: input.quick ?? null,
@@ -602,18 +609,23 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
   if (!groups.some((g) => !g.reuse)) {
     return { error: '每个周期至少有一组实际运行，不能全部为引用组', status: 400 };
   }
-  if (tier.requireControl && !hasSameCycleControl) {
-    if (groups.some((g) => g.id === 'control')) {
-      return { error: '该层级需要同周期实跑对照组，不能用引用组占名为 control', status: 400 };
-    }
-    groups = [controlGroup(d), ...groups];
-  }
+  const parsedQuestions = normalizeQuestions(input.questions);
+  if ('error' in parsedQuestions) return parsedQuestions;
   const order = input.order !== undefined ? input.order : templatePlan.order;
   if (order !== undefined && !validOrder(order)) return { error: `order must be one of ${RUN_ORDERS.join(', ')}`, status: 400 };
   const quick = input.quick !== undefined ? (input.quick === null ? undefined : structuredClone(input.quick)) : (templatePlan.quick ? structuredClone(templatePlan.quick) : undefined);
   if (!validQuick(quick)) return { error: 'Invalid quick configuration', status: 400 };
   const comparisonScope = input.comparison !== undefined ? (input.comparison === null ? undefined : structuredClone(input.comparison)) : (templatePlan.comparison ? structuredClone(templatePlan.comparison) : undefined);
   if (!validComparisonScope(comparisonScope)) return { error: 'Invalid comparison scope', status: 400 };
+  const hasQuestionRef = parsedQuestions.questions
+    ? hasQuestionReferenceInPlan(d, { groups, questions: parsedQuestions.questions, ...(comparisonScope ? { comparison: comparisonScope } : {}) })
+    : false;
+  if (tier.requireControl && !hasSameCycleControl && !hasQuestionRef) {
+    if (groups.some((g) => g.id === 'control')) {
+      return { error: '该层级需要同周期实跑对照组，不能用引用组占名为 control', status: 400 };
+    }
+    groups = [controlGroup(d), ...groups];
+  }
   if (input.slotsAA !== undefined && !['solo', 'parallel'].includes(input.slotsAA)) return { error: 'slotsAA must be "solo" or "parallel"', status: 400 };
   const blocks = parseDataBlocks(input.dataBlocks);
   if (blocks.error) return { error: blocks.error, status: 400 };
@@ -649,6 +661,7 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
     ...(order ? { order } : {}),
     ...(quick ? { quick } : {}),
     ...(comparisonScope ? { comparison: comparisonScope } : {}),
+    ...(parsedQuestions.questions ? { questions: parsedQuestions.questions } : {}),
     ...(input.scenario !== undefined ? { scenario: input.scenario } : templatePlan.scenario !== undefined ? { scenario: templatePlan.scenario } : {}),
     ...(input.hypothesisIds !== undefined ? { hypothesisIds: input.hypothesisIds } : {}),
     ...(input.slotsAA ? { slotsAA: input.slotsAA } : {}),
@@ -1246,48 +1259,128 @@ export function comparison(d: Experiment, round: Data) {
     });
   }
   const cells = matrix(d, round), metrics = scale.items, main = metrics.find((m: Data) => !m.guard);
-  const control = executedGroups(round).find((g: Data) => g.control), cell = (group: string) => cells.find((m: Data) => m.group === group && m.metric === main?.id);
-  const reusedControl = !control ? activeGroups(round).find((g: Data) => g.control && isReusedGroup(g)) : undefined;
-  const reusedControlMean = reusedControl
-    ? (() => {
-        const srcRound = d.rounds.find((r: Data) => r.n === reusedControl.reuse.cycle);
-        return srcRound ? matrix(d, srcRound).find((m: Data) => m.group === reusedControl.reuse.group && m.metric === main?.id)?.mean ?? null : null;
-      })()
-    : null;
+  const cell = (group: string) => cells.find((m: Data) => m.group === group && m.metric === main?.id);
   const valid = (group: string) => groupIds.has(group) && runs.filter((r: Data) => r.group === group).every((r: Data) => r.state === 'done' && !r.error);
+  const guardrailsOf = (groupId: string) => runs.filter((r: Data) => r.group === groupId && r.state === 'done').flatMap((r: Data) => metrics.filter((m: Data) => m.guard).map((m: Data) => {
+    const value = r.metrics[m.id], pass = typeof value === 'number' && Number.isFinite(value) && (m.dir === 'up' ? value >= m.threshold : value <= m.threshold);
+    return { metric: m.id, seed: r.seed, value: value ?? null, threshold: m.threshold, dir: m.dir, pass };
+  }));
+  const reusedMeanOf = (g: Data): number | null => {
+    const srcRound = d.rounds.find((r: Data) => r.n === g.reuse.cycle);
+    return srcRound ? matrix(d, srcRound).find((m: Data) => m.group === g.reuse.group && m.metric === main?.id)?.mean ?? null : null;
+  };
+  const delivery = deliveryJudgment(scale, round);
+
+  // Question-driven comparison (DESIGN §0.3 第 8 条): evaluate every declared question independently,
+  // matching only arms identical on all non-question conditions (workload/method/version/other vars).
+  if (Array.isArray(round.plan?.questions) && round.plan.questions.length > 0 && main) {
+    const guardrailsByGroup = new Map<string, Data[]>();
+    for (const g of round.plan.groups) guardrailsByGroup.set(g.id, isReusedGroup(g) ? [] : guardrailsOf(g.id));
+    const groupMeanOf = (g: Data): number | null => isReusedGroup(g) ? reusedMeanOf(g) : (cell(g.id)?.mean ?? null);
+    const groupValidOf = (g: Data): boolean => valid(g.id) && cell(g.id)?.n === round.plan.seeds.length;
+    const { questions, evidence } = evaluateQuestions(d, round, main, groupMeanOf, groupValidOf, guardrailsByGroup);
+    const groups = round.plan.groups.map((g: Data) => {
+      const mean = groupMeanOf(g);
+      const guardrails = guardrailsByGroup.get(g.id) || [];
+      const unpaired = isAppendedUnpaired(round, g);
+      const ownPairs = evidence.filter((e: Data) => e.group === g.id);
+      const baseEntry: Data = {
+        group: g.id,
+        version: g.version,
+        control: !!g.control,
+        ...(groupSkip(round, g.id) ? { skipped: groupSkip(round, g.id) } : {}),
+        ...(unpaired ? { unpaired: true, unpairedNote: '追加，未与已跑组时间配对' } : {}),
+        ...(isReusedGroup(g) ? { reusedFrom: g.reuse, crossCycleReference: true } : {}),
+        mean,
+        guardrails,
+      };
+      if (ownPairs.length === 1) {
+        const p = ownPairs[0];
+        return {
+          ...baseEntry,
+          questionId: p.questionId,
+          reference: p.reference,
+          delta: p.delta,
+          eligible: p.eligible,
+          beatsControl: p.beats,
+          ...(p.crossCycleReference ? { crossCycleReference: true } : {}),
+          ...(p.workload ? { workload: p.workload } : {}),
+          ...(p.diffReason ? { diffReason: p.diffReason } : {}),
+          ...(p.missingReference ? { missingReference: p.missingReference } : {}),
+        };
+      }
+      if (ownPairs.length > 1) {
+        return {
+          ...baseEntry,
+          delta: null,
+          eligible: ownPairs.some((p: Data) => p.eligible),
+          beatsControl: ownPairs.some((p: Data) => p.beats),
+          pairs: ownPairs.map((p: Data) => ({
+            questionId: p.questionId,
+            reference: p.reference,
+            delta: p.delta,
+            eligible: p.eligible,
+            beats: p.beats,
+            ...(p.crossCycleReference ? { crossCycleReference: true } : {}),
+            ...(p.workload ? { workload: p.workload } : {}),
+            ...(p.diffReason ? { diffReason: p.diffReason } : {}),
+            ...(p.missingReference ? { missingReference: p.missingReference } : {}),
+          })),
+        };
+      }
+      return { ...baseEntry, delta: null, eligible: false, beatsControl: false };
+    });
+    return gateCompare(round, {
+      cycle: round.n,
+      against: null,
+      metric: main.id,
+      dir: main.dir,
+      comparable: evidence.some((e: Data) => e.comparable),
+      questions,
+      evidence,
+      groups,
+      matrix: cells,
+      ...(delivery ? { delivery } : {}),
+    });
+  }
+
+  const control = executedGroups(round).find((g: Data) => g.control);
+  const reusedControl = !control ? activeGroups(round).find((g: Data) => g.control && isReusedGroup(g)) : undefined;
+  const reusedControlMean = reusedControl ? reusedMeanOf(reusedControl) : null;
+  const refGroup = control || reusedControl;
   const reference = control && cell(control.id), comparable = !!reference && reference.n === round.plan.seeds.length && valid(control.id);
   const refMean = typeof reference?.mean === 'number' ? reference.mean : reusedControlMean;
   const groups = round.plan.groups.map((g: Data) => {
+    const methodDiff = refGroup && g.id !== refGroup.id && (g.method ?? null) !== (refGroup.method ?? null)
+      ? `测法不同（${g.method || '默认'} 对 ${refGroup.method || '默认'}）`
+      : null;
     if (isReusedGroup(g)) {
-      const srcRound = d.rounds.find((r: Data) => r.n === g.reuse.cycle);
-      const srcCell = srcRound ? matrix(d, srcRound).find((m: Data) => m.group === g.reuse.group && m.metric === main?.id) : undefined;
-      const mean = srcCell?.mean ?? null;
-      const delta = typeof mean === 'number' && typeof refMean === 'number' ? mean - refMean : null;
+      const mean = reusedMeanOf(g);
+      const delta = !methodDiff && typeof mean === 'number' && typeof refMean === 'number' ? mean - refMean : null;
       return {
         group: g.id, version: g.version, control: !!g.control, mean, delta,
         eligible: false, guardrails: [], beatsControl: false,
         reusedFrom: g.reuse, crossCycleReference: true,
+        ...(methodDiff ? { methodMismatch: methodDiff } : {}),
       };
     }
     const unpaired = isAppendedUnpaired(round, g);
-    const result = cell(g.id), guardrails = runs.filter((r: Data) => r.group === g.id && r.state === 'done').flatMap((r: Data) => metrics.filter((m: Data) => m.guard).map((m: Data) => {
-      const value = r.metrics[m.id], pass = typeof value === 'number' && Number.isFinite(value) && (m.dir === 'up' ? value >= m.threshold : value <= m.threshold);
-      return { metric: m.id, seed: r.seed, value: value ?? null, threshold: m.threshold, dir: m.dir, pass };
-    }));
-    const eligible = !unpaired && comparable && valid(g.id) && result?.n === round.plan.seeds.length && guardrails.every((g: Data) => g.pass);
-    const delta = !unpaired && typeof result?.mean === 'number' && typeof refMean === 'number' ? result.mean - refMean : null;
-    const passes = !unpaired && delta !== null && (main.margin !== undefined
+    const result = cell(g.id), guardrails = guardrailsOf(g.id);
+    const eligible = !unpaired && !methodDiff && comparable && valid(g.id) && result?.n === round.plan.seeds.length && guardrails.every((gr: Data) => gr.pass);
+    const delta = !unpaired && !methodDiff && typeof result?.mean === 'number' && typeof refMean === 'number' ? result.mean - refMean : null;
+    const passes = !unpaired && !methodDiff && delta !== null && (main.margin !== undefined
       ? main.dir === 'up' ? delta >= -main.margin : delta <= main.margin
       : main.dir === 'up' ? delta > 0 && delta >= (main.minDelta || 0) : delta < 0 && -delta >= (main.minDelta || 0));
     return { group: g.id, version: g.version, control: !!g.control, ...(groupSkip(round, g.id) ? { skipped: groupSkip(round, g.id) } : {}),
       ...(unpaired ? { unpaired: true, unpairedNote: '追加，未与已跑组时间配对' } : {}),
       ...(reusedControl ? { crossCycleReference: true } : {}),
+      ...(methodDiff ? { methodMismatch: methodDiff } : {}),
       mean: result?.mean ?? null, delta, eligible, guardrails,
       // A margin asks whether the change is not meaningfully worse; otherwise a win must improve by minDelta.
-      beatsControl: !unpaired && !g.control && g.role !== 'baseline' && eligible && passes };
+      beatsControl: !unpaired && !methodDiff && !g.control && g.role !== 'baseline' && eligible && passes };
   });
-  const delivery = deliveryJudgment(scale, round);
-  return gateCompare(round, { cycle: round.n, against: control?.id || reusedControl?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), ...(reusedControl ? { crossCycleReference: true } : {}), groups, matrix: cells,
+  const sideBySide = !refGroup ? buildSideBySide(d, round) : [];
+  return gateCompare(round, { cycle: round.n, against: control?.id || reusedControl?.id || null, metric: main?.id, dir: main?.dir, comparable, ...(absoluteOnly ? { absoluteOnly } : {}), ...(reusedControl ? { crossCycleReference: true } : {}), ...(sideBySide.length ? { sideBySide } : {}), groups, matrix: cells,
     ...(delivery ? { delivery } : {}) });
 }
 
@@ -1601,14 +1694,25 @@ function checkPredictions(d: Experiment, round: Data, compared: Data): Data[] {
   const groups = variable ? treatments.filter(g => g.role !== 'baseline').slice(0, 1) : treatments;
   return groups.flatMap(g => {
     const p = variable || d.versions.find((v: Data) => v.id === g.version)?.prediction;
-    if (!p || p.checked || !compared.comparable) return [];
+    if (!p || p.checked) return [];
+    let refId: string | null = null;
+    if (Array.isArray(compared.questions) && compared.questions.length) {
+      const matched = (compared.evidence || []).filter((e: Data) => e.group === g.id && e.comparable && e.reference);
+      const uniqueRefs = [...new Set(matched.map((e: Data) => e.reference))];
+      if (uniqueRefs.length !== 1) return [];
+      refId = uniqueRefs[0] as string;
+    } else {
+      if (!compared.comparable || !compared.against) return [];
+      refId = compared.against;
+    }
     const who = `${d.members.find((m) => m.catId === p.by)?.name || p.by}：${p.text}`;
     // The scale changed and no longer has the predicted metric: say so instead of leaving the prediction unchecked forever.
     if (!roundMetrics(d, round).items.some((m: Data) => m.id === p.metric)) {
       if (!variable) p.checked = { cycle: round.n, delta: null, result: 'unresolved' };
       return [{ text: who, expect: p.expect, actual: `量尺里没有 ${p.metric}`, result: 'unresolved', by: p.by }];
     }
-    const value = mean(g.id, p.metric), base = mean(compared.against, p.metric);
+    if (!refId) return [];
+    const value = mean(g.id, p.metric), base = mean(refId, p.metric);
     if (typeof value !== 'number' || typeof base !== 'number') return [];
     const delta = value - base, result = delta >= p.lo && delta <= p.hi ? 'hit' : 'miss';
     if (!variable) p.checked = { cycle: round.n, delta, result };
@@ -1732,14 +1836,53 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     syncObjective(state, d);
     return { ok: true, cycle: round.n, isolated: true, comparison: compared, confirmation: null, ...(round.analysis ? { analysts: round.analysis.waiting } : {}) };
   }
-  const wins = compared.groups.filter((g: Data) => g.beatsControl).sort((a: Data, b: Data) => compared.dir === 'up' ? b.mean - a.mean : a.mean - b.mean);
+  const hasQuestions = Array.isArray(round.plan?.questions) && round.plan.questions.length > 0;
   const isExplore = screeningRound(round);
-  // Evaluate the current conclusion and actual runs before any adoption mutation.
   const concludedRound = { ...round, state: 'done', report: { verdict: input.verdict, disposition, compare } };
-  const winnerGroup = round.plan.groups.find((g: Data) => g.id === wins[0]?.group);
-  const currentEvidence = !d.policy.tiers || winnerGroup && tierEvidence({ ...d, rounds: [concludedRound] },
-    { ...round.plan, groups: [winnerGroup] }, round.tier, undefined, round.runs).includes(round.n);
-  const winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0];
+  let winner: Data | undefined;
+  let winnerEvidence: Data | undefined;
+  let ambiguousWinners: Data[] | undefined;
+
+  if (hasQuestions) {
+    const winningEv = (compared.evidence || []).filter((e: Data) =>
+      e.beats && e.eligible && !e.crossCycleReference
+      && (!d.objective.currentVersion || e.referenceVersion === d.objective.currentVersion));
+    if (input.candidate !== undefined) {
+      if (!record(input.candidate) || !text(input.candidate.group)) {
+        return { error: 'candidate must specify { group, questionId?, reference? }', status: 400 };
+      }
+      const matched = winningEv.filter((e: Data) =>
+        e.group === input.candidate.group.trim()
+        && (input.candidate.questionId === undefined || e.questionId === input.candidate.questionId)
+        && (input.candidate.reference === undefined || e.reference === input.candidate.reference));
+      if (!matched.length) {
+        return { error: `指定的候选组 ${input.candidate.group} 未通过本轮问题的同周期同负载胜出核验`, status: 409 };
+      }
+      if (matched.length > 1) {
+        return { error: `候选组 ${input.candidate.group} 对应多条胜出问题证据，请补充 questionId 或 reference 指明哪一条`, status: 409 };
+      }
+      winnerEvidence = matched[0];
+    } else if (winningEv.length === 1) {
+      winnerEvidence = winningEv[0];
+    } else if (winningEv.length > 1) {
+      // Multiple questions/workloads each record independent evidence; never blindly elect wins[0] by raw mean (DESIGN §0.3 第 8 条).
+      ambiguousWinners = winningEv;
+    }
+    if (winnerEvidence) {
+      const wg = round.plan.groups.find((g: Data) => g.id === winnerEvidence!.group);
+      const currentEvidence = !d.policy.tiers || wg && tierEvidence({ ...d, rounds: [concludedRound] },
+        { ...round.plan, groups: [wg] }, round.tier, undefined, round.runs).includes(round.n);
+      if (!isExplore && !round.aborted && currentEvidence) {
+        winner = { group: winnerEvidence.group, version: winnerEvidence.version, mean: winnerEvidence.mean };
+      }
+    }
+  } else {
+    const wins = compared.groups.filter((g: Data) => g.beatsControl).sort((a: Data, b: Data) => compared.dir === 'up' ? b.mean - a.mean : a.mean - b.mean);
+    const winnerGroup = round.plan.groups.find((g: Data) => g.id === wins[0]?.group);
+    const currentEvidence = !d.policy.tiers || winnerGroup && tierEvidence({ ...d, rounds: [concludedRound] },
+      { ...round.plan, groups: [winnerGroup] }, round.tier, undefined, round.runs).includes(round.n);
+    winner = isExplore || round.aborted || !currentEvidence ? undefined : wins[0];
+  }
   // A candidate elected across workloads (before the workload check existed) is no evidence: it is
   // dropped without rejecting its version, and this cycle may elect a valid one again.
   const voidedReason = !isExplore && !round.aborted ? candidateSourceIssue(d, d.candidate) : null;
@@ -1796,12 +1939,22 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
   } else if (winner) {
     const group = round.plan.groups.find((g: Data) => g.id === winner.group);
     const confirmSeedCount = d.policy.confirmSeeds || round.plan.seeds.length;
-    d.candidate = { ...group, ...(round.hypothesisIds?.length === 1 ? { hypothesisId: round.hypothesisIds[0] } : {}), cycle: round.n, seeds: [...round.plan.seeds], against: d.objective.currentVersion };
+    const evidenceRef = winnerEvidence ? { questionId: winnerEvidence.questionId, group: winnerEvidence.group, reference: winnerEvidence.reference } : undefined;
+    d.candidate = { ...group, ...(evidenceRef ? { evidence: evidenceRef } : {}), ...(round.hypothesisIds?.length === 1 ? { hypothesisId: round.hypothesisIds[0] } : {}), cycle: round.n, seeds: [...round.plan.seeds], against: d.objective.currentVersion };
     const version = d.versions.find((v: Data) => v.id === group.version);
     if (!version.current) version.status = 'candidate';
-    confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n };
+    confirmation = { status: 'candidate', group: group.id, version: group.version, cycle: round.n, ...(evidenceRef ? { evidence: evidenceRef } : {}) };
     d.upcoming = confirmationPlan(d, basePlan, d.candidate, group, round.plan.tierRule?.adoption ? round.plan.tierRule.id : 'confirm', freshSeeds(d, confirmSeedCount));
-  } else d.upcoming = { ...basePlan, ...(round.skipped ? { groups: stripAppendedGroups(activeGroups(round)) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  } else {
+    if (!isExplore && !round.aborted && ambiguousWinners?.length) {
+      confirmation = {
+        status: 'ambiguous',
+        cycle: round.n,
+        winners: ambiguousWinners.map((e: Data) => ({ questionId: e.questionId, group: e.group, reference: e.reference, version: e.version, delta: e.delta })),
+      };
+    }
+    d.upcoming = { ...basePlan, ...(round.skipped ? { groups: stripAppendedGroups(activeGroups(round)) } : {}), seeds: round.plan.tierRule?.seedPolicy === 'fixed' ? [...round.plan.seeds] : freshSeeds(d, round.plan.seeds.length), ...(!explicitSeeds && hadReservedSeeds ? { requiresExplicitPlan: true } : {}) };
+  }
   if (voided) confirmation = { ...(confirmation || { status: 'voided', version: voided.version, cycle: round.n }), voided: { version: voided.version, cycle: voided.cycle, reason: voidedReason } };
   round.confirmation = confirmation;
   round.stageMembers ||= {};
@@ -1825,7 +1978,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     else d.objective.state = 'pending';
   }
   const interval = confirmation?.interval;
-  const outcome = confirmation ? `\n\n${confirmation.voided ? `原候选 ${confirmation.voided.version}（第 ${confirmation.voided.cycle} 周期）作废、不判淘汰：${confirmation.voided.reason}。` : ''}${confirmation.status === 'candidate' ? '候选：下一周期换新种子确认赢家，默认版本保持当前对照。' : confirmation.status === 'confirmed' ? `确认赢家，采用 ${confirmation.version}：${short(interval.mean)} ± ${interval.spread == null ? '无法估计' : short(interval.spread)}。` : confirmation.status === 'insufficient' ? (confirmation.reason ? `复验证据不足：${confirmation.reason}；保留候选，下周期按候选原条件复验。` : '复验环境失败，证据不足；保留候选，下周期换新种子继续确认。') : confirmation.status === 'voided' ? '本周期没有可确认的胜出。' : '复验未保持改善，保留当前默认版本。'}` : '';
+  const outcome = confirmation ? `\n\n${confirmation.voided ? `原候选 ${confirmation.voided.version}（第 ${confirmation.voided.cycle} 周期）作废、不判淘汰：${confirmation.voided.reason}。` : ''}${confirmation.status === 'candidate' ? '候选：下一周期换新种子确认赢家，默认版本保持当前对照。' : confirmation.status === 'confirmed' ? `确认赢家，采用 ${confirmation.version}：${short(interval.mean)} ± ${interval.spread == null ? '无法估计' : short(interval.spread)}。` : confirmation.status === 'ambiguous' ? `本周期存在 ${confirmation.winners?.length || 0} 条独立问题胜出证据，不按整轮均值盲选唯一赢家；请在采用或下轮确认时显式指明对应问题与实验组。` : confirmation.status === 'insufficient' ? (confirmation.reason ? `复验证据不足：${confirmation.reason}；保留候选，下周期按候选原条件复验。` : '复验环境失败，证据不足；保留候选，下周期换新种子继续确认。') : confirmation.status === 'voided' ? '本周期没有可确认的胜出。' : '复验未保持改善，保留当前默认版本。'}` : '';
   // A conclusion that stops the objective asks for no direction; its stop card follows it.
   // Nor does one that leaves a winner to confirm: the next cycle is the confirmation whatever is picked.
   round.report.outcome = outcome;
