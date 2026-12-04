@@ -1,3 +1,4 @@
+import { freezeOriginalReport, recordAdoption } from './export-projection.js';
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, executedGroups, groupSkip, isAppendedUnpaired, isReusedGroup, markGroupSkipped, skippedRerunGroups, stripAppendedGroups } from './groups.js';
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
 import { armIdentity, armOf, ensureArms, freezeGroups, reuseIssue } from './arms.js';
@@ -1790,6 +1791,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       after: { label: text(c.after.label) ? c.after.label : '本轮', kind: ['image', 'video', 'audio', 'text'].includes(c.after.kind) ? c.after.kind : (text(c.after.src) ? 'image' : 'text'), ...(text(c.after.src) ? { src: c.after.src } : {}), ...(typeof c.after.text === 'string' ? { text: c.after.text } : {}), ...(typeof c.after.width === 'number' ? { width: c.after.width } : {}), ...(typeof c.after.height === 'number' ? { height: c.after.height } : {}) },
     }))
     : [];
+  if (round.reevaluating) freezeOriginalReport(d, round);
   const isHistoricalReeval = !!round.reevaluating && (!!round.decision || d.rounds.some((x: Data) => x.n > round.n));
   if (isHistoricalReeval) {
     const prev = round.report || {};
@@ -1851,6 +1853,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       outcome: '',
       attribution: { verdict: 'unresolved', primaryLayer: null, assessedLayers: [], competingLayers: [], uncertainty: 'interval', comparability: 'unchanged', reasons: [], evidence: [] },
     };
+    freezeOriginalReport(d, round, now, compared);
     collectHypotheses(d, round, now);
     round.state = 'done';
     const alreadyClosed = ['done', 'retired'].includes(d.objective.state);
@@ -1970,6 +1973,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
       const interval = compared.matrix.find((m: Data) => m.group === group.id && m.metric === compared.metric);
       Object.assign(version, { vars: nextVars, ...(candidate.hypothesisId ? { hypothesisId: candidate.hypothesisId } : {}), status: 'confirmed', interval, confirmedCycle: round.n });
       for (const v of d.versions) v.current = v.id === version.id;
+      recordAdoption(d, round.n, group.id, version, d.objective.currentVersion, 'automatic_confirmation', now);
       d.objective.currentVersion = version.id;
       confirmation.version = version.id; confirmation.interval = interval;
     }
@@ -2017,6 +2021,7 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     predictions: checkPredictions(d, round, compared), asks: [], directions: directionsFrom(d, options, member, []), agree: true,
     compare: { ...compare, note: compare.absoluteOnly ? '对照组已跳过，仅绝对读数。' : '仅比较本周期 control；区间为种子均值 ± 样本标准差。' }, confirmation,
     attribution: { verdict: 'unresolved', primaryLayer: null, assessedLayers: [], competingLayers: [], uncertainty: 'interval', comparability: 'unchanged', reasons: [], evidence: [] } };
+  freezeOriginalReport(d, round, now, compared);
   collectHypotheses(d, round, now);
   const alreadyClosed = ['done', 'retired'].includes(d.objective.state);
   round.state = 'done';

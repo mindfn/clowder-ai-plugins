@@ -6923,6 +6923,18 @@ test('both manual promote and automatic confirmation preserve inherited version 
     const current = adopted.versions.find(v => v.id === adopted.objective.currentVersion);
     assert.deepEqual(current.vars, { tokens: 64, delta: 1 });
     assert.equal(current.vars.lease, undefined);
+    const grant = await f.http('POST', { op: 'exportAuthorize', objectiveId: o.id, expiresAt: Date.now() + 60_000 });
+    assert.equal(grant.status, 200, JSON.stringify(grant));
+    const sourceCycle = method === 'manual promote' ? 1 : 2;
+    const published = await f.http('GET', undefined, { view: 'export', objectiveId: o.id, schemaVersion: '1', cycle: String(sourceCycle) });
+    assert.equal(published.status, 200, JSON.stringify(published));
+    assert.equal(published.adoptionDecisions.length, 1);
+    const adoption = published.adoptionDecisions[0];
+    assert.deepEqual([adoption.sequence, adoption.mode, adoption.adoptedVersionId, adoption.adoptedVersionParentId, adoption.previousVersionId],
+      [1, method === 'manual promote' ? 'manual_adoption' : 'automatic_confirmation', current.id, 'v1', 'v1']);
+    const sourceRow = published.facts.groups.find(row => row.groupId === adoption.sourceGroupId);
+    assert.ok(sourceRow?.runs.length);
+    assert.equal(sourceRow.versionId, 'v1');
     const next = await execute(f, o);
     const controls = next.runs.filter(run => run.group === 'control');
     assert.ok(controls.length);
@@ -6970,6 +6982,12 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.equal((await recheck()).status, 409);
   const result = await report(f, o, 'keep');
   assert.deepEqual(result.comparison.delivery, delivery);
+  const grant = await f.http('POST', { op: 'exportAuthorize', objectiveId: o.id, expiresAt: Date.now() + 60_000 });
+  assert.equal(grant.status, 200, JSON.stringify(grant));
+  const readExport = () => f.http('GET', undefined, { view: 'export', schemaVersion: '1', objectiveId: o.id, cycle: String(round.n) });
+  const originalExport = await readExport();
+  assert.equal(originalExport.status, 200, JSON.stringify(originalExport));
+  assert.equal(originalExport.report.assessmentAtReport.delivery.revision, 1);
   const before = (await f.read()).experiments[o.id];
   assert.equal((await recheck({ reason: '' })).status, 400);
   assert.equal((await recheck({ stat: 'undeclared' })).status, 400);
@@ -6977,6 +6995,11 @@ test('delivery readings use the same measured curve point and describe missing p
   assert.equal(reassessed.changed, true);
   assert.equal(reassessed.revision, 2);
   assert.notEqual(reassessed.version, delivery.version);
+  const revisedExport = await readExport();
+  assert.equal(revisedExport.status, 200, JSON.stringify(revisedExport));
+  assert.equal(revisedExport.assessment.delivery.revision, 2);
+  assert.deepEqual(revisedExport.report, originalExport.report);
+  assert.deepEqual(revisedExport.facts, originalExport.facts);
   const after = (await f.read()).experiments[o.id];
   assert.deepEqual(after.rounds[0].report, before.rounds[0].report);
   assert.deepEqual(after.rounds[0].runs, before.rounds[0].runs);

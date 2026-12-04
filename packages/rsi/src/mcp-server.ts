@@ -1,3 +1,4 @@
+import { EXPORT_TOOL } from './export-schema.js';
 export interface RsiMcpActionClient {
   invoke(
     method: string,
@@ -445,6 +446,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
       },
     },
   },
+  EXPORT_TOOL,
 ];
 
 const TOOL_BY_NAME = new Map<string, RsiMcpToolDef>();

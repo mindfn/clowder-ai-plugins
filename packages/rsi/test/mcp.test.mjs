@@ -29,7 +29,7 @@ function createMemoryPair() {
   };
 }
 
-test('native RSI MCP server declares 9 flat strong-typed tools with zero oneOf and completes MCP handshake', async () => {
+test('native RSI MCP server declares 10 flat strong-typed tools with zero oneOf and completes MCP handshake', async () => {
   const manifest = parse(readFileSync(new URL('../plugin.yaml', import.meta.url), 'utf8'));
   const mcpDecl = manifest.contributions.find((c) => c.type === 'mcp' && c.id === 'rsi-native');
   assert.ok(mcpDecl);
@@ -74,7 +74,7 @@ test('native RSI MCP server declares 9 flat strong-typed tools with zero oneOf a
 
   const listRes = await pair.rpc({ jsonrpc: '2.0', id: 3, method: 'tools/list' });
   assert.deepEqual(listRes.result.tools.map((t) => t.name), [
-    'rsi_task', 'rsi_submit', 'rsi_executor', 'rsi_version', 'rsi_conclude', 'rsi_propose', 'rsi_status', 'rsi_operate', 'rsi_explore',
+    'rsi_task', 'rsi_submit', 'rsi_executor', 'rsi_version', 'rsi_conclude', 'rsi_propose', 'rsi_status', 'rsi_operate', 'rsi_explore', 'rsi_export',
   ]);
   const versionTool = listRes.result.tools.find((t) => t.name === 'rsi_version');
   assert.deepEqual(versionTool.inputSchema.properties.order.enum, ['grouped', 'interleaved', 'balanced']);

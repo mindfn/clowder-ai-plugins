@@ -1,3 +1,4 @@
+import { recordAdoption } from './export-projection.js';
 import { executionRuns } from './quick.js';
 import { candidateSourceIssue } from './workload.js';
 import { recordAA, storeSlots, validateSlots } from './slots.js';
@@ -1172,6 +1173,11 @@ export function act(state: RsiState, body: Data, query: Data, now: number, actor
       }
       Object.assign(version, { status: 'confirmed', promotedAt: now, promotedBy: actor, ...(note ? { promotedNote: note } : {}) });
       for (const v of d.versions) v.current = v.id === version.id;
+      const confirmedRound = d.rounds.find((r: Data) => r.n === version.confirmedCycle && r.confirmation?.version === version.id
+        && r.confirmation?.status === 'confirmed');
+      const adoptionSource = manual?.source ?? (isCandidatePromote ? { cycle: candidate.cycle, group: candidate.id }
+        : version.promotedFrom ?? (confirmedRound ? { cycle: confirmedRound.n, group: confirmedRound.confirmation.group } : undefined));
+      recordAdoption(d, adoptionSource?.cycle, adoptionSource?.group, version, previous, 'manual_adoption', now);
       d.objective.currentVersion = version.id;
       if (candidate) delete d.candidate;
       if (d.upcoming) {

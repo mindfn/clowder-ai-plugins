@@ -21,8 +21,15 @@ export default {
             'rsi.status': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.status', input, ctx),
             'rsi.operate': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.operate', input, ctx),
             'rsi.explore': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.explore', input, ctx),
+            'rsi.export': (input: unknown, ctx?: ToolContext) => handle.tool('rsi.export', input, ctx),
             'rsi.tick': () => handle.tick(),
             'rsi.delivery': (input: unknown) => handle.deliver(input),
+          },
+          webhook: {
+            async handle({ contributionId, request }: { contributionId: string; request: unknown }) {
+              if (contributionId !== 'rsi-export-mcp') throw new Error('Undeclared RSI webhook');
+              return handle.exportWebhook(request);
+            },
           },
           deliver: handle.deliver,
           stop: handle.stop,

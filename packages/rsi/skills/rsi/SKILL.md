@@ -5,7 +5,7 @@ description: Participate in a Clowder AI RSI (capability evolution) objective th
 
 # RSI (Capability Evolution)
 
-The installed `official.rsi` plugin registers a native MCP server (`rsi-native`) with nine strongly typed tools:
+The installed `official.rsi` plugin registers a native MCP server (`rsi-native`) with ten strongly typed tools:
 
 - `rsi_task` — Claim your current turn and read the objective, project path, active step(s), dependency versions, or evaluation/discussion/version context. Optionally pass `{ cycle }` when multiple cycles await evaluation or discussion.
 - `rsi_submit` — Submit an initialization step (`"1"`–`"7"` or `goal`/`scope`/`run`/`rules`/`design`/`feedback`/`baseline`).
@@ -16,6 +16,7 @@ The installed `official.rsi` plugin registers a native MCP server (`rsi-native`)
 - `rsi_status` — Pure read-only inspection (`{}` inside an objective thread, `{ objectiveId, cycle?, scope?: "brief" | "full", sinceVersion?, versionsLimit? }` cross-thread, or `{}` outside an objective thread to list real objectives). Prefer `scope: "brief"` or `sinceVersion` for routine polling to keep context slim. Never open a browser just to inspect RSI state.
 - `rsi_explore` — Record an exploration in one call: a ten-second probe, a throwaway prototype, a quick falsification, or a result already run outside RSI (external import). `{ op: "record", title, change, outcome: "falsified" | "promising" | "needs_validation" }` plus optional `method`, `observations: [{ label, value, unit }]`, `summary`, HTTPS `links: [{ kind: "commit" | "branch" | "package" | "report" | "artifact", title, url }]` and `hypothesisId`. No executor, cycle, version or confirmation; not counted in the cycle or card-hour budget; works while the objective is paused. Any objective member records; the author or the delegated manager may `revise` (by `id`, only the fields passed), `void` (by `id` with `reason`; records are never deleted) or `link` it (by `id`, `validationRefs: [{ cycle, groupId }]` naming the formal cycle and group meant to validate it; a link proves nothing, and the console shows that group's current run state). Pass `objectiveId` across threads. Readings are marked "not measured by RSI" and never enter differences, wins, candidates, promotion or adoption.
 - `rsi_operate` — Delegated operator control (`submitGroups`, `appendGroups`, `hypothesis`, `refreshHypotheses`, `slots`, `slotsAA`, `governPreparation`, `skipGroup`, `rerunSkipped`, `abortCycle`, `requestVersion`, `expDecide`, `promote`, `requireCycleVars`, `cycleVars`, `prepConfirm`, `initStepRefresh`, `initRetry`, `stepMember`, `life`, `runCycle`, `evalAgain`, `discussAgain`, `versionAgain`, `lineageFix`), strictly gated to the owner-designated `policy.manager`. Cannot modify `policy.manager`, stop conditions, or delete objectives.
+- `rsi_export` — With an explicit export grant for the objective, read the publishable v1 projection. Pass `schemaVersion: 1`, the full `objectiveId`, and exactly one of `cycle`, `explorationId` or `index: { sinceRevision? }`.
 
 ## Core Rules
 

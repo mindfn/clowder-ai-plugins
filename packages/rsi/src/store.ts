@@ -1,3 +1,4 @@
+import { syncExportIndex } from './export-projection.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { seedState } from './fixtures.js';
 import type { Data, Experiment, RsiState, RsiStorage } from './types.js';
@@ -69,7 +70,7 @@ interface ShardManifest {
   details?: string;
   library: Record<string, string>;
   // explorations: the experiment's exploration records, kept apart so they never take the room its cycles need.
-  experiments: Record<string, { key: string; rounds: Record<string, string>; explorations?: string }>;
+  experiments: Record<string, { key: string; rounds: Record<string, string>; explorations?: string; exportArchive?: Record<string, string>; exportIndex?: string }>;
 }
 
 interface ShardedRoot extends Data {
@@ -113,6 +114,8 @@ function referencedShardKeys(shards: ShardManifest | undefined): Set<string> {
     keys.add(exp.key);
     for (const rk of Object.values(exp.rounds || {})) keys.add(rk);
     if (exp.explorations) keys.add(exp.explorations);
+    if (exp.exportIndex) keys.add(exp.exportIndex);
+    for (const archive of Object.values(exp.exportArchive ?? {})) keys.add(archive);
   }
   return keys;
 }
@@ -143,7 +146,9 @@ function buildShardedState(
       : rawExp.rounds;
     // Records written before they had a shard are still inline in rawExp; the next write moves them.
     const explorations = meta.explorations ? (values.get(meta.explorations) as Data)?.items : undefined;
-    experiments[expId] = { ...rawExp, ...(rounds !== undefined ? { rounds } : {}), ...(Array.isArray(explorations) ? { explorations } : {}) };
+    const exportArchive = meta.exportArchive && Object.fromEntries(Object.entries(meta.exportArchive).map(([n, k]) => [n, values.get(k)]));
+    const exportIndex = meta.exportIndex && values.get(meta.exportIndex);
+    experiments[expId] = { ...rawExp, ...(exportArchive ? { exportArchive } : {}), ...(exportIndex ? { exportIndex } : {}), ...(rounds !== undefined ? { rounds } : {}), ...(Array.isArray(explorations) ? { explorations } : {}) };
   }
   const { sharded: _s, seq: _q, shards: _m, gc: _g, ...meta } = root;
   const state = { ...meta, details, library, experiments } as RsiState;
@@ -298,12 +303,19 @@ async function commitSharded(
       roundMap[rk] = planShard(prevExp?.rounds?.[rk], `${key}:r:${shortId(expId)}:${rk}:${tag}`, r);
       return { __roundRef: r.n };
     });
-    const { explorations, ...rest } = exp;
+    syncExportIndex(exp, nextSeq);
+    const { explorations, exportArchive, exportIndex, ...rest } = exp;
     const expBody = { ...rest, rounds: compactRounds };
     const expKey = planShard(prevExp?.key, `${key}:e:${shortId(expId)}:${tag}`, expBody);
     const explorationKey = explorations?.length
       ? planShard(prevExp?.explorations, `${key}:x:${shortId(expId)}:${tag}`, { objective: expId, items: explorations }) : undefined;
-    nextShards.experiments[expId] = { key: expKey, rounds: roundMap, ...(explorationKey ? { explorations: explorationKey } : {}) };
+    const archive = exportArchive && Object.fromEntries(Object.entries(exportArchive).map(([n, entry]) =>
+      [n, planShard(prevExp?.exportArchive?.[n], `${key}:ea:${shortId(expId)}:${n}:${tag}`, entry)]));
+    const index = exportIndex && planShard(prevExp?.exportIndex, `${key}:ei:${shortId(expId)}:${tag}`, exportIndex);
+    nextShards.experiments[expId] = {
+      key: expKey, rounds: roundMap, ...(explorationKey ? { explorations: explorationKey } : {}),
+      ...(archive ? { exportArchive: archive } : {}), ...(index ? { exportIndex: index } : {}),
+    };
   }
 
   const now = Date.now();

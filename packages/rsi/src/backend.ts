@@ -1,3 +1,4 @@
+import { exportWebhook, manageExportGrant, readExport } from './export-read.js';
 import { follow, viewModel } from './views.js';
 import { act, selected } from './actions.js';
 import { createRuntime } from './runtime.js';
@@ -43,6 +44,25 @@ export function createRsi(host: RsiHost) {
     await context.assertCurrent();
     await ready;
     const key = ownerKey(context.userId), query: Data = { ...(input.request.query || {}) };
+    if (method === 'GET' && query.view === 'export') {
+      const { view: _view, ...args } = query;
+      // HTTP query parameters are strings. Keep the same export selector validation as MCP.
+      const parsed: Data = { ...args, schemaVersion: args.schemaVersion === '1' ? 1 : args.schemaVersion };
+      if (typeof parsed.cycle === 'string' && /^\d+$/.test(parsed.cycle)) parsed.cycle = Number(parsed.cycle);
+      if (typeof parsed.index === 'string') {
+        try { parsed.index = JSON.parse(parsed.index); } catch { return json(400, { error: 'Invalid export index selector' }); }
+      }
+      const payload = await readExport(host.storage, key, parsed, { owner: true });
+      await context.assertCurrent();
+      return json(payload.status ?? 200, payload);
+    }
+    const bodyForExport = input.request.body;
+    if (method === 'POST' && record(bodyForExport) && ['exportAuthorize', 'exportRevoke'].includes(bodyForExport.op)) {
+      if (!(await host.storage.get(key))) return json(404, { error: 'Objective not found' });
+      const result = await updateWithRetry(host.storage, key, true,
+        next => manageExportGrant(next, key, bodyForExport, Date.now()), () => context.assertCurrent());
+      return json(result.status ?? 200, result);
+    }
     const current = await load(host.storage, key, () => context.assertCurrent(), { readonly: true });
     if (!current) return json(409, { error: 'RSI state changed, please retry' });
     if (!isState(current.value)) return json(500, { error: 'Invalid RSI data' });
@@ -150,12 +170,18 @@ export function createRsi(host: RsiHost) {
   return {
     view: (input: unknown, context?: OwnerContext) => handle(input, context, 'GET'),
     act: (input: unknown, context?: OwnerContext) => handle(input, context, 'POST'),
+    exportWebhook: (request: unknown) => exportWebhook(host.storage, request),
     async tool(method: string, input: unknown, ctx?: ToolContext) {
       if (!ctx || !ctx.catId || !ctx.threadId || !ctx.userId || !ctx.invocationId) return { error: 'Host tool context required', status: 403 };
       if (!record(input)) return { error: 'Tool input must be an object', status: 400 };
       await ctx.assertCurrent();
       await ready;
       const key = ownerKey(ctx.userId);
+      if (method === 'rsi.export') {
+        const result = await readExport(host.storage, key, input, { catId: ctx.catId });
+        await ctx.assertCurrent();
+        return result;
+      }
       if (method === 'rsi.status') {
         const stored = await readState(host.storage, key, { readonly: true });
         if (!stored || !isState(stored.value)) return { error: 'No RSI objective for this owner', status: 404 };

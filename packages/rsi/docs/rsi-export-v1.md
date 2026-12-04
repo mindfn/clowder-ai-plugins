@@ -20,6 +20,26 @@
 - `sourceId` 是由发布方分配并持久保存的来源命名空间，热装前后沿用。`sourceRevision` 取读取快照的 RSI 已提交根状态序号（当前为分片根的 `seq`），比较范围为同一 `sourceId + objectiveId`。Host 存储 CAS 自己的版本号只用于并发控制。若迁移无法保全序号单调性，须显式迁移桥接检查点，或启用新的来源命名空间。
 - 白名单递归应用。名称、说明、链接和标签使用明确可发布的值。指标键来自量尺对外定义。标签仅投影已批准的科学条件，链接只收录已批准的 HTTPS 证据与提交链接。缺少可发布值时省略可选字段，必填字段则用其契约中的空值或稳定显示名。按字段构造响应，调用对象和存储记录均不透传。本机路径、执行命令、租约参数、原始日志、凭据、远端作业 ID 和内部附件位置留在本地。
 
+### 设置单个评估项的授权
+
+评估项所属 owner 通过 Host 已认证的 `POST /api/plugins/official.rsi/rsi/act` 签发。
+
+```json
+{
+  "op": "exportAuthorize",
+  "objectiveId": "obj-00000000-0000-0000-0000-000000000000",
+  "expiresAt": 1800000000000,
+  "catIds": ["reader-cat-id"],
+  "publicText": ["实验基线", "https://git.example/project/commit/9e991e2"],
+  "publicLabels": ["instances", "dataset"]
+}
+```
+
+- `expiresAt` 为未来一年内的 Unix 毫秒时间戳。再次签发会轮换凭据及权限，保留 `sourceId`。响应只在签发时返回 `token`，桥接将其作为 `X-RSI-Export-Token` 保存。用同一接口传 `{"op":"exportRevoke","objectiveId":"…"}` 同时吊销桥接凭据和成员导出权限。
+- `catIds` 可省略。它仅授予指定 Host 调用身份读取该评估项导出的权限。签发后，owner 也可通过已认证的 `GET /api/plugins/official.rsi/rsi/view?view=export&schemaVersion=1&objectiveId=…&cycle=1` 读取同一白名单；另两个选择器使用 `explorationId` 或 JSON 编码的 `index`。
+- `publicText` 为逐项核准的原始字符串（整值匹配，默认空），`publicLabels` 为准许公开的科学条件键（默认空）。字符串标签须同时通过两项核准。未获准的说明留空，组名回落到组号或计划顺序，分类轴值使用稳定匿名键。资源键始终剔除。证据 URL 须为已批准的 HTTPS，带凭据或查询参数的链接拒收，可保留源码行号锚点。
+- 从 A2 的只读隔离副本实测，43 个周期中最大的完整 JSON-RPC 响应为 C13 的 36,306 字节。v1 在这个规模下保持整轮导出；如果未来响应超过 Host 上限，入口返回 413，桥接保留原检查点。
+
 ## 变更索引
 
 - 索引响应保留共同的版本、来源、评估项与快照序号，并在 `index` 下返回 `cycles: [{ cycle, revision }]`、`explorations: [{ explorationId, revision }]` 和 `adoptionSequence`。采用序号是同一快照中、该授权能从可导出来源周期实际取得的最高采用序号。缺少可导出的来源周期、来源组或采用事件时，该事件从最高值计算中排除。这个值取自该授权下的完整可导出范围，与本次 `sinceRevision` 过滤无关。没有可导出采用事件时为 0。两类数组为当前可导出记录的坐标，每条坐标至多出现一次。
