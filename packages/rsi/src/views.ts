@@ -6,7 +6,7 @@ import { activeGroups, canSkipGroup, controlSkipped, groupSkip } from './groups.
 import { cycleDataNodes, dataBlockViews } from './structured-data.js';
 import { championVsBaseline } from './baseline.js';
 import { hypothesisRefreshState, hypothesisViews } from './hypotheses.js';
-import { OWNER } from './explorations.js';
+import { OWNER, validationState } from './explorations.js';
 import { tiersOf } from './tiers.js';
 import { progressView } from './progress.js';
 import { AUTO, autoKey, clipTitle, REPAIR_DEFAULT, repairText, stepMemberOf, stopText } from './init.js';
@@ -1945,8 +1945,12 @@ function exp(): any {
       author: authorOf(x.created.by), byOwner: x.created.by === OWNER, at: x.created.at,
       active: x.state === 'active', voided: x.state === 'voided', voidReason: x.voided?.reason || '',
       readings, readingCount: readings.length, links: x.links, revisionCount: x.revisions.length,
-      validations: x.validationRefs.map((ref: Data) => ({ cycle: ref.cycle, groupId: ref.groupId, pick: roundEvalPick(ref.cycle),
-        label: d.rounds.find((r: Data) => r.n === ref.cycle)?.plan?.groups?.find((g: Data) => g.id === ref.groupId)?.label || ref.groupId })) };
+      // A validation link names the formal group meant to test the probe; its state comes from that group's runs, never a verdict.
+      validations: x.validationRefs.map((ref: Data) => {
+        const round = d.rounds.find((r: Data) => r.n === ref.cycle);
+        return { cycle: ref.cycle, groupId: ref.groupId, pick: roundEvalPick(ref.cycle), state: validationState(round, ref.groupId),
+          label: round?.plan?.groups?.find((g: Data) => g.id === ref.groupId)?.label || ref.groupId };
+      }) };
   });
   const groupOrder: Record<string, number> = { active: 0, queued: 1, closed: 2, parked: 3 };
   const categoryMap = new Map<string, Data[]>();

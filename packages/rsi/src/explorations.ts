@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { record } from './store.js';
+import { groupSkip } from './groups.js';
+import { pendingRun } from './quick.js';
+import { LIMIT, record } from './store.js';
 import type { Data, Experiment } from './types.js';
 
 // Exploration records (DESIGN §0.2 第 6 条): probes, prototypes and results imported from chat, kept outside every cycle.
@@ -9,8 +11,11 @@ export const EXPLORATION_LINKS = ['commit', 'branch', 'package', 'report', 'arti
 const REVISABLE = ['title', 'change', 'method', 'observations', 'outcome', 'summary', 'links', 'hypothesisId'];
 // The console writes as the owner, under the marker every other console record uses.
 export const OWNER = '你';
-// Records live in the objective's shard and are never deleted; capping their growth keeps room for cycles under the 1 MiB shard limit.
-export const EXPLORATION_BYTES = 512 * 1024;
+// Records live in their own shard (store.ts), never in the one the objective's cycles need, and are never deleted. Growth stops
+// EDIT_ROOM short of that shard's limit and every active record keeps VOID_ROOM for its own void (a reason of 400 ordinary
+// characters plus the audit fields; EDIT_ROOM absorbs heavily escaped ones), so a void, or a revision that only adds its
+// audit entry, always fits.
+export const VOID_ROOM = 2048, EDIT_ROOM = 64 * 1024;
 
 export interface Actor { by: string; owner?: boolean; member?: boolean; manager?: boolean }
 type Check<T> = { value: T } | { error: string };
@@ -94,14 +99,15 @@ function field(d: Experiment, key: string, value: unknown): Check<unknown> {
   }
 }
 
-// Growth past the budget is refused before anything changes; voiding never grows a record by much and is always allowed.
-function save(d: Experiment, before: Data | undefined, after: Data) {
-  const list: Data[] = d.explorations ||= [];
-  const grow = bytes(after) - (before ? bytes(before) : 0);
-  if (grow > 0 && bytes(list) + grow > EXPLORATION_BYTES) {
-    return fail(`Exploration records of this objective reached their ${EXPLORATION_BYTES / 1024} KiB storage budget; nothing was saved`, 507);
+const room = (list: Data[]) => LIMIT - 1024 - bytes(list) - list.filter((x) => x.state === 'active').length * VOID_ROOM;
+
+// A change that grows the records must leave `keep` bytes of room; nothing changes when it would not.
+function save(d: Experiment, before: Data | undefined, after: Data, keep: number) {
+  const list: Data[] = d.explorations || [], next = before ? list.map((x) => x === before ? after : x) : [...list, after];
+  if (bytes(after) > (before ? bytes(before) : 0) && room(next) < keep) {
+    return fail('Exploration records of this objective are at their storage limit; nothing was saved. Void or shorten records to make room', 507);
   }
-  if (before) list[list.indexOf(before)] = after; else list.push(after);
+  d.explorations = next;
   return null;
 }
 
@@ -122,7 +128,7 @@ function create(d: Experiment, input: Data, who: Actor, now: number) {
   const x = { id, no: list.reduce((n, e) => Math.max(n, e.no || 0), 0) + 1, hypothesisId: v.hypothesisId ?? null, title: v.title, change: v.change,
     ...(v.method ? { method: v.method } : {}), ...(v.observations?.length ? { observations: v.observations } : {}),
     outcome: v.outcome, summary: v.summary ?? '', links: v.links ?? [], validationRefs: refs.value, state: 'active', created: { at: now, by: who.by }, revisions: [] };
-  return save(d, undefined, x) || { ok: true, exploration: structuredClone(x) };
+  return save(d, undefined, x, EDIT_ROOM) || { ok: true, exploration: structuredClone(x) };
 }
 
 function revise(d: Experiment, x: Data, input: Data, who: Actor, now: number) {
@@ -138,8 +144,10 @@ function revise(d: Experiment, x: Data, input: Data, who: Actor, now: number) {
   }
   const changed = fields.filter((k) => JSON.stringify(x[k]) !== JSON.stringify(next[k]));
   if (!changed.length) return { ok: true, exploration: structuredClone(x), changed };
+  // A revision whose content does not grow only adds its audit entry and may use the edit room.
+  const grows = bytes({ ...next, revisions: x.revisions }) > bytes(x);
   next.revisions.push({ at: now, by: who.by, fields: changed });
-  return save(d, x, next) || { ok: true, exploration: structuredClone(next), changed };
+  return save(d, x, next, grows ? EDIT_ROOM : 0) || { ok: true, exploration: structuredClone(next), changed };
 }
 
 // record / revise / void / link with one set of checks for the console (owner) and rsi_explore (members and the manager).
@@ -156,9 +164,10 @@ export function exploration(d: Experiment, action: unknown, input: Data, who: Ac
   if (action === 'void') {
     const reason = line(input.reason, 'reason', 1, 400);
     if ('error' in reason) return fail(reason.error);
+    // A void spends the room its record kept for it.
     const next: Data = { ...structuredClone(x), state: 'voided', voided: { at: now, by: who.by, reason: reason.value } };
     next.revisions.push({ at: now, by: who.by, fields: ['state'] });
-    list[list.indexOf(x)] = next;
+    d.explorations = list.map((e) => e === x ? next : e);
     return { ok: true, exploration: structuredClone(next) };
   }
   const refs = validations(d, input.validationRefs);
@@ -168,8 +177,18 @@ export function exploration(d: Experiment, action: unknown, input: Data, who: Ac
   const next = structuredClone(x);
   next.validationRefs.push(...added);
   next.revisions.push({ at: now, by: who.by, fields: ['validationRefs'] });
-  return save(d, x, next) || { ok: true, exploration: structuredClone(next), added: added.length };
+  return save(d, x, next, EDIT_ROOM) || { ok: true, exploration: structuredClone(next), added: added.length };
 }
 
 // What status and the hypothesis pool list: the record's number, claim and state; its readings stay on its own page.
 export const explorationBrief = (x: Data) => ({ id: x.id, no: x.no, title: x.title, outcome: x.outcome, state: x.state });
+
+// What the records say about a group linked to validate a probe, at this moment: the link names that group and proves nothing.
+export function validationState(round: Data | undefined, group: string): string {
+  if (round && groupSkip(round, group)) return 'skipped';
+  const runs: Data[] = (round?.runs || []).filter((run: Data) => run.group === group);
+  const waiting = runs.filter((run) => pendingRun(run) || run.state === 'waitingQuick');
+  if (runs.some((run) => run.state === 'running') || waiting.length && waiting.length < runs.length) return 'running';
+  if (!runs.length || waiting.length) return 'queued';
+  return runs.some((run) => run.state === 'failed') ? 'failed' : runs.some((run) => run.state === 'cancelled') ? 'cancelled' : 'done';
+}

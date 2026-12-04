@@ -354,7 +354,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
     name: 'rsi_explore',
     method: 'rsi.explore',
     description:
-      '登记探索记录：十秒级探针、临时原型、快速证伪，或对话里已跑出的结果（外部导入）。一次调用一条，不走执行器、不开周期、不升版本、无需确认，评估项暂停时也可登记。读数一律标「探索读数，未经 RSI 测量」，永不进入差值、胜负、候选、晋升或采用，也不能在结论、讨论、报告里引用；正式结论只引用周期读数。op=record 新建（必填 title/change/outcome）；revise 按 id 只改传入的字段；void 按 id 作废（必填 reason，作废后不能再改，记录不删除）；link 按 id 追加后来验证它的正式周期与组。评估项成员都可登记；修改、作废、关联限作者或委托负责人。线程内可省略 objectiveId，跨线程传完整 ID。',
+      '登记探索记录：十秒级探针、临时原型、快速证伪，或对话里已跑出的结果（外部导入）。一次调用一条，不走执行器、不开周期、不升版本、无需确认，评估项暂停时也可登记。读数一律标「探索读数，未经 RSI 测量」，永不进入差值、胜负、候选、晋升或采用，也不能在结论、讨论、报告里引用；正式结论只引用周期读数。op=record 新建（必填 title/change/outcome）；revise 按 id 只改传入的字段；void 按 id 作废（必填 reason，作废后不能再改，记录不删除）；link 按 id 关联用来正式验证它的周期与组（只表示关联，不代表已验证）。评估项成员都可登记；修改、作废、关联限作者或委托负责人。线程内可省略 objectiveId，跨线程传完整 ID。',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -384,7 +384,7 @@ export const RSI_MCP_TOOLS: readonly RsiMcpToolDef[] = [
         hypothesisId: { type: ['string', 'null'], description: '可选关联假设 ID；revise 传 null 取消关联。' },
         reason: { type: 'string', minLength: 1, maxLength: 400, description: 'void 必填：作废原因。' },
         validationRefs: {
-          type: 'array', minItems: 1, description: 'link 必填（record 可选）：后来验证这条探索的正式周期号与该周期计划里的组 ID。',
+          type: 'array', minItems: 1, description: 'link 必填（record 可选）：用来正式验证这条探索的周期号与该周期计划里的组 ID；只表示关联，页面按该组运行记录显示排队中、运行中、已完成等状态。',
           items: { type: 'object', additionalProperties: false, required: ['cycle', 'groupId'], properties: {
             cycle: { type: 'integer', minimum: 1 }, groupId: { type: 'string', minLength: 1 },
           } },

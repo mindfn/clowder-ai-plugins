@@ -1268,6 +1268,21 @@ views:
                                 args:
                                   - "@cycle"
                                   - "@label"
+                          right:
+                            - type: status
+                              tone:
+                                of: "@state"
+                                map:
+                                  done: ok
+                                  running: info
+                                  failed: danger
+                                  cancelled: warn
+                                  skipped: warn
+                                  _: ""
+                              text:
+                                t: rsi.exploration.validationState
+                                args:
+                                  - "@state"
                     - type: toolbar
                       when: "@active"
                       right:

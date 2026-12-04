@@ -1498,7 +1498,14 @@ exploration:
     package: Package
     report: Report
     artifact: Artifact
-  validatedBy: "Validated by cycle {0} · group {1}"
+  validatedBy: "Validation link: cycle {0} · group {1}"
+  validationState:
+    queued: Queued
+    running: Running
+    done: Completed
+    skipped: Skipped
+    failed: Failed
+    cancelled: Cancelled
   edit: Edit
   void: Void
   related: Explorations

@@ -7007,6 +7007,10 @@ test('delivery readings use the same measured curve point and describe missing p
 // Exploration records (DESIGN §0.2 第 6 条): one call, no executor, cycle, version or confirmation; shown, never evidence.
 const probeInput = (extra = {}) => ({ op: 'record', title: 'Bucket probe', change: 'Bucket inputs by length', outcome: 'promising', ...extra });
 const withoutExplorations = (state, id) => { const copy = structuredClone(state); delete copy.experiments[id].explorations; return copy; };
+// The largest record the checks accept, about 45 KB.
+const largeProbe = (i) => ({ title: `Probe ${i}`.padEnd(120, '.'), change: 'c'.repeat(400), method: 'm'.repeat(400), summary: 's'.repeat(1000),
+  observations: Array.from({ length: 20 }, (_, j) => ({ label: `reading ${j}`, value: j, unit: 'u' })),
+  links: Array.from({ length: 20 }, (_, j) => ({ kind: 'report', title: `log ${j}`, url: `https://example.com/${'p'.repeat(2000)}/${j}` })) });
 
 test('explorations: rsi_explore records, revises, links and voids in one call each, while paused too; numbers never recycle and nothing else moves', async (t) => {
   const f = await fixture(t), o = await f.create({ repair: '0' });
@@ -7243,7 +7247,7 @@ test('explorations: a promising probe claiming far better readings changes no co
   assert.deepEqual(real.explorations, [probe.exploration]);
 });
 
-test('explorations: rsi_status, the console page and the hypothesis pool show them; they persist in the objective shard through closed-cycle sharding and a restart', async (t) => {
+test('explorations: rsi_status, the console page and the hypothesis pool show them; they persist in their own shard through closed-cycle sharding and a restart', async (t) => {
   const { statusAction } = await import('../dist/tools.js');
   const { viewModel } = await import('../dist/views.js');
   const f = await fixture(t), o = await f.create({ repair: '0' });
@@ -7294,11 +7298,13 @@ test('explorations: rsi_status, the console page and the hypothesis pool show th
   viewModel(frozen, 'exp', { project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' });
   statusAction(frozen, { scope: 'brief' }, { catId: 'codex', threadId: o.thread });
 
-  // Stored in the objective's own shard, next to the closed cycle's shard, and unchanged by a restart.
+  // Stored in a shard of their own, apart from the objective and its closed cycle, and unchanged by a restart.
   const stored = (await f.read()).experiments[o.id].explorations;
   const raw = await f.storage.list(), shard = raw[ownerKey('owner')].value.shards.experiments[o.id];
   assert.ok(shard.rounds[String(round.n)], 'the closed cycle lives in its own shard');
-  assert.deepEqual(raw[shard.key].value.explorations, stored);
+  assert.match(shard.explorations, /:x:/);
+  assert.deepEqual(raw[shard.explorations].value, { objective: o.id, items: stored });
+  assert.equal('explorations' in raw[shard.key].value, false, 'the objective shard holds no records');
   await f.activation().stop();
   f.start();
   assert.deepEqual((await f.tool('status', {}, 'codex', o.thread)).explorations, full.explorations);
@@ -7306,21 +7312,120 @@ test('explorations: rsi_status, the console page and the hypothesis pool show th
   assert.equal(later.exploration.id, probe.exploration.id, JSON.stringify(later));
 });
 
-test('explorations: growth past the storage budget is refused before anything changes, while shrinking edits and voiding stay possible', async () => {
-  const { exploration, EXPLORATION_BYTES } = await import('../dist/explorations.js');
-  const bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+test('explorations: their shard stops growing short of its limit, keeps room for every void and lets audit-only revisions through', async () => {
+  const { exploration } = await import('../dist/explorations.js');
+  const { LIMIT } = await import('../dist/store.js');
   const d = { rounds: [], hypotheses: [] }, author = { by: 'codex', member: true };
-  const kept = exploration(d, 'record', probeInput({ title: 'Kept' }), author, 1).exploration;
-  // Hundreds of earlier records would fill the budget; one padded record stands in for them.
-  d.explorations[0].summary = 'p'.repeat(EXPLORATION_BYTES - bytes(d.explorations) - 100);
-  const before = structuredClone(d.explorations);
-  const refused = exploration(d, 'record', probeInput({ title: 'One more' }), author, 2);
-  assert.deepEqual([refused.status, d.explorations], [507, before]);
-  assert.match(refused.error, /512 KiB storage budget; nothing was saved/);
-  assert.equal(exploration(d, 'revise', { id: kept.id, title: 'K'.repeat(120) }, author, 3).status, 507);
+  const fill = (make) => {
+    for (let i = 0; i < 5000; i++) { const result = exploration(d, 'record', probeInput(make(i)), author, i); if (result.error) return result; }
+    assert.fail('the records never reached their limit');
+  };
+  assert.equal(fill(largeProbe).status, 507);
+  const refused = fill((i) => ({ title: `Small ${i}` }));
+  assert.equal(refused.status, 507);
+  const before = structuredClone(d.explorations), last = before.at(-1);
+  // Growth is refused without a change; a revision that only adds its audit entry still fits, and every record can be voided.
+  assert.equal(exploration(d, 'revise', { id: last.id, summary: '长'.repeat(1000) }, author, 1).status, 507);
   assert.deepEqual(d.explorations, before);
-  assert.equal(exploration(d, 'revise', { id: kept.id, summary: 'Short again' }, author, 4).ok, true);
-  assert.equal(exploration(d, 'record', probeInput({ title: 'Fits now' }), author, 5).exploration.no, 2);
-  d.explorations[0].summary = 'p'.repeat(EXPLORATION_BYTES - bytes(d.explorations) - 10);
-  assert.equal(exploration(d, 'void', { id: kept.id, reason: 'Superseded by a formal cycle' }, author, 6).exploration.state, 'voided');
+  assert.deepEqual(exploration(d, 'revise', { id: last.id, outcome: 'falsified' }, author, 2).changed, ['outcome']);
+  for (const x of before) assert.equal(exploration(d, 'void', { id: x.id, reason: '理'.repeat(400) }, author, 3).ok, true);
+  assert.ok(d.explorations.every((x) => x.state === 'voided'));
+  assert.ok(Buffer.byteLength(JSON.stringify({ objective: `obj-${'x'.repeat(64)}`, items: d.explorations })) <= LIMIT, 'the shard still fits');
+  assert.match(refused.error, /at their storage limit; nothing was saved/);
+});
+
+// Codex review of 877603cb: records shared the objective's 1 MiB shard with its cycles.
+test('explorations: records on a nearly full objective leave the next cycle its room and never rewrite the objective shard', async (t) => {
+  const { act } = await import('../dist/actions.js');
+  const { update } = await import('../dist/store.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o);
+  const key = ownerKey('owner'), bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  const start = (state) => act(state, { op: 'runCycle', objective: o.id }, { project: f.project }, Date.now());
+  // A legitimate inline configuration leaves the objective's shard room for one cycle start plus 50 bytes.
+  const simulated = await f.read();
+  assert.equal(start(simulated).ok, true);
+  const pad = 1024 * 1024 - bytes(simulated.experiments[o.id]) + bytes(simulated.experiments[o.id].versions[0].config) - bytes({ generatedTable: '' }) - 50;
+  await retain(f.storage, key, (state) => { state.experiments[o.id].versions[0].config = { generatedTable: 'a'.repeat(pad) }; });
+  const manifest = async () => (await f.storage.list())[key].value.shards.experiments[o.id];
+  const before = await manifest();
+  for (let i = 0; i < 5; i++) assert.equal((await f.tool('explore', probeInput(largeProbe(i)), 'codex', o.thread)).ok, true);
+  const after = await manifest();
+  assert.equal(after.key, before.key, 'recording did not rewrite the objective shard');
+  assert.match(after.explorations, /:x:/);
+  // The next cycle write fits as if there were no records (committed without waking the runner, so no run starts).
+  const started = await update(f.storage, key, start);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  const d = (await f.read()).experiments[o.id];
+  assert.deepEqual([d.rounds.at(-1).state, d.explorations.length], ['running', 5]);
+});
+
+test('explorations: voiding fits next to a full objective shard and next to a full exploration shard', async (t) => {
+  const { exploration } = await import('../dist/explorations.js');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o);
+  const key = ownerKey('owner'), bytes = (value) => Buffer.byteLength(JSON.stringify(value));
+  const saved = await f.tool('explore', probeInput(), 'codex', o.thread);
+  // The objective's shard padded to within 50 bytes of the host limit.
+  const objectiveShard = (entries) => entries[entries[key].value.shards.experiments[o.id].key].value;
+  const initial = objectiveShard(await f.storage.list());
+  const pad = 1024 * 1024 - bytes(initial) + bytes(initial.versions[0].config) - bytes({ generatedTable: '' }) - 24;
+  await retain(f.storage, key, (state) => { state.experiments[o.id].versions[0].config = { generatedTable: 'x'.repeat(pad) }; });
+  const near = bytes(objectiveShard(await f.storage.list()));
+  assert.ok(near <= 1024 * 1024 && near > 1024 * 1024 - 50, String(near));
+  const voided = await f.tool('explore', { op: 'void', id: saved.exploration.id, reason: 'This was an invalid probe' }, 'codex', o.thread);
+  assert.equal(voided.ok, true, JSON.stringify(voided));
+  assert.equal((await f.read()).experiments[o.id].explorations[0].state, 'voided');
+  // Records filled to their own limit: more growth is refused by the records' budget, not the host; a void still fits.
+  const filled = { rounds: [], hypotheses: [], explorations: (await f.read()).experiments[o.id].explorations };
+  for (let i = 0; i < 100 && !exploration(filled, 'record', probeInput(largeProbe(i)), { by: 'codex', member: true }, Date.now()).error; i++);
+  await retain(f.storage, key, (state) => { state.experiments[o.id].explorations = filled.explorations; });
+  const refused = await f.tool('explore', probeInput(largeProbe(100)), 'codex', o.thread);
+  assert.equal(refused.status, 507, JSON.stringify(refused));
+  assert.match(refused.error, /at their storage limit/);
+  const last = await f.tool('explore', { op: 'void', id: filled.explorations.at(-1).id, reason: '理'.repeat(400) }, 'codex', o.thread);
+  assert.equal(last.ok, true, JSON.stringify(last));
+  const entries = await f.storage.list(), shards = entries[key].value.shards.experiments[o.id];
+  assert.ok(bytes(entries[shards.explorations].value) <= 1024 * 1024 && bytes(entries[shards.key].value) <= 1024 * 1024);
+  assert.equal((await f.read()).experiments[o.id].explorations.at(-1).state, 'voided');
+});
+
+test('explorations: a validation link names the group meant to test the probe and shows that group\'s run state, never a verdict', async (t) => {
+  const { validationState } = await import('../dist/explorations.js');
+  const { parse } = await import('yaml');
+  const f = await fixture(t), o = await f.create({ repair: '0' });
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { holdForRelease: true }, control: true }, { id: 'change', label: 'Treatment', vars: { delta: 1 } }], seeds: [17] });
+  const probe = await f.tool('explore', probeInput(), 'codex', o.thread);
+  const page = async () => (await f.http('GET', undefined, { view: 'exp', project: f.project, pick: `obj:${o.id}`, expSec: 'explorations' })).explorations[0].validations;
+  assert.equal((await f.http('POST', { op: 'runCycle', objective: o.id })).status, 200);
+  try {
+    await until(f.read, (s) => s.experiments[o.id].rounds[0]?.runs.some((r) => r.group === 'control' && r.state === 'running'), 'control running');
+    const linked = await f.tool('explore', { op: 'link', id: probe.exploration.id, validationRefs: [{ cycle: 1, groupId: 'change' }, { cycle: 1, groupId: 'control' }] }, 'codex', o.thread);
+    assert.equal(linked.ok, true, JSON.stringify(linked));
+    const held = await page(), round = (await f.read()).experiments[o.id].rounds[0];
+    assert.equal(round.runs.find((r) => r.group === 'change').state, 'queued');
+    const label = (id) => round.plan.groups.find((g) => g.id === id).label;
+    assert.deepEqual(held.map((v) => [v.cycle, v.groupId, v.label, v.state]), [[1, 'change', 'Treatment', 'queued'], [1, 'control', label('control'), 'running']]);
+  } finally {
+    await writeFile(join(f.project, 'release-run'), 'yes');
+  }
+  await until(f.read, (s) => s.experiments[o.id].rounds[0].state === 'evaluating', 'cycle settled');
+  assert.deepEqual((await page()).map((v) => v.state), ['done', 'done']);
+  // The wording names a link, in both languages; the state comes from the group's runs.
+  const i18n = async (lang) => parse(await readFile(new URL(`../console/i18n/${lang}.yaml`, import.meta.url), 'utf8')).exploration;
+  const [zh, en] = await Promise.all([i18n('zh'), i18n('en')]);
+  assert.deepEqual([zh.validatedBy, en.validatedBy], ['关联验证：第 {0} 周期 · 组 {1}', 'Validation link: cycle {0} · group {1}']);
+  assert.deepEqual(zh.validationState, { queued: '排队中', running: '运行中', done: '已完成', skipped: '跳过', failed: '失败', cancelled: '已取消' });
+  assert.deepEqual(Object.keys(en.validationState), Object.keys(zh.validationState));
+  const runs = (...states) => states.map((state, i) => ({ group: 'g', seed: i, state }));
+  assert.deepEqual([
+    validationState({ n: 2, state: 'planned', plan: { groups: [{ id: 'g' }] } }, 'g'),
+    validationState({ runs: runs('waitingQuick', 'queued') }, 'g'),
+    validationState({ runs: runs('done', 'queued') }, 'g'),
+    validationState({ runs: [...runs('done'), { group: 'g', state: 'failed', retryable: true }] }, 'g'),
+    validationState({ runs: runs('done', 'failed') }, 'g'),
+    validationState({ runs: runs('done', 'cancelled') }, 'g'),
+    validationState({ skipped: { g: { reason: 'Not needed' } }, runs: runs('skipped') }, 'g'),
+    validationState({ runs: runs('done', 'done') }, 'g'),
+  ], ['queued', 'queued', 'running', 'running', 'failed', 'cancelled', 'skipped', 'done']);
 });

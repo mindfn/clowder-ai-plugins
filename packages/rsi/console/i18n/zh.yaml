@@ -1498,7 +1498,14 @@ exploration:
     package: 制品包
     report: 报告
     artifact: 制品
-  validatedBy: "已由第 {0} 周期 · 组 {1} 验证"
+  validatedBy: "关联验证：第 {0} 周期 · 组 {1}"
+  validationState:
+    queued: 排队中
+    running: 运行中
+    done: 已完成
+    skipped: 跳过
+    failed: 失败
+    cancelled: 已取消
   edit: 修改
   void: 作废
   related: 关联探索
