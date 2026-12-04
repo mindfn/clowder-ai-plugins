@@ -4,7 +4,7 @@ import { createRuntime } from './runtime.js';
 import { invalidateProjects, mergeProjects, projectCatalog, threadProject, withLiveProjects } from './projects.js';
 import { isState, load, ownerKey, readState, record, update } from './store.js';
 import { canRebindThread, threadPicker } from './threads.js';
-import { operateAction, statusAction, toolAction } from './tools.js';
+import { exploreAction, operateAction, statusAction, toolAction } from './tools.js';
 import type { Data, Experiment, OwnerContext, RsiHost, ToolContext } from './types.js';
 export { ownerKey, readState } from './store.js';
 
@@ -128,6 +128,7 @@ export function createRsi(host: RsiHost) {
         const before = state.outbox.length;
         const result = method === 'rsi.operate'
           ? operateAction(state, input, ctx, Date.now())
+          : method === 'rsi.explore' ? exploreAction(state, input, ctx, Date.now())
           : toolAction(state, method, input, ctx, Date.now());
         if (result.error) return result;
         // Steps that became this member's while it is still in this turn (same thread): tell it here instead of waking it again.

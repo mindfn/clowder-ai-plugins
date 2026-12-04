@@ -1470,3 +1470,44 @@ tables:
     confirm: Reassess recorded measurements
   executionRevisions: Execution revisions
   revisionCycle: "Cycle {0}"
+exploration:
+  title: Explorations
+  record: Record exploration
+  notice: Probes, throwaway prototypes and quick falsifications are recorded here without a cycle or a new version. Exploration readings are not measured by RSI and never enter differences, wins, candidates, promotion or adoption; numbers cited in conclusions, discussions and reports still come from formal cycles.
+  empty: No explorations yet. Members record one per call with rsi_explore.
+  head: "Exploration {0} · {1}"
+  entry: "Exploration {0} · {1} · {2}"
+  outcome:
+    falsified: Falsified
+    promising: Promising
+    needs_validation: Needs formal validation
+  voided: Voided
+  voidReason: "Voided: {0}"
+  hypothesis: "Hypothesis: {0}"
+  owner: You
+  readingCount: "Exploration readings ({0}), not measured by RSI"
+  change: What changed
+  method: How it was measured
+  revisions: Revisions
+  revised: "Revisions: {0}"
+  readings: Readings
+  unmeasured: Exploration reading, not measured by RSI
+  linkKind:
+    commit: Commit
+    branch: Branch
+    package: Package
+    report: Report
+    artifact: Artifact
+  validatedBy: "Validated by cycle {0} · group {1}"
+  edit: Edit
+  void: Void
+  related: Explorations
+  dialog: Exploration record
+  dialogHelp: No cycle and no new version. Members record readings and evidence links with rsi_explore.
+  titleField: Title
+  outcomeField: Outcome
+  summary: Summary
+  hypothesisField: Hypothesis
+  noHypothesis: None
+  voidHelp: A voided record stays visible, greyed out; it can no longer change and keeps its number.
+  voidReasonField: Reason

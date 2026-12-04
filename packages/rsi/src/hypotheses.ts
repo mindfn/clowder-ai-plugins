@@ -1,5 +1,6 @@
 import { groupSkip } from './groups.js';
 import { gatedCompare } from './workload.js';
+import { explorationBrief } from './explorations.js';
 import { randomUUID } from 'node:crypto';
 import { record, text } from './store.js';
 import type { Data, Experiment } from './types.js';
@@ -134,7 +135,9 @@ export function hypothesisViews(d: Experiment): Data[] {
     const conclusions = rounds.filter(r => r.report && !refs.some(ref => ref.kind === 'experiment' && ref.cycle === r.n))
       .map(r => ({ kind: 'experiment', cycle: r.n, conclusion: experimentConclusion(r) }));
     return { ...h, referenceViews: [...linked, ...conclusions], scenariosText: (h.scenarios || []).join(', '), status, cycles: rounds.map((r: Data) => r.n), latestCycle: latest?.n ?? null,
-      versions: d.versions.filter((v: Data) => v.hypothesisId === h.id).map((v: Data) => v.id) };
+      versions: d.versions.filter((v: Data) => v.hypothesisId === h.id).map((v: Data) => v.id),
+      // Listed under the hypothesis for context only; the status above is derived from cycles alone.
+      explorations: (d.explorations || []).filter((x: Data) => x.hypothesisId === h.id).map(explorationBrief) };
   });
 }
 

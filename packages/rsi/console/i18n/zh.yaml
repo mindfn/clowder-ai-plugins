@@ -1470,3 +1470,44 @@ tables:
     confirm: 用现有记录重评
   executionRevisions: 执行修订记录
   revisionCycle: "周期 {0}"
+exploration:
+  title: 探索记录
+  record: 登记探索
+  notice: 探针、临时原型和快速证伪在这里登记，不开周期、不升版本。探索读数未经 RSI 测量，不参与差值、胜负、候选、晋升或采用；结论、讨论和报告引用的数字仍须来自正式周期。
+  empty: 还没有探索记录。成员可用 rsi_explore 一次登记一条。
+  head: "探索 {0} · {1}"
+  entry: "探索 {0} · {1} · {2}"
+  outcome:
+    falsified: 已证伪
+    promising: 有希望
+    needs_validation: 待正式验证
+  voided: 已作废
+  voidReason: "已作废：{0}"
+  hypothesis: "假设：{0}"
+  owner: 你
+  readingCount: "{0} 项探索读数，未经 RSI 测量"
+  change: 改了什么
+  method: 怎么测的
+  revisions: 修改记录
+  revised: "已修改 {0} 次"
+  readings: 读数
+  unmeasured: 探索读数，未经 RSI 测量
+  linkKind:
+    commit: 提交
+    branch: 分支
+    package: 制品包
+    report: 报告
+    artifact: 制品
+  validatedBy: "已由第 {0} 周期 · 组 {1} 验证"
+  edit: 修改
+  void: 作废
+  related: 关联探索
+  dialog: 探索记录
+  dialogHelp: 不开周期、不升版本。读数和证据链接由成员用 rsi_explore 登记。
+  titleField: 标题
+  outcomeField: 结论
+  summary: 说明
+  hypothesisField: 关联假设
+  noHypothesis: 不关联
+  voidHelp: 作废后记录保留并灰显，不能再修改，编号不回收。
+  voidReasonField: 作废原因
