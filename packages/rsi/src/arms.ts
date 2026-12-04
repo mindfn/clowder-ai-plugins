@@ -165,7 +165,7 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   if (usesHarness || hasProject) {
     let targetHarness: { known: boolean; revision: string | null } = { known: true, revision: null };
     if (usesHarness) {
-      const harnessId = testedVersionId(plan);
+      const harnessId = target.round?.version || testedVersionId(plan);
       const harnessBase = d.versions.find((v: Data) => v.id === harnessId) || to;
       const harnessExec = executionVersion(harnessBase, frozenRevisionFor(target.round, harnessBase));
       targetHarness = harnessExec.commit ? versionRevisionSync(d, harnessBase, harnessExec) : versionRevisionSync(d, to, execTo);

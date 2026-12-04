@@ -1011,3 +1011,58 @@ test('S3 review r3: append reuse validates against target cycle frozen execution
   assert.equal(c3WithStaleReuse.status, 409, JSON.stringify(c3WithStaleReuse));
   assert.match(c3WithStaleReuse.error, /执行修订不同/);
 });
+
+test('S3 review r4: appending a new tested version does not change the target cycle harness used by reuseIssue', (t) => {
+  const { state, d } = makeRealState(t);
+  const revisionOf = (id) => versionRevisionSync(d, d.versions.find((v) => v.id === id)).revision;
+  const c1 = revisionOf('v1'), c2 = revisionOf('v2');
+  const control = { id: 'control', label: 'Control', version: 'v1', vars: {}, control: true };
+  d.executor.commands.submit = 'echo {harness}';
+  const stable = { id: 'stable-vars', label: 'Stable vars', version: 'v1', vars: { bs: 32 } };
+  const differentVersion = { id: 'new-version', label: 'New version', version: 'v2', vars: { bs: 64 } };
+  const submit = (input, time) => submitGroups(state, d, input, 'manager', 'cat-mgr', time);
+  const append = (input, time) => appendGroups(state, d, input, 'manager', 'cat-mgr', time);
+
+  assert.equal(submit({ groups: [control, stable, differentVersion], seeds: [1] }, 1000).cycle, 1);
+  const [source] = d.rounds;
+  assert.equal(source.version, 'v2');
+  finishRuns(d, source, {}, 1100);
+  for (const run of source.runs) run.parameters.measurement = measurementOf(d.executor, c2);
+  source.state = 'evaluating';
+
+  assert.equal(submit({ groups: [control, stable], seeds: [2], supplementary: true }, 1200).cycle, 2);
+  const target = d.rounds[1];
+  assert.equal(target.version, 'v1');
+  assert.notEqual(measurementOf(d.executor, c1), measurementOf(d.executor, c2));
+  const ref = { n: 2, groups: [{ ...stable, id: 'reused', reuse: { cycle: 1, group: stable.id } }] };
+  const incorrectBeforeAppend = append(ref, 1250);
+  assert.equal(incorrectBeforeAppend.status, 409, JSON.stringify(incorrectBeforeAppend));
+  assert.match(incorrectBeforeAppend.error, /测法不同/);
+
+  const fresh = append({ n: 2, groups: [differentVersion] }, 1300);
+  assert.equal(fresh.ok, true, JSON.stringify(fresh));
+  assert.equal(target.version, 'v1');
+  const stillIncorrect = append(ref, 1350);
+  assert.equal(stillIncorrect.status, 409, JSON.stringify(stillIncorrect));
+  assert.match(stillIncorrect.error, /测法不同/);
+});
+
+test('S3 review r4: fallback receipt rejects retry that changes startSupplementary consent', (t) => {
+  const { state, d } = makeRealState(t);
+  const fresh = { id: 'main', label: 'Main', version: 'v2', vars: { bs: 32 } };
+  const first = submitGroups(state, d, { groups: [fresh], seeds: [1] }, 'manager', 'cat-mgr', 1000);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  finishRuns(d, d.rounds[0], {}, 1100);
+  d.rounds[0].state = 'evaluating';
+
+  const input = { n: 1, idempotencyKey: 'finished-fallback', startSupplementary: true, seeds: [2], groups: [{ ...fresh, id: 'extra' }] };
+  const append = (payload, time) => appendGroups(state, d, payload, 'manager', 'cat-mgr', time);
+  const fallback = append(input, 1200);
+  assert.equal(fallback.cycle, 2, JSON.stringify(fallback));
+  assert.equal(fallback.previousCycle, 1);
+  assert.equal(append(input, 1300).idempotent, true);
+
+  const changedIntent = append({ ...input, startSupplementary: false }, 1400);
+  assert.equal(changedIntent.status, 409, JSON.stringify(changedIntent));
+  assert.match(changedIntent.error, /different payload/);
+});

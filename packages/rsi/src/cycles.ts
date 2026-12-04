@@ -507,6 +507,7 @@ function rawGroupSignature(raw: Data): string {
 function rawAppendGroupsSignature(input: Data): string {
   return canonicalJson({
     n: input.n !== undefined && input.n !== '' ? Number(input.n) : null,
+    startSupplementary: input.startSupplementary ?? null,
     groups: Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null,
   });
 }
@@ -542,6 +543,7 @@ function submitPayloadSignature(input: Data): string {
     dataBlocks: input.dataBlocks ?? null,
     start: input.start ?? null,
     supplementary: input.supplementary ?? null,
+    startSupplementary: input.startSupplementary ?? null,
   });
 }
 
