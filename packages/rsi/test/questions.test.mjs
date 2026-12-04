@@ -666,3 +666,83 @@ test('S5 r3 regression (Finding 3 unit): delegated operateAction promote honors 
   assert.equal(promoted.promotedFrom.questionId, 'q-ver');
   assert.equal(promoted.promotedFrom.reference, 'v1-2k');
 });
+
+test('S5 r4 regression: delegated promote checks full (cycle, group, questionId) coordinates against active same-version candidate without mutating state on 409', (t) => {
+  const { state, d } = makeRealState(t);
+  const res = submitGroups(state, d, {
+    tier: 'confirm',
+    seeds: [1],
+    questions: [{ id: 'q-ver', key: 'version', reference: 'v1' }],
+    groups: [
+      { id: 'ref-a', label: 'v1 64 tokens', version: 'v1', vars: { tokens: 64 } },
+      { id: 'test-a', label: 'v2 64 tokens', version: 'v2', vars: { tokens: 64 } },
+      { id: 'ref-b', label: 'v1 2048 tokens', version: 'v1', vars: { tokens: 2048 } },
+      { id: 'test-b', label: 'v2 2048 tokens', version: 'v2', vars: { tokens: 2048 } },
+    ],
+  }, 'manager', 'cat-mgr', 1000);
+  assert.equal(res.ok, true, JSON.stringify(res));
+  const r = d.rounds[0];
+  finishRuns(d, r, { 'ref-a': 100, 'test-a': 150, 'ref-b': 200, 'test-b': 275 }, 1100);
+  r.state = 'evaluating';
+
+  // Branch 1: With active candidate test-a (64 tokens), conflicting group/cycle/questionId MUST return 409 leaving currentVersion & candidate untouched.
+  const stCand = structuredClone(state), dCand = stCand.experiments[d.objective.id];
+  const c1 = conclude(stCand, dCand, {
+    cycle: 1, verdict: 'keep', findings: ['Both groups win'],
+    options: [{ k: 'choose', title: 'Confirm a', why: 'Select 64-token candidate' }],
+    candidate: { questionId: 'q-ver', group: 'test-a', reference: 'ref-a' },
+  }, 1200);
+  assert.equal(c1.ok, true, JSON.stringify(c1));
+  const candSnapshot = structuredClone(dCand.candidate);
+
+  const conflictGroup = operateAction(stCand, {
+    op: 'promote', objectiveId: dCand.objective.id, version: 'v2',
+    cycle: 1, group: 'test-b', questionId: 'q-ver', note: 'Adopt 2048-token result',
+  }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1300);
+  assert.equal(conflictGroup.status, 409, JSON.stringify(conflictGroup));
+  assert.equal(dCand.objective.currentVersion, 'v1');
+  assert.deepEqual(dCand.candidate, candSnapshot);
+
+  const conflictCycle = operateAction(stCand, {
+    op: 'promote', objectiveId: dCand.objective.id, version: 'v2',
+    cycle: 2, group: 'test-a', questionId: 'q-ver', note: 'Wrong cycle',
+  }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1305);
+  assert.equal(conflictCycle.status, 409, JSON.stringify(conflictCycle));
+  assert.equal(dCand.objective.currentVersion, 'v1');
+  assert.deepEqual(dCand.candidate, candSnapshot);
+
+  const conflictQ = operateAction(stCand, {
+    op: 'promote', objectiveId: dCand.objective.id, version: 'v2',
+    cycle: 1, group: 'test-a', questionId: 'q-other', note: 'Wrong question',
+  }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1308);
+  assert.equal(conflictQ.status, 409, JSON.stringify(conflictQ));
+  assert.equal(dCand.objective.currentVersion, 'v1');
+  assert.deepEqual(dCand.candidate, candSnapshot);
+
+  // Exact matching coordinates succeed and adopt test-a (tokens: 64).
+  const exactMatch = operateAction(stCand, {
+    op: 'promote', objectiveId: dCand.objective.id, version: 'v2',
+    cycle: 1, group: 'test-a', questionId: 'q-ver', note: 'Adopt elected 64-token candidate',
+  }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1310);
+  assert.equal(exactMatch.ok, true, JSON.stringify(exactMatch));
+  assert.equal(dCand.objective.currentVersion, 'v2');
+  assert.equal(dCand.versions.find((v) => v.id === 'v2').vars.tokens, 64);
+  assert.equal(dCand.candidate, undefined);
+
+  // Branch 2: Without active candidate (ambiguous conclude), explicit group:'test-b' adopts 2048-token group accurately.
+  const stAmbig = structuredClone(state), dAmbig = stAmbig.experiments[d.objective.id];
+  assert.equal(conclude(stAmbig, dAmbig, {
+    cycle: 1, verdict: 'keep', findings: ['Both groups win'],
+    options: [{ k: 'choose', title: 'Keep', why: 'Two winning workloads' }],
+  }, 1200).ok, true);
+  assert.equal(dAmbig.candidate, undefined);
+  const pickB = operateAction(stAmbig, {
+    op: 'promote', objectiveId: dAmbig.objective.id, version: 'v2',
+    cycle: 1, group: 'test-b', questionId: 'q-ver', note: 'Adopt explicit 2048-token winner',
+  }, { catId: 'cat-mgr', threadId: 'elsewhere' }, 1320);
+  assert.equal(pickB.ok, true, JSON.stringify(pickB));
+  const adoptedB = dAmbig.versions.find((v) => v.id === dAmbig.objective.currentVersion);
+  assert.equal(adoptedB.vars.tokens, 2048);
+  assert.equal(adoptedB.promotedFrom.group, 'test-b');
+  assert.equal(adoptedB.promotedFrom.questionId, 'q-ver');
+});
