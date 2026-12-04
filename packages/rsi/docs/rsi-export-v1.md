@@ -10,8 +10,10 @@
 - `rsi_export({ schemaVersion: 1, objectiveId, explorationId })` 读取一条探索记录。
 - `rsi_export({ schemaVersion: 1, objectiveId, index: { sinceRevision? } })` 读取变更索引，省略 `sinceRevision` 时返回完整索引。
 
-定时桥接使用插件随 S6 提供的 Streamable HTTP MCP 入口 `POST /api/plugins/official.rsi/rsi/export-mcp`。插件通过带 `verificationSecretRef` 的 POST webhook 声明该入口，Host 转发请求，插件校验凭据。入口提供 MCP 握手、发现及唯一工具 `rsi_export`。插件先验证 `Authorization: Bearer …`，再按授权记录中的 owner 命名空间读取一致快照。
+定时桥接使用插件随 S6 提供的 Streamable HTTP MCP 入口 `POST /api/plugins/official.rsi/rsi/export-mcp`。插件通过带 `verificationSecretRef` 的 POST webhook 声明该入口，Host 转发请求，插件校验凭据。入口提供 MCP 握手、发现及唯一工具 `rsi_export`。插件从 `X-RSI-Export-Token` 请求头验证导出凭据，再按授权记录中的 owner 命名空间读取一致快照。Host 转发时会剥离 `Authorization`，凭据只从专用请求头读取。
 
+- 入口采用无会话的 MCP。带请求 ID 的调用返回一个 `application/json` JSON-RPC 响应，成功接收通知返回空响应。响应不得带 `Mcp-Session-Id`，Host 会拒绝带有该头的整条响应。
+- 匿名 webhook 的调用时限为 30 秒，完整响应体上限为 1 MiB（1,048,576 字节）。S6 定案前，用隔离副本中最大的 A2 周期按实际白名单投影和 JSON-RPC 封装测量 UTF-8 响应体积与处理耗时，包括全部组、跑次和原始曲线。若整周期存在超限风险，先约定按组分页并同步更新桥接和 Lab 的接收方式，整周期完整处理后才推进检查点。
 - 导出凭据由插件 owner 按单个完整评估项 ID 签发。授权记录绑定 owner 命名空间、评估项 ID、到期时间与吊销状态。每次请求均校验凭据有效性，每次读取还须核对调用参数中的 `objectiveId` 与授权一致。owner 命名空间以授权记录为准。轮换或吊销即时限制旧凭据。
 - 通过 Host 已认证工具调用时，从调用身份获取 owner 和调用方，每次读取核对 owner 身份或该评估项的明确导出授权。成员调用上下文里的 owner ID 用于选存储命名空间。所在会话、管理委托、现有 `rsi_status` 可读权限各自独立于导出授权。
 - 缺少或混用选择器、请求其它版本、提供非法 `sinceRevision` 或未知字段返回 400。未认证、授权缺失或失效返回 403。通过授权后找不到评估项或指定记录返回 404。每次调用只返回指定评估项的数据。
