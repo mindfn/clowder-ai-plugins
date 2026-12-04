@@ -96,9 +96,23 @@ const testedVersionId = (plan: Data): string | undefined => {
   return (groups.find((g: Data) => !g.control && g.role !== 'baseline' && g.version && g.version !== control?.version) || control || groups[0])?.version;
 };
 
+function frozenRevisionFor(targetRound: Data | undefined, ver: Data): number {
+  if (!targetRound) return ver.revisions?.at(-1)?.rev ?? 0;
+  if (record(targetRound.frozenExecutionRevisions) && Object.hasOwn(targetRound.frozenExecutionRevisions, ver.id)) {
+    return Number(targetRound.frozenExecutionRevisions[ver.id]) || 0;
+  }
+  if (record(targetRound.executionRevisions) && Object.hasOwn(targetRound.executionRevisions, ver.id)) {
+    return Number(targetRound.executionRevisions[ver.id]) || 0;
+  }
+  const existingGroupVersions = new Set<string>((targetRound.plan?.groups || []).map((g: Data) => g.version).filter(Boolean));
+  const existedAtStart = existingGroupVersions.has(ver.id)
+    || (typeof ver.at === 'number' && typeof targetRound.start === 'number' && ver.at <= targetRound.start);
+  return existedAtStart ? 0 : (ver.revisions?.at(-1)?.rev ?? 0);
+}
+
 // Whether a recorded reading of a group may stand for a target group without measuring again (DESIGN §0.3 第 7 条):
 // the first condition that does not hold, in words, or null. A target plan not yet started is checked as it would start.
-export function reuseIssue(d: Experiment, source: { cycle: number; group: string }, target: { plan: Data; group: Data | string }): string | null {
+export function reuseIssue(d: Experiment, source: { cycle: number; group: string }, target: { plan: Data; group: Data | string; round?: Data }): string | null {
   const round = d.rounds.find((r: Data) => r.n === source.cycle);
   if (!round) return `第 ${source.cycle} 周期不存在`;
   const group = round.plan?.groups?.find((g: Data) => g.id === source.group);
@@ -120,9 +134,10 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
   const plan: Data = { ...target.plan, tierRule: target.plan.tierRule ?? tierOf(d, target.plan), slotPolicy: target.plan.slotPolicy ?? slotPolicy(d, target.plan) };
   const from = d.versions.find((v: Data) => v.id === group.version), to = d.versions.find((v: Data) => v.id === (wanted.version || d.objective.currentVersion));
   if (!from || !to || definitionOf(from) !== definitionOf(to)) return '代码与配置不同（版本提交或配置）';
-  const execTo = executionVersion(to);
+  const targetExecRev = frozenRevisionFor(target.round, to);
+  const execTo = executionVersion(to, targetExecRev);
   const expected = plannedParameters(execTo, wanted, plan);
-  if (to.id === group.version && (round.executionRevisions?.[to.id] ?? 0) !== (to.revisions?.at(-1)?.rev ?? 0)
+  if (to.id === group.version && (round.executionRevisions?.[to.id] ?? 0) !== targetExecRev
     || runs.some(run => run.parameters.definition !== expected.definition)) return '执行修订不同';
   const hasProject = typeof d.objective?.projectPath === 'string' && d.objective.projectPath.length > 0;
   const targetRev = hasProject ? versionRevisionSync(d, to, execTo) : null;
@@ -152,7 +167,7 @@ export function reuseIssue(d: Experiment, source: { cycle: number; group: string
     if (usesHarness) {
       const harnessId = testedVersionId(plan);
       const harnessBase = d.versions.find((v: Data) => v.id === harnessId) || to;
-      const harnessExec = executionVersion(harnessBase);
+      const harnessExec = executionVersion(harnessBase, frozenRevisionFor(target.round, harnessBase));
       targetHarness = harnessExec.commit ? versionRevisionSync(d, harnessBase, harnessExec) : versionRevisionSync(d, to, execTo);
     }
     if (usesHarness && (!targetHarness.known || !targetHarness.revision)) return '测法不同（无法核对测量工具链修订，只能重跑）';

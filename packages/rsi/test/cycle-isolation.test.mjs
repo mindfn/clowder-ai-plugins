@@ -921,3 +921,93 @@ test('S3 review r2: idempotencyKey detects confirm drift and accepts verbatim re
   assert.equal(apReplay.idempotent, true);
   assert.equal(apReplay.cycle, 1);
 });
+
+test('S3 review r3: append idempotency rejects changed explicit cycle while preserving omitted-n verbatim replay', (t) => {
+  const { state, d } = makeRealState(t);
+  const submit = (now, extra = {}) => submitGroups(state, d, {
+    groups: [{ id: 'main', label: 'Main', version: 'v2', vars: { bs: 32 } }],
+    seeds: [1],
+    ...extra,
+  }, 'manager', 'cat-mgr', now);
+  assert.equal(submit(1000).ok, true);
+
+  // 1) Explicit n: 1 -> exact replay succeeds, changing n to 2 or omitting n returns 409!
+  const payload = { n: 1, idempotencyKey: 'append-same-key', groups: [{ id: 'extra', label: 'Extra', version: 'v2', vars: { bs: 64 } }] };
+  const first = appendGroups(state, d, payload, 'manager', 'cat-mgr', 1050);
+  assert.equal(first.ok, true, JSON.stringify(first));
+  finishRuns(d, d.rounds[0], {}, 1100);
+  d.rounds[0].state = 'evaluating';
+  const second = submit(1200, { supplementary: true, seeds: [2] });
+  assert.equal(second.cycle, 2, JSON.stringify(second));
+
+  const exactRetry = appendGroups(state, d, payload, 'manager', 'cat-mgr', 1300);
+  assert.equal(exactRetry.ok, true);
+  assert.equal(exactRetry.idempotent, true);
+  assert.equal(exactRetry.cycle, 1);
+
+  const changedTarget = appendGroups(state, d, { ...payload, n: 2 }, 'manager', 'cat-mgr', 1400);
+  assert.equal(changedTarget.status, 409, JSON.stringify(changedTarget));
+
+  const omittedTarget = appendGroups(state, d, { idempotencyKey: 'append-same-key', groups: payload.groups }, 'manager', 'cat-mgr', 1410);
+  assert.equal(omittedTarget.status, 409, JSON.stringify(omittedTarget));
+
+  // 2) Omitted n (with internal _pinnedN simulating CAS retry) -> verbatim omitted-n replay stays idempotent, explicit n returns 409!
+  const implicitPayload = { idempotencyKey: 'append-implicit-key', groups: [{ id: 'extra-imp', label: 'Extra Imp', version: 'v2', vars: { bs: 128 } }] };
+  const impFirst = appendGroups(state, d, { ...implicitPayload, _pinnedN: 2 }, 'manager', 'cat-mgr', 1420);
+  assert.equal(impFirst.ok, true, JSON.stringify(impFirst));
+  const impReplay = appendGroups(state, d, implicitPayload, 'manager', 'cat-mgr', 1430);
+  assert.equal(impReplay.ok, true, JSON.stringify(impReplay));
+  assert.equal(impReplay.idempotent, true);
+  assert.equal(impReplay.cycle, 2);
+  const impChangedToExplicit = appendGroups(state, d, { ...implicitPayload, n: 2 }, 'manager', 'cat-mgr', 1440);
+  assert.equal(impChangedToExplicit.status, 409, JSON.stringify(impChangedToExplicit));
+});
+
+test('S3 review r3: append reuse validates against target cycle frozen execution revision (including harness and legacy cycles)', (t) => {
+  const { state, d, c3 } = makeRealState(t);
+  d.executor.commands.submit = 'echo {harness}';
+  const cohort = { groups: [{ id: 'main', label: 'Main', version: 'v2', vars: { bs: 32 } }], seeds: [1] };
+  const submit = (now, extra = {}) => submitGroups(state, d, { ...cohort, ...extra }, 'manager', 'cat-mgr', now);
+  assert.equal(submit(1000).ok, true);
+  // Record harness revision from C1's actual measurement (v2 r0) on C1 runs.
+  const v2 = d.versions.find((v) => v.id === 'v2');
+  const v2Rev0 = versionRevisionSync(d, v2, executionVersion(v2, 0)).revision;
+  finishRuns(d, d.rounds[0], { main: 100 }, 1100);
+  for (const run of d.rounds[0].runs) {
+    run.parameters.measurement = measurementOf(d.executor, v2Rev0);
+  }
+  d.rounds[0].state = 'evaluating';
+  assert.equal(submit(1200, { supplementary: true, seeds: [2] }).cycle, 2);
+
+  const ref = { n: 2, groups: [{ id: 'reused', label: 'Reused', version: 'v2', vars: { bs: 32 }, reuse: { cycle: 1, group: 'main' } }] };
+  const before = appendGroups(structuredClone(state), structuredClone(d), ref, 'manager', 'cat-mgr', 1300);
+  assert.equal(before.ok, true, JSON.stringify(before));
+  assert.equal(d.rounds[1].frozenExecutionRevisions.v2, 0);
+
+  // Register late execution revision v2 r1 (commit c3) after C2 already froze at v2 r0.
+  v2.revisions = [{ rev: 1, commit: c3, change: 'late repair', cycle: 1, by: 'cat-gov', at: 1250, kind: 'execution' }];
+
+  // 1) Target C2 has frozenExecutionRevisions.v2 === 0 -> append reuse still succeeds!
+  const after = appendGroups(structuredClone(state), structuredClone(d), ref, 'manager', 'cat-mgr', 1310);
+  assert.equal(after.ok, true, JSON.stringify(after));
+
+  // 2) Legacy running C2 (without frozenExecutionRevisions) also stays frozen at r0 -> append reuse still succeeds!
+  const legacyD = structuredClone(d);
+  delete legacyD.rounds[1].frozenExecutionRevisions;
+  const afterLegacy = appendGroups(structuredClone(state), legacyD, ref, 'manager', 'cat-mgr', 1320);
+  assert.equal(afterLegacy.ok, true, JSON.stringify(afterLegacy));
+
+  // 3) Starting a brand-new C3 after r1 IS registered rejects reusing C1's r0 reading!
+  finishRuns(d, d.rounds[1], { main: 105 }, 1350);
+  d.rounds[1].state = 'evaluating';
+  const c3WithStaleReuse = submitGroups(state, d, {
+    supplementary: true,
+    seeds: [3],
+    groups: [
+      { id: 'fresh', label: 'Fresh', version: 'v2', vars: { bs: 64 } },
+      { id: 'reused', label: 'Reused', version: 'v2', vars: { bs: 32 }, reuse: { cycle: 1, group: 'main' } },
+    ],
+  }, 'manager', 'cat-mgr', 1400);
+  assert.equal(c3WithStaleReuse.status, 409, JSON.stringify(c3WithStaleReuse));
+  assert.match(c3WithStaleReuse.error, /执行修订不同/);
+});

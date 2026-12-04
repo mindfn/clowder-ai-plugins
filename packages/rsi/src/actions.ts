@@ -24,7 +24,7 @@ const aaText = (aa: Data) => [`单卡第 ${aa.soloCycle} 周期 ${aa.metric} 均
   `并发第 ${aa.parallelCycle} 周期：${aa.cards.map((card: Data) => `${JSON.stringify(card.slot)} ${signed(card.deviation)}${card.within ? '' : '（越线）'}`).join('，')}。`,
   aa.guards ? '' : '并发周期有护栏未通过。', aa.pass ? '正式运行可以并发。' : '正式运行保持逐个。'].filter(Boolean).join('\n');
 
-function selected(state: RsiState, body: Data, query: Data) {
+export function selected(state: RsiState, body: Data, query: Data) {
   if (body.objective) return body.objective;
   const project = body.project || query.project || 'cartpole';
   const objectives = state.objectives[project] || [];

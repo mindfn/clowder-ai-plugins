@@ -7389,3 +7389,45 @@ test('S3 review r2: implicit-target appendGroups with startSupplementary pins C1
     assert.deepEqual(saved.rounds[1].plan.groups.map((g) => g.id), ['control'], `${mode}: must not append late-c1 into concurrent C2`);
   }
 });
+
+test('S3 review r3: HTTP append CAS retry pins objectiveId and does not retarget a deleted objective to another project leaf', async (t) => {
+  const f = await fixture(t);
+  const original = await f.create({ statement: 'Original target' });
+  const other = await f.create({ statement: 'Other target' });
+  const key = ownerKey('owner');
+  for (const objective of [original, other]) {
+    await f.initialize(objective, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11] });
+  }
+  await retain(f.storage, key, (st) => {
+    for (const objective of [original, other]) {
+      const d = st.experiments[objective.id];
+      d.objective.state = 'running';
+      d.objective.round = 1;
+      d.rounds.push({
+        n: 1, tier: 'explore', version: 'v1', start: Date.now() - 1000, end: null, state: 'running',
+        plan: { groups: [{ id: 'control', label: 'Control', version: 'v1', vars: {}, control: true }], seeds: [11], frozen: { arms: { control: 1 }, workloads: {}, workloadVars: [], measurement: 'm' } },
+        metrics: structuredClone(d.metrics), report: null, decision: null, events: [],
+        runs: [{ id: `${objective.id}-1-control-s11`, group: 'control', seed: 11, state: 'running', start: Date.now() - 500, end: null, retries: 0, attempts: [], metrics: {}, artifacts: [], env: {}, log: '', error: null }],
+      });
+    }
+  });
+  const origCas = f.storage.compareAndSet.bind(f.storage);
+  let raceInjected = false;
+  f.storage.compareAndSet = async (k, expectedRev, value) => {
+    if (!raceInjected && k === key && expectedRev !== null) {
+      raceInjected = true;
+      const delRes = await f.http('POST', { op: 'delete', objective: original.id }, { project: f.project });
+      assert.equal(delRes.status, 200, JSON.stringify(delRes));
+    }
+    return origCas(k, expectedRev, value);
+  };
+  const result = await f.http('POST', {
+    op: 'appendGroups',
+    groups: [{ id: 'late-original', label: 'Late original', version: 'v1', vars: { bs: 64 } }],
+  }, { project: f.project, pick: 'obj:' + original.id });
+  assert.equal(raceInjected, true);
+  assert.equal(result.status, 404, JSON.stringify(result));
+  const saved = await f.read();
+  assert.equal(saved.experiments[original.id], undefined);
+  assert.deepEqual(saved.experiments[other.id].rounds[0].plan.groups.map((g) => g.id), ['control'], JSON.stringify(result));
+});

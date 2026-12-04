@@ -486,7 +486,7 @@ export function toolAction(state: RsiState, method: string, raw: Data, ctx: Tool
   return submitInitStep(state, d.objective.id, { ...submission, ...(section === 'run' ? { executor: d.executor } : {}) }, now);
 }
 
-function findRealObjective(state: RsiState, input: Data, ctx: ToolContext): Experiment | undefined {
+export function findRealObjective(state: RsiState, input: Data, ctx: ToolContext): Experiment | undefined {
   if (text(input.objectiveId)) {
     const target = state.experiments[input.objectiveId.trim()];
     return target?.objective.projectPath ? target : undefined;

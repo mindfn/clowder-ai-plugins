@@ -1,10 +1,10 @@
 import { follow, viewModel } from './views.js';
-import { act } from './actions.js';
+import { act, selected } from './actions.js';
 import { createRuntime } from './runtime.js';
 import { invalidateProjects, mergeProjects, projectCatalog, threadProject, withLiveProjects } from './projects.js';
 import { isState, load, ownerKey, readState, record, update } from './store.js';
 import { canRebindThread, threadPicker } from './threads.js';
-import { operateAction, statusAction, toolAction } from './tools.js';
+import { findRealObjective, operateAction, statusAction, toolAction } from './tools.js';
 import type { Data, Experiment, OwnerContext, RsiHost, ToolContext } from './types.js';
 export { ownerKey, readState } from './store.js';
 
@@ -104,16 +104,26 @@ export function createRsi(host: RsiHost) {
       if (!body.targetThread) return json(400, { error: '所选对话已不存在或不可用' });
     }
     let created: string | undefined, removed: Experiment[] = [];
+    const retryCas = CAS_RETRY_OPS.has(String(body.op));
+    let pinnedObjective: string | undefined = typeof body.objective === 'string' && body.objective ? body.objective : undefined;
     let pinnedAppendCycle: number | undefined;
     const isImplicitAppend = body.op === 'appendGroups' && (body.n === undefined || body.n === '');
-    const result = await updateWithRetry(host.storage, key, CAS_RETRY_OPS.has(String(body.op)), (next) => {
+    const result = await updateWithRetry(host.storage, key, retryCas, (next) => {
       mergeProjects(next, catalog.live);
       // A write acts on what the page shows: the followed or chosen project and pick, without the conversation tag.
       const at = follow(next, query), shown = { ...query, project: at.project, pick: at.pick };
       const project = next.projects.find((p) => p.id === (body.project || shown.project));
       body.projectPath = project?.projectPath;
+      if (retryCas && pinnedObjective === undefined) {
+        const resolvedObj = selected(next, body, shown);
+        if (typeof resolvedObj === 'string' && resolvedObj) pinnedObjective = resolvedObj;
+      }
       const before = next.outbox.length, had = { ...next.experiments };
-      const effectiveBody = isImplicitAppend && pinnedAppendCycle !== undefined ? { ...body, n: pinnedAppendCycle } : body;
+      const effectiveBody = {
+        ...body,
+        ...(pinnedObjective ? { objective: pinnedObjective } : {}),
+        ...(isImplicitAppend && pinnedAppendCycle !== undefined ? { _pinnedN: pinnedAppendCycle } : {}),
+      };
       const result = act(next, effectiveBody, shown, Date.now());
       const resolvedAppendCycle = typeof result.previousCycle === 'number'
         ? result.previousCycle
@@ -155,10 +165,23 @@ export function createRsi(host: RsiHost) {
       const retryCas = method === 'rsi.operate' && CAS_RETRY_OPS.has(String((input as Data).op));
       const isImplicitAppend = method === 'rsi.operate' && (input as Data).op === 'appendGroups'
         && ((input as Data).n === undefined || (input as Data).n === '');
+      let pinnedObjectiveId: string | undefined = typeof (input as Data).objectiveId === 'string' && (input as Data).objectiveId
+        ? String((input as Data).objectiveId).trim()
+        : undefined;
       let pinnedAppendCycle: number | undefined;
       const result = await updateWithRetry(host.storage, key, retryCas, (state) => {
         const before = state.outbox.length;
-        const effectiveInput = isImplicitAppend && pinnedAppendCycle !== undefined ? { ...(input as Data), n: pinnedAppendCycle } : input;
+        if (retryCas && pinnedObjectiveId === undefined) {
+          const resolvedObj = findRealObjective(state, input as Data, ctx)?.objective.id;
+          if (resolvedObj) pinnedObjectiveId = resolvedObj;
+        }
+        const effectiveInput = retryCas
+          ? {
+              ...(input as Data),
+              ...(pinnedObjectiveId ? { objectiveId: pinnedObjectiveId } : {}),
+              ...(isImplicitAppend && pinnedAppendCycle !== undefined ? { _pinnedN: pinnedAppendCycle } : {}),
+            }
+          : input;
         const result = method === 'rsi.operate'
           ? operateAction(state, effectiveInput as Data, ctx, Date.now())
           : toolAction(state, method, effectiveInput as Data, ctx, Date.now());

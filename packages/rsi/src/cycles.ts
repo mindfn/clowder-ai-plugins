@@ -250,10 +250,10 @@ export function rerunControlChanged(d: Experiment, plan: Data): boolean {
 
 const RESERVED_CYCLE_VARS = ['seed', 'tier', 'reservedSeeds', 'pairedPlan'];
 
-function resolveReuseProvenance(d: Experiment, plan: Data, groups: Data[]): { error: string; status: number } | null {
+function resolveReuseProvenance(d: Experiment, plan: Data, groups: Data[], targetRound?: Data): { error: string; status: number } | null {
   for (const g of groups) {
     if (!g.reuse) continue;
-    const issue = reuseIssue(d, { cycle: g.reuse.cycle, group: g.reuse.group }, { plan, group: g });
+    const issue = reuseIssue(d, { cycle: g.reuse.cycle, group: g.reuse.group }, { plan, group: g, ...(targetRound ? { round: targetRound } : {}) });
     if (issue) return { error: `组 ${g.id} 不能引用第 ${g.reuse.cycle} 周期 · ${g.reuse.group}：${issue}`, status: 409 };
     const srcRound = d.rounds.find((r: Data) => r.n === g.reuse.cycle);
     const srcRuns = (srcRound?.runs || []).filter((r: Data) => r.group === g.reuse.group && r.state === 'done');
@@ -505,7 +505,10 @@ function rawGroupSignature(raw: Data): string {
 }
 
 function rawAppendGroupsSignature(input: Data): string {
-  return canonicalJson(Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null);
+  return canonicalJson({
+    n: input.n !== undefined && input.n !== '' ? Number(input.n) : null,
+    groups: Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null,
+  });
 }
 
 function validateInlineCycleVars(d: Experiment, groups: Data[], raw: unknown): { vars?: Data } | { error: string; status: number } {
@@ -522,6 +525,7 @@ function validateInlineCycleVars(d: Experiment, groups: Data[], raw: unknown): {
 
 function submitPayloadSignature(input: Data): string {
   return canonicalJson({
+    n: input.n !== undefined && input.n !== '' ? Number(input.n) : null,
     groups: Array.isArray(input.groups) ? input.groups.map((g: unknown) => record(g) ? rawGroupSignature(g) : g) : null,
     seeds: input.seeds ?? null,
     seedCount: input.seedCount ?? null,
@@ -774,7 +778,10 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
     return { error: `Objective is ${d.objective.state}`, status: 409 };
   }
 
-  const targetN = input.n !== undefined && input.n !== '' ? Number(input.n) : undefined;
+  const explicitN = input.n !== undefined && input.n !== '' ? Number(input.n) : undefined;
+  const targetN = explicitN !== undefined
+    ? explicitN
+    : (input._pinnedN !== undefined ? Number(input._pinnedN) : undefined);
   if (targetN !== undefined && (!Number.isSafeInteger(targetN) || targetN < 1)) {
     return { error: 'Provide a positive integer cycle number n', status: 400 };
   }
@@ -845,7 +852,7 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
   }
   const armRefErr = verifyAndStripArmRefs(d, round.plan, newGroups);
   if (armRefErr) return armRefErr;
-  const reuseErr = resolveReuseProvenance(d, round.plan, newGroups);
+  const reuseErr = resolveReuseProvenance(d, round.plan, newGroups, round);
   if (reuseErr) return reuseErr;
 
   const unpaired = round.plan.order === 'interleaved' || round.plan.order === 'balanced';
