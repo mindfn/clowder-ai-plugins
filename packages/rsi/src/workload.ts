@@ -88,9 +88,9 @@ function difference(a: Workload, b: Workload): string | null {
 
 // Groups measured on different workloads are never compared: a "win" there changed the test,
 // not the method. A workload written for only one of the two groups is a difference too.
-export function workloadMismatch(round: Data, group: Data | undefined, reference: Data | undefined): string | null {
+export function workloadMismatch(round: Data, group: Data | undefined, reference: Data | undefined, d?: Data): string | null {
   if (!group || !reference || group.id === reference.id) return null;
-  return difference(workloadOf(round, group), workloadOf(round, reference));
+  return difference(workloadOf(round, group, d), workloadOf(round, reference, d));
 }
 
 // Evidence carried from one cycle into another (a candidate's re-test, a lower tier's win) must
@@ -109,7 +109,7 @@ export function candidateSourceIssue(d: Data, candidate: Data | undefined): stri
   const ref = candidate?.evidence?.reference
     ? source.plan?.groups?.find((g: Data) => g.id === candidate.evidence.reference)
     : referenceOf(source);
-  return workloadMismatch(source, group, ref);
+  return workloadMismatch(source, group, ref, d);
 }
 
 // The group a cycle's whole-round comparison was measured against.

@@ -1,7 +1,7 @@
 import { activeGroups, activeRuns, canSkipGroup, controlSkipped, executedGroups, groupSkip, isAppendedUnpaired, isReusedGroup, markGroupSkipped, skippedRerunGroups, stripAppendedGroups } from './groups.js';
 import { candidateSourceIssue, gateCompare, workloadChange, workloadOf } from './workload.js';
 import { armIdentity, armOf, ensureArms, freezeGroups, reuseIssue } from './arms.js';
-import { resourceKeys } from './parameters.js';
+import { resourceKeys, scientific } from './parameters.js';
 import { adoptedVars, adoptionConfigIssue } from './promotion.js';
 import { executionRuns, pendingRun, quickRuns, validQuick } from './quick.js';
 import { parseDataBlocks } from './structured-data.js';
@@ -16,7 +16,7 @@ import { insideWindow, windowEnd, windowStart } from './schedule.js';
 import { groupNeed, slotPlanIssue, slotPolicy } from './slots.js';
 import { cycleResult, record, text } from './store.js';
 import { inheritExecutionRevision } from './versions.js';
-import { buildSideBySide, evaluateQuestions, normalizeQuestions, questionReferenceIssue, validGroupNotes, validQuestions } from './questions.js';
+import { buildSideBySide, confirmationConditionIssue, evaluateQuestions, normalizeQuestions, questionReferenceIssue, validGroupNotes, validQuestions } from './questions.js';
 import type { Data, Experiment, RsiState } from './types.js';
 
 export const RUN_ORDERS = ['grouped', 'interleaved', 'balanced'] as const;
@@ -130,10 +130,13 @@ function confirmationPlan(d: Experiment, basePlan: Data, candidate: Data, group:
   const srcRef = evRef ? source.plan?.groups?.find((g: Data) => g.id === evRef.reference) : null;
   if (srcQuestion && srcRef) {
     const refArm = { ...inherit(structuredClone(srcRef)), control: false, confirm: false };
+    // Preserve all shared non-resource scientific cycle variables (not only workloadVars) on workloadVars
+    // so requireCycleVars still demands fresh single-round leases/resources via cycleVars.
+    const carriedScientific = scientific(cycleAssigned, resources);
     return {
       ...plan,
       ...(Object.keys(workload).length ? { comparison: workload } : {}),
-      ...(Object.keys(workloadVars).length ? { workloadVars: structuredClone(workloadVars) } : {}),
+      ...(Object.keys(carriedScientific).length ? { workloadVars: structuredClone(carriedScientific) } : {}),
       questions: [structuredClone(srcQuestion)],
       tier,
       skipControl: false,
@@ -664,15 +667,6 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
 
   const cv = validateInlineCycleVars(d, groups, input.cycleVars);
   if ('error' in cv) return cv;
-  if (tier.requireControl && parsedQuestions.questions) {
-    const refIssue = questionReferenceIssue(d, {
-      groups,
-      questions: parsedQuestions.questions,
-      ...(comparisonScope ? { comparison: comparisonScope } : {}),
-      ...(cv.vars ? { cycleVars: cv.vars } : {}),
-    });
-    if (refIssue) return refIssue;
-  }
   const plan: Data = {
     baseline: false,
     tier: tier.id,
@@ -717,6 +711,17 @@ export function submitGroups(state: RsiState, d: Experiment, input: Data, actor:
   if (armRefErr) return armRefErr;
   const reuseErr = resolveReuseProvenance(d, plan, plan.groups);
   if (reuseErr) return reuseErr;
+  if (tier.requireControl && parsedQuestions.questions) {
+    const refIssue = questionReferenceIssue(d, plan);
+    if (refIssue) return refIssue;
+  }
+  if (d.candidate?.evidence?.questionId && plan.groups.some((g: Data) => g.confirm)) {
+    const confirmGroup = plan.groups.find((g: Data) => g.confirm);
+    const expectedRef = plan.groups.find((g: Data) => g.id === d.candidate.evidence.reference);
+    const sourceRound = d.rounds.find((r: Data) => r.n === d.candidate.cycle);
+    const confirmIssue = confirmationConditionIssue(d, sourceRound, { plan, runs: [] }, d.candidate, confirmGroup, expectedRef);
+    if (confirmIssue) return { error: confirmIssue, status: 409 };
+  }
 
   if (input.start === false) {
     const staged = structuredClone(plan);
@@ -891,6 +896,11 @@ export function appendGroups(state: RsiState, d: Experiment, input: Data, actor:
   if (armRefErr) return armRefErr;
   const reuseErr = resolveReuseProvenance(d, round.plan, newGroups, round);
   if (reuseErr) return reuseErr;
+  const tierReqControl = round.plan.tierRule?.requireControl ?? tierOf(d, round.plan)?.requireControl;
+  if (tierReqControl && Array.isArray(round.plan.questions) && round.plan.questions.length > 0) {
+    const refIssue = questionReferenceIssue(d, { ...round.plan, groups: combinedGroups });
+    if (refIssue) return refIssue;
+  }
 
   const unpaired = round.plan.order === 'interleaved' || round.plan.order === 'balanced';
   for (const g of newGroups) {
@@ -1936,8 +1946,9 @@ export function conclude(state: RsiState, d: Experiment, input: Data, now: numbe
     // A re-test that is not comparable here, or not on the candidate's own workload, says nothing either way.
     const workload = group ? compared.groups.find((g: Data) => g.group === group.id)?.workload || (source ? workloadChange(source, sourceGroup, round, group) : null) : null;
     const configDrift = !workload && group && baseVersion ? adoptionConfigIssue(d, baseVersion, round, group, nextVars) : null;
+    const conditionDrift = evRef ? confirmationConditionIssue(d, source, round, candidate, group, refGroup) : null;
     const pairReason = confirmPair?.conditionDrift || confirmPair?.workload || confirmPair?.diffReason || null;
-    const reason = workload || configDrift || pairReason;
+    const reason = workload || configDrift || conditionDrift || pairReason;
     const missing = !group || !compared.comparable || !!reason || !!groupSkip(round, group.id)
       || (evRef ? (!refGroup || !!groupSkip(round, refGroup.id) || !confirmPair || !confirmPair.comparable) : false)
       || activeRuns(round).some((r: Data) => (r.group === expectedRefId || r.group === group?.id) && r.error?.kind === 'env');

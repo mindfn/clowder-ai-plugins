@@ -594,7 +594,7 @@ function resolveColumnSelection(
   let pairMatchedByQuestion = false;
   if (hasPair && anchorCol && compareCol) {
     if (pairSameCycle) {
-      const wl = workloadMismatch(round, compareCol.group, anchorCol.group);
+      const wl = workloadMismatch(round, compareCol.group, anchorCol.group, d);
       if (wl) {
         pairBlockedReason = wl;
       } else if ((compareCol.group.method ?? null) !== (anchorCol.group.method ?? null)) {

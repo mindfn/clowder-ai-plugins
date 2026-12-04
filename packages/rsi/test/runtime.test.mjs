@@ -8162,6 +8162,124 @@ test('S5 r1 regression (Finding 2 E2E): runtime preflight config drift blocks qu
   assert.match(pair.conditionDrift, /实测条件偏离计划声明/);
 });
 
+test('S5 r2 regression (Finding 1A E2E): manual replacement redefining question/reference is rejected with 409, and conclude blocks tampered confirmation cycleVars', async (t) => {
+  const f = await fixture(t), o = await f.create();
+  await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[o.id];
+    d.policy.manager = { catId: 'mgr-cat', name: 'Manager', handle: '@gemini' };
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const n=c.instances||1;const q=(c.mode==='tampered'?n*200:n===1?100:Number(c.seed)===1?n*100:(5-n)*100);fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score:q}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  const submit = (overrides = {}) => f.tool('operate', {
+    op: 'submitGroups', objectiveId: o.id, tier: 'confirm', seedCount: 1,
+    questions: [{ id: 'q-inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'ref', label: '2 instances', vars: { instances: 2 } },
+      { id: 'test', label: '3 instances', vars: { instances: 3 } },
+    ],
+    ...overrides,
+  }, 'mgr-cat', 'infra-thread');
+
+  assert.equal((await submit()).ok, true);
+  await until(f.read, (s) => s.experiments[o.id].rounds[0]?.state === 'evaluating', 'r2-1a c1 done');
+  const c1 = await report(f, o, 'keep');
+  assert.equal(c1.confirmation.status, 'candidate');
+  assert.deepEqual(c1.confirmation.evidence, { questionId: 'q-inst', group: 'test', reference: 'ref' });
+  await decide(f, o);
+
+  // 1) Manual submitGroups replacement changing reference from 2 -> 1 while reusing IDs is blocked with 409.
+  const replacement = await submit({
+    questions: [{ id: 'q-inst', key: 'instances', reference: 1 }],
+    groups: [
+      { id: 'ref', label: '1 instance', vars: { instances: 1 } },
+      { id: 'test', label: '3 instances', vars: { instances: 3 }, confirm: true },
+    ],
+  });
+  assert.equal(replacement.status, 409, JSON.stringify(replacement));
+  assert.match(replacement.error, /改变了原选中问题|实验条件/);
+
+  // 2) Defense-in-depth at conclude(): tampering non-resource cycleVars before auto confirmation runs prevents adoption.
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: o.id, vars: { mode: 'tampered' } })).ok, true);
+  await execute(f, o);
+  const c2 = await report(f, o, 'keep');
+  assert.equal(c2.confirmation.status, 'insufficient');
+  assert.match(c2.confirmation.reason, /实验条件与来源周期不一致/);
+  assert.equal((await f.read()).experiments[o.id].objective.currentVersion, 'v1');
+});
+
+test('S5 r2 regression (Finding 1B E2E): auto confirmation preserves shared non-resource cycleVars while still requiring fresh leases under requireCycleVars', async (t) => {
+  const f = await fixture(t);
+
+  // Case A: C1 shared non-resource cycleVars { mode: 'source' } is preserved on C2, preventing false promotion.
+  const oRej = await f.create();
+  await f.initialize(oRej, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[oRej.id];
+    d.policy.manager = { catId: 'mgr-cat', name: 'Manager', handle: '@gemini' };
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const n=c.instances||1;const q=(c.mode==='source'?(Number(c.seed)===1?n*100:(5-n)*100):n*100);fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score:q}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: oRej.id, tier: 'confirm', seedCount: 1, cycleVars: { mode: 'source' },
+    questions: [{ id: 'q-inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'i2', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'i3', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[oRej.id].rounds[0]?.state === 'evaluating', 'r2-1b-rej c1 done');
+  const c1Rej = await report(f, oRej, 'keep');
+  assert.equal(c1Rej.confirmation.status, 'candidate');
+  await decide(f, oRej);
+  const c2Rej = await execute(f, oRej);
+  assert.equal(c2Rej.plan.workloadVars?.mode, 'source');
+  assert.deepEqual(c2Rej.runs.map((r) => [r.group, r.metrics.score]), [['i2', 300], ['i3', 200]]);
+  const resRej = await report(f, oRej, 'keep');
+  assert.equal(resRej.confirmation.status, 'rejected');
+  assert.equal((await f.read()).experiments[oRej.id].objective.currentVersion, 'v1');
+
+  // Case B: With requireCycleVars + resourceVars:['lease'], C2 carries mode:'source', still demands fresh lease:'L2', and confirms when i3 genuinely wins.
+  const oLease = await f.create();
+  await f.initialize(oLease, { groups: [{ id: 'control', label: 'Control', vars: {}, control: true }], seeds: [11] });
+  await retain(f.storage, ownerKey('owner'), (st) => {
+    const d = st.experiments[oLease.id];
+    d.policy.manager = { catId: 'mgr-cat', name: 'Manager', handle: '@gemini' };
+    d.policy.requireCycleVars = true;
+    d.policy.tiers = [{ id: 'confirm', name: 'Confirm', requireControl: true, seedPolicy: 'fresh', requireCycleVars: true, resourceVars: ['lease'], adoption: true }];
+    d.hypotheses = [{ id: 'h-lease', title: 'i3 beats i2 under mode=source', status: 'active', source: { kind: 'manual', by: 'owner' }, createdAt: 1000 }];
+    d.executor.commands.submit = `node -e "const fs=require('fs'),c=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));const score=(c.mode==='source'&&c.lease?(c.instances===3?260:150):10);fs.writeFileSync(process.argv[2]+'/metrics.json',JSON.stringify({metrics:{score}}))" {config} {run}`;
+    d.executor.commands.collect = '{run}/metrics.json';
+  });
+  assert.equal((await f.tool('operate', {
+    op: 'submitGroups', objectiveId: oLease.id, tier: 'confirm', seedCount: 1, hypothesisIds: ['h-lease'],
+    cycleVars: { lease: 'L1', mode: 'source' },
+    questions: [{ id: 'q-inst', key: 'instances', reference: 2 }],
+    groups: [
+      { id: 'i2', label: '2 instances', version: 'v1', vars: { instances: 2 } },
+      { id: 'i3', label: '3 instances', version: 'v1', vars: { instances: 3 } },
+    ],
+  }, 'mgr-cat', 'infra-thread')).ok, true);
+  await until(f.read, (s) => s.experiments[oLease.id].rounds[0]?.state === 'evaluating', 'r2-1b-lease c1 done');
+  assert.equal((await report(f, oLease, 'keep')).confirmation.status, 'candidate');
+  await decide(f, oLease);
+  const waiting = (await f.read()).experiments[oLease.id];
+  assert.equal(waiting.upcoming.cycleVars, undefined);
+  assert.deepEqual(waiting.upcoming.workloadVars, { mode: 'source' });
+  const blocked = await f.http('POST', { op: 'runCycle', objective: oLease.id });
+  assert.equal(blocked.status, 400);
+  assert.match(blocked.error || '', /cycleVars/);
+  assert.equal((await f.http('POST', { op: 'cycleVars', objective: oLease.id, vars: { lease: 'L2' } })).ok, true);
+  const c2Lease = await execute(f, oLease);
+  assert.equal(c2Lease.plan.cycleVars?.lease, 'L2');
+  assert.equal(c2Lease.plan.workloadVars?.mode, 'source');
+  const resLease = await report(f, oLease, 'keep');
+  assert.equal(resLease.confirmation.status, 'confirmed');
+  const adoptedLease = (await f.read()).experiments[oLease.id];
+  assert.equal(adoptedLease.objective.currentVersion, 'v2');
+  assert.equal(adoptedLease.versions.find((v) => v.id === 'v2').vars.lease, undefined);
+});
+
 test('explorations: get reads one record back in full without writing; unknown ids, a missing id and outsiders are refused', async (t) => {
   const f = await fixture(t), o = await f.create({ repair: '0' });
   await f.initialize(o, { groups: [{ id: 'control', label: 'Control', vars: { delta: 0 }, control: true }, { id: 'change', label: 'Bucketed', vars: { delta: 1 } }], seeds: [11, 23] });

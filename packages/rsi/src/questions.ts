@@ -1,4 +1,4 @@
-import { frozenRevisionFor } from './arms.js';
+import { armIdentity, frozenRevisionFor } from './arms.js';
 import { isAppendedUnpaired, isReusedGroup, groupSkip } from './groups.js';
 import { fingerprint, plannedParameters, resourceKeys, scientific } from './parameters.js';
 import { record, text } from './store.js';
@@ -153,7 +153,7 @@ export function nonQuestionConditionDiffs(
   reference: Data,
   questionKey: string,
 ): { workload: string | null; others: string[] } {
-  const workload = workloadMismatch(round, group, reference);
+  const workload = workloadMismatch(round, group, reference, d);
   const others: string[] = [];
   const gMethod = group.method ?? null;
   const rMethod = reference.method ?? null;
@@ -537,6 +537,68 @@ export function evaluateQuestions(
   return { questions, evidence };
 }
 
+// Verify that a confirmation cycle preserves the exact elected question (axis + reference value),
+// both arms' frozen experiment conditions (including shared non-resource scientific vars, workload, method, measurement),
+// and when concluded, matching actual execution fingerprints (DESIGN §0.3 第 8 条).
+export function confirmationConditionIssue(
+  d: Experiment,
+  source: Data | undefined,
+  target: Data,
+  candidate: Data,
+  group: Data | undefined,
+  refGroup: Data | undefined,
+): string | null {
+  const evRef = candidate?.evidence?.questionId && candidate?.evidence?.reference ? candidate.evidence : null;
+  if (!evRef) return null;
+  if (!source || !group || !refGroup) return '确认周期缺少来源周期、候选组或参照组，不能自动采用';
+
+  const srcQ = source.plan?.questions?.find((q: Data) => q.id === evRef.questionId);
+  const curQ = target.plan?.questions?.find((q: Data) => q.id === evRef.questionId);
+  if (!srcQ || !curQ) return '确认周期缺少原选中问题定义，不能自动采用';
+  if (curQ.key !== srcQ.key || !sameVal(curQ.reference, srcQ.reference)) {
+    return `确认周期改变了原选中问题（${curQ.key}=${fmtVal(curQ.reference)} 对 原 ${srcQ.key}=${fmtVal(srcQ.reference)}），不能自动采用`;
+  }
+
+  const sourceGroup = source.plan?.groups?.find((g: Data) => g.id === candidate.id);
+  const srcRef = source.plan?.groups?.find((g: Data) => g.id === evRef.reference);
+  if (!sourceGroup || !srcRef) return '来源周期缺少原候选组或原参照组，不能自动采用';
+
+  const armMatches = (srcArm: Data, curArm: Data): boolean => {
+    const srcArmNo = source.plan?.frozen?.arms?.[srcArm.id];
+    const curArmNo = target.plan?.frozen?.arms?.[curArm.id];
+    if (typeof srcArmNo === 'number' && typeof curArmNo === 'number') {
+      return srcArmNo === curArmNo;
+    }
+    return armIdentity(d, source.plan, srcArm).identity === armIdentity(d, target.plan, curArm).identity;
+  };
+  if (!armMatches(sourceGroup, group)) {
+    return `确认周期候选组 ${group.id} 的实验条件与来源周期不一致，不能自动采用`;
+  }
+  if (!armMatches(srcRef, refGroup)) {
+    return `确认周期参照组 ${refGroup.id} 的实验条件与来源周期不一致，不能自动采用`;
+  }
+
+  // If both source and target have completed format=3 runs, verify actual measured fingerprints also match
+  // (catching any runtime/config/harness drift not visible from static plans).
+  const checkMeasuredPair = (srcArm: Data, curArm: Data, label: string): string | null => {
+    const srcDone = (source.runs || []).filter((r: Data) => r.group === srcArm.id && r.state === 'done' && !r.error);
+    const curDone = (target.runs || []).filter((r: Data) => r.group === curArm.id && r.state === 'done' && !r.error);
+    const srcSnap = srcDone.find((r: Data) => r.parameters?.format === 3)?.parameters;
+    const curSnap = curDone.find((r: Data) => r.parameters?.format === 3)?.parameters;
+    if (!srcSnap || !curSnap) return null;
+    if (
+      srcSnap.effective !== curSnap.effective
+      || srcSnap.definition !== curSnap.definition
+      || srcSnap.measurement !== curSnap.measurement
+      || srcSnap.revision !== curSnap.revision
+    ) {
+      return `确认周期${label} ${curArm.id} 的实测条件指纹与来源周期不一致，不能自动采用`;
+    }
+    return null;
+  };
+  return checkMeasuredPair(sourceGroup, group, '候选组') || checkMeasuredPair(srcRef, refGroup, '参照组');
+}
+
 // Non-mutating dual-track projection for historical cycles (DESIGN §0.7 第 6 条):
 // preserves original stored report.compare intact while annotating past cross-condition/cross-workload
 // "wins" as「按新规则不可比」, never rolling back prior promotions.
@@ -553,7 +615,7 @@ export function historicalNewRuleAssessment(d: Experiment, round: Data): Data | 
     if (!g || (ref && g.id === ref.id)) continue;
     let reason: string | null = null;
     if (ref) {
-      reason = workloadMismatch(round, g, ref);
+      reason = workloadMismatch(round, g, ref, d);
       if (!reason) {
         const gMethod = g.method ?? null, rMethod = ref.method ?? null;
         if (gMethod !== rMethod) reason = `测法不同（${gMethod || '默认'} 对 ${rMethod || '默认'}）`;

@@ -579,3 +579,53 @@ test('S5 r1 regression (Finding 3 unit): console buildComparisonTable suppresses
   assert.notEqual(mainRow.status, 'win');
   assert.match(table.pairBlockedReason, /不同负载/);
 });
+
+test('S5 r2 regression (Finding 2A unit): requireControl submitGroups detects executor workloadVars differences (tokens) without comparison scope', (t) => {
+  const { state, d } = makeRealState(t);
+  d.policy.tiers = [{ id: 'only', label: 'Only', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false }];
+  const res = submitGroups(state, d, {
+    tier: 'only',
+    seeds: [1],
+    questions: [{ id: 'q-bs', key: 'bs', reference: 16 }],
+    groups: [
+      { id: 'a-ref', label: '64 ref', version: 'v1', vars: { tokens: 64, bs: 16 } },
+      { id: 'a-test', label: '64 test', version: 'v1', vars: { tokens: 64, bs: 32 } },
+      { id: 'b-test', label: '512 test', version: 'v1', vars: { tokens: 512, bs: 32 } },
+    ],
+  }, 'manager', 'cat-mgr', 1000);
+  assert.equal(res.status, 409, JSON.stringify(res));
+  assert.match(res.error, /b-test/);
+  assert.match(res.missingReference.description, /tokens=512/);
+  assert.match(res.missingReference.description, /bs=16/);
+});
+
+test('S5 r2 regression (Finding 2B unit): requireControl appendGroups blocks uncovered candidate and accepts paired append', (t) => {
+  const { state, d } = makeRealState(t);
+  d.policy.tiers = [{ id: 'only', label: 'Only', requireControl: true, seedPolicy: 'fresh', requireCycleVars: false }];
+  const started = submitGroups(state, d, {
+    tier: 'only',
+    seeds: [1],
+    questions: [{ id: 'q', key: 'bs', reference: 16 }],
+    groups: [
+      { id: 'ref', label: '64 ref', version: 'v1', vars: { tokens: 64, bs: 16 }, comparison: { dataset: '64 token' } },
+      { id: 'test', label: '64 test', version: 'v1', vars: { tokens: 64, bs: 32 }, comparison: { dataset: '64 token' } },
+    ],
+  }, 'manager', 'cat-mgr', 1000);
+  assert.equal(started.ok, true, JSON.stringify(started));
+
+  const badAppend = appendGroups(state, d, {
+    n: 1,
+    groups: [{ id: 'no-ref', label: '512 test', version: 'v1', vars: { tokens: 512, bs: 32 }, comparison: { dataset: '512 token' } }],
+  }, 'manager', 'cat-mgr', 1100);
+  assert.equal(badAppend.status, 409, JSON.stringify(badAppend));
+  assert.match(badAppend.error, /no-ref/);
+
+  const goodAppend = appendGroups(state, d, {
+    n: 1,
+    groups: [
+      { id: 'ref-512', label: '512 ref', version: 'v1', vars: { tokens: 512, bs: 16 }, comparison: { dataset: '512 token' } },
+      { id: 'test-512', label: '512 test', version: 'v1', vars: { tokens: 512, bs: 32 }, comparison: { dataset: '512 token' } },
+    ],
+  }, 'manager', 'cat-mgr', 1150);
+  assert.equal(goodAppend.ok, true, JSON.stringify(goodAppend));
+});
